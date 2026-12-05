@@ -105,10 +105,11 @@ Relative to the retained portable-Node v2 capture, the only source-inventory
 changes are the two new Guardian modules. The normal-wire path does not invoke or
 claim acceptance of the Guardian process; this refresh proves only that the
 existing OFFLINE ASGI/PG/worker path remains source-bound and unchanged in scope.
-The promoted fixture is byte-identical to
+The fixture promoted for that refresh was byte-identical to
 `/home1/piecer/ddospector-evidence/normal-wire-guardian-v4/normal-wire-current.json`
 and has SHA-256
-`27789f8065abd94b34c27ae7262cc997ff99950e767b1af353d698452a71e568`.
+`27789f8065abd94b34c27ae7262cc997ff99950e767b1af353d698452a71e568`. It is a retained
+historical receipt, superseded as the current pin by the 2026-12-05 refresh below.
 
 ## Reproduction
 
@@ -217,3 +218,33 @@ and multiworker acceptance, live Safety Gate/Watchdog, actual DUT measurement,
 and caller deployment remain open. This change must not enable LIVE, MCP execution
 or automatic model calls. The next product implementation priority is P0-B's
 execution-authority and independent safety contract, not an unapproved traffic test.
+
+## Exact HTTPS development-origin refresh
+
+The explicit development-access opt-in now accepts a canonical HTTPS Origin whose
+browser authority omits the default 443 port. HTTP without a non-default port,
+noncanonical explicit default ports, unrelated Hosts/Origins and default-disabled
+remote access remain refused. TLS termination and network restriction belong to
+the operator's reverse proxy; this option adds no authentication or LIVE authority.
+
+Changing `src/aiddos/api/dev_access.py` required a genuine fresh normal-only capture.
+Exactly one capture completed on 2026-12-05 against the final runtime bytes, using the
+existing cached, network-isolated PostgreSQL owner and separate OFFLINE workers. The only
+changed producer source commitment is `src/aiddos/api/dev_access.py`; all 96 current
+source commitments were recomputed against the live worktree. The report returned probe
+exit 0, PostgreSQL state `CLEAN`, container absence readback, clean native retirement and
+no remaining native resources.
+
+The promoted `tests/fixtures/runs/normal-wire-current.json` is byte-identical to that
+completed capture at
+`/home1/piecer/ddospector-evidence/normal-wire-https-origin-v1/normal-wire-current.json`,
+SHA-256 `ec7d506c71af4ba7499a07f6c97fd94e2b6a9a313a3c598ee5ac8d8b2e8c7d6f`.
+Its 12 recorded positive HTTP rows and 39 unchanged historical synthetic negative
+rows retain distinct provenance. The Web pin changes together with the actual
+capture; historical `normal-wire.json` and `normal-wire-p0a.json` remain unchanged.
+The earlier Guardian-refresh hash above is a historical record, not the current fixture
+pin.
+
+This refresh is source-bound OFFLINE regression evidence, not an authenticated
+remote deployment, selected-model evaluation, DUT traffic or full S02 acceptance.
+Canonical and browser gate results must be read from their own actual receipts.

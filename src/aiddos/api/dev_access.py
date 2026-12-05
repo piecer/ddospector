@@ -22,14 +22,15 @@ def development_access() -> DevelopmentAccess:
     if flag != "1":
         raise ValueError("DDOSPECTOR_ALLOW_INSECURE_DEV must be 0 or 1")
     origin = startup_setting("DEV_ORIGIN") or ""
-    error = "DDOSPECTOR_DEV_ORIGIN must be an exact http(s)://host:port with non-default port"
+    error = "DDOSPECTOR_DEV_ORIGIN must be an exact http(s) origin; omit the default HTTPS port"
     if len(origin) > 300 or not re.fullmatch(r"https?://[^/?#\s]+", origin, re.ASCII):
         raise ValueError(error)
     try:
         parsed = urlsplit(origin)
         host, port = parsed.hostname, parsed.port
         if (
-            not host or not port or "%" in host
+            not host or port == 0 or "%" in host
+            or (port is None and parsed.scheme != "https")
             or port == (80 if parsed.scheme == "http" else 443)
             or parsed.username is not None or parsed.password is not None
         ):
@@ -47,7 +48,8 @@ def development_access() -> DevelopmentAccess:
             if str(address) != host or address.is_unspecified or address.is_multicast:
                 raise ValueError(error)
             literal = f"[{host}]" if address.version == 6 else host
-        authority = f"{literal}:{port}"
+        # Browser Origins omit :443; retain exact authority matching downstream.
+        authority = literal if port is None else f"{literal}:{port}"
         if origin != f"{parsed.scheme}://{authority}":
             raise ValueError(error)
     except ValueError:

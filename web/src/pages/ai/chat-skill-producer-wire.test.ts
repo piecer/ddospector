@@ -34,7 +34,7 @@ const historicalDevLan = readFileSync(
   resolve("src/pages/ai/chat-skill-producer-data/producer-dev-lan.json"),
 );
 const bundleBytes = readFileSync(
-  resolve("src/pages/ai/chat-skill-producer-data/producer-p0b1.json"),
+  resolve("src/pages/ai/chat-skill-producer-data/producer-https-origin.json"),
 );
 const bundle = JSON.parse(bundleBytes.toString("utf8")) as {
   schema_version: number;
@@ -121,7 +121,7 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
     "510fddb9e16a62bb08330b13ed3b637eb06dcaa5a608133c82573bbf3151b7da",
   );
   expect(sha(bundleBytes)).toBe(
-    "17eec715a415f100c58f77ac53603809fcf66bcb778a546ced6df55f27acce33",
+    "78d4d050b842267d1e5a441dfba3b8fbdd0bec09e68f08a6ab43b04b1e4b8251",
   );
   expect(bundle.schema_version).toBe(1);
   expect(bundle.provenance).toBe(
@@ -140,7 +140,7 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   expect(bundle.source_post).toEqual(bundle.source_pre);
   expect(sha(canonical(bundle.source_pre))).toBe(bundle.capture.source_sha256);
   expect(bundle.capture.source_sha256).toBe(
-    "af3a8d8b6bee978be059df0c76b36e230f149973b38c5f714cda28cde435c232",
+    "ec0f1b5a71d39983eeff46d9add6a2ff050ad9d3d5d699dc81033d3ea654fa5e",
   );
   expect(bundle.producer_inputs).toEqual(
     bundle.source_pre.filter(
@@ -149,8 +149,8 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
         ["pyproject.toml", "uv.lock"].includes(entry.path),
     ),
   );
-  expect(bundle.producer_inputs).toHaveLength(104);
-  expect(new Set(bundle.producer_inputs.map((p) => p.path)).size).toBe(104);
+  expect(bundle.producer_inputs).toHaveLength(106);
+  expect(new Set(bundle.producer_inputs.map((p) => p.path)).size).toBe(106);
   for (const required of [
     "tests/chat/chat_skill_capture.py",
     "tests/chat/provider_fixture.py",
@@ -172,7 +172,7 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
       pin.mode,
     );
   }
-  const counts = { agent: 20, target: 22, skill: 23 };
+  const counts = { agent: 20, target: 22, skill: 24 };
   for (const v of bundle.capture.variants) {
     expect(v.verdict).toBe("ACTUAL_NATIVE_CAPTURE_NOT_REAL_MODEL");
     expect(v.synthetic_provider_requests).toBe(3);

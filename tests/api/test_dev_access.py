@@ -20,6 +20,43 @@ def test_explicit_development_origin_allows_lan_mutation(monkeypatch, state_path
         assert state_path.exists()
 
 
+def test_canonical_https_origin_allows_mutation_and_preserves_local_access(monkeypatch, state_path):
+    origin = "https://dev.example"
+    monkeypatch.setenv("DDOSPECTOR_ALLOW_INSECURE_DEV", "1")
+    monkeypatch.setenv("DDOSPECTOR_DEV_ORIGIN", origin)
+    with TestClient(create_app(state_path=state_path), base_url=origin) as client:
+        response = client.post(
+            "/api/v1/targets",
+            json={"name": "HTTPS", "address": "localhost", "kind": "DUT"},
+            headers={"Origin": origin},
+        )
+        assert response.status_code == 201
+        assert response.headers["access-control-allow-origin"] == origin
+        assert client.get("/api/v1/health", headers={
+            "Host": "127.0.0.1:5180", "Origin": "http://127.0.0.1:5173",
+        }).status_code == 200
+
+
+@pytest.mark.parametrize("headers,code", [
+    ({"Host": "other.example"}, "HOST_NOT_ALLOWED"),
+    ({"Host": "dev.example:443"}, "HOST_NOT_ALLOWED"),
+    ({"Origin": "https://other.example"}, "ORIGIN_NOT_ALLOWED"),
+    ({"Origin": "http://dev.example"}, "ORIGIN_NOT_ALLOWED"),
+    ({"Origin": "https://dev.example:443"}, "ORIGIN_NOT_ALLOWED"),
+    ({"Origin": "https://dev.example/"}, "ORIGIN_NOT_ALLOWED"),
+])
+def test_https_origin_does_not_allow_aliases(monkeypatch, state_path, headers, code):
+    origin = "https://dev.example"
+    monkeypatch.setenv("DDOSPECTOR_ALLOW_INSECURE_DEV", "1")
+    monkeypatch.setenv("DDOSPECTOR_DEV_ORIGIN", origin)
+    with TestClient(create_app(state_path=state_path), base_url=origin) as client:
+        response = client.get("/api/v1/health", headers={"Origin": origin} | headers)
+        assert response.status_code == 403
+        assert response.json()["code"] == code
+        assert "access-control-allow-origin" not in response.headers
+        assert not state_path.exists()
+
+
 @pytest.fixture
 def lan(monkeypatch, state_path):
     monkeypatch.setenv("DDOSPECTOR_ALLOW_INSECURE_DEV", "1")
@@ -29,15 +66,16 @@ def lan(monkeypatch, state_path):
 
 
 @pytest.mark.parametrize("flag", [None, "", "0"])
-def test_disabled_mode_preserves_loopback_only(monkeypatch, state_path, flag):
+@pytest.mark.parametrize("origin", [ORIGIN, "https://dev.example"])
+def test_disabled_mode_preserves_loopback_only(monkeypatch, state_path, flag, origin):
     for prefix in ("DDOSPECTOR", "AIDDOS"):
         monkeypatch.delenv(f"{prefix}_ALLOW_INSECURE_DEV", raising=False)
     if flag is not None:
         monkeypatch.setenv("DDOSPECTOR_ALLOW_INSECURE_DEV", flag)
-    monkeypatch.setenv("DDOSPECTOR_DEV_ORIGIN", ORIGIN)
-    with TestClient(create_app(state_path=state_path), base_url=ORIGIN) as client:
+    monkeypatch.setenv("DDOSPECTOR_DEV_ORIGIN", origin)
+    with TestClient(create_app(state_path=state_path), base_url=origin) as client:
         assert client.get("/api/v1/health").json()["code"] == "HOST_NOT_ALLOWED"
-        response = client.get("/api/v1/health", headers={"Host": "localhost", "Origin": ORIGIN})
+        response = client.get("/api/v1/health", headers={"Host": "localhost", "Origin": origin})
         assert response.json()["code"] == "ORIGIN_NOT_ALLOWED"
         assert not state_path.exists()
 
@@ -144,7 +182,10 @@ def test_policy_is_per_app_and_public_setting_wins(monkeypatch, state_path, capl
     assert caplog.text.count("INSECURE DEVELOPMENT ACCESS enabled") == 1
 
 
-@pytest.mark.parametrize("origin", ["https://dev.example:8443", "http://[fd00::2]:5173"])
+@pytest.mark.parametrize("origin", [
+    "https://dev.example:8443", "http://[fd00::2]:5173",
+    "https://dev.example", "https://10.0.0.2", "https://[fd00::2]",
+])
 def test_explicit_dns_and_ipv6_origins(monkeypatch, state_path, origin):
     monkeypatch.setenv("DDOSPECTOR_ALLOW_INSECURE_DEV", "1")
     monkeypatch.setenv("DDOSPECTOR_DEV_ORIGIN", origin)

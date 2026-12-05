@@ -1,8 +1,35 @@
 # Native Agent / Target / Skill producer corpora
 
-## Current P0-B1 source refresh
+## Current HTTPS-origin source refresh (2026-12-05)
 
-The current strict replay uses `producer-p0b1.json`, emitted unchanged by a
+The current strict replay uses `producer-https-origin.json`, emitted unchanged by a
+separately user-approved invocation of `tests/chat/chat_skill_capture.py` on the live
+tree. It is the only bundle whose producer pins are checked against the current source
+bytes; every earlier bundle below remains byte-for-byte preserved.
+
+- Bundle SHA-256: `78d4d050b842267d1e5a441dfba3b8fbdd0bec09e68f08a6ab43b04b1e4b8251`.
+- Capture source digest: `ec0f1b5a71d39983eeff46d9add6a2ff050ad9d3d5d699dc81033d3ea654fa5e`.
+- Equal before/after source snapshots: 405 entries; 106 exact live producer hash/mode pins,
+  including the current Guardian modules.
+- Actual HTTP responses: Agent 20, Target 22, Skill 24, total 66. Every captured row is the
+  actual HTTP body's exact bytes; counts reflect this execution, not copied historical counts.
+- One all-variant batch, three synthetic provider requests per variant, nine total; no real
+  model, DUT, PostgreSQL, browser or dependency download. Each variant used its own store and
+  an API restart. This is not real-model or device acceptance.
+- Capture exit 0, provider handlers closed (3/3 each), every observed process identity absent,
+  deliberate SIGTERM shutdown with actual exit `-15`, cleanup verified.
+- Raw responses, saved stores, synthetic requests, source snapshots and the capture receipt are
+  retained at `/home1/piecer/ddospector-evidence/chat-https-origin-v1/`.
+- The change that required this recapture is the HTTPS development-origin acceptance in
+  `src/aiddos/api/dev_access.py`; no chat runtime behavior changed.
+
+The prior `producer-p0b1.json`, `producer-dev-lan.json` and every earlier bundle remain
+unchanged and pinned as historical evidence. Their consumer-side entries are not rewritten,
+and the live producer pins of the current bundle stay mandatory.
+
+## Historical P0-B1 source refresh
+
+The strict replay used `producer-p0b1.json`, emitted unchanged by a
 separately user-approved invocation of `tests/chat/chat_skill_capture.py` on the
 P0-B1 candidate. The prior `producer-dev-lan.json` remains unchanged and pinned
 as historical evidence. All other preceding bundles below are also preserved.
