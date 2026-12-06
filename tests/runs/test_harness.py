@@ -319,6 +319,16 @@ def test_real_subprocess_sanitized_and_reaped_on_timeout(tmp_path, monkeypatch):
     assert not Path(f"/proc/{notices[-1]['pid']}").exists()
 
 
+def blocked_by_absent_pinned_image(result):
+    """The CLI looked up the pinned image and found it absent: that is BLOCKED, not a defect.
+
+    The pipeline never pulls, so on a runner without the pinned image these real-execution
+    tests report the missing prerequisite instead of asserting behavior that cannot happen.
+    """
+    if result.code == 78 and json.loads(result.stdout).get("primary") == "PrerequisiteMissing":
+        raise h.PrerequisiteMissing("IMAGE_NOT_PRESENT")
+
+
 @pytest.mark.parametrize("signum", [signal.SIGHUP, signal.SIGINT, signal.SIGTERM])
 def test_real_cli_signal_reaps_process_and_owned_database(tmp_path, signum):
     notices = []
@@ -346,6 +356,7 @@ def test_real_cli_signal_reaps_process_and_owned_database(tmp_path, signum):
                 break
             time.sleep(0.02)
         result = future.result(timeout=45)
+    blocked_by_absent_pinned_image(result)
     assert sent is True
     assert result.code == 128 + signum and not result.timed_out
     assert time.monotonic() - started < 40
@@ -373,6 +384,7 @@ def test_real_cli_failure_preserves_primary_and_proves_cleanup(tmp_path):
         40,
         notices.append,
     )
+    blocked_by_absent_pinned_image(result)
     assert result.code == 1 and not result.timed_out
     assert json.loads(result.stdout)["primary"] == "I0_EXPECTED_FAILURE"
     journals = list(tmp_path.glob("*/journal.jsonl"))

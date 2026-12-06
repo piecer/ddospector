@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { profile } from "./testFixtures";
 import { profileIssue, validBaseURL } from "./validation";
 import { assertSettingsInput, parseSettingsSnapshot } from "./wire";
+import { reportBlockage } from "./runtime-blockage";
 
 const root = resolve(process.cwd(), "..");
 const tools = resolve(process.cwd(), "src/pages/ai-settings/tools");
@@ -73,7 +74,8 @@ const rejectedURLs = [
   "https://a\uff0fb/v1",
   "https://example.test/" + "🧪".repeat(492),
 ];
-it("matches real producer URL syntax, not navigation-host reinterpretation", () => {
+it("matches real producer URL syntax, not navigation-host reinterpretation", (ctx) => {
+  if (reportBlockage(ctx)) return;
   const urls = [...acceptedURLs, ...rejectedURLs];
   const cases = urls.map((base_url) => input({ base_url }));
   const replies = producer(cases);

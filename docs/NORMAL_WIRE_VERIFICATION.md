@@ -272,16 +272,18 @@ paths required fresh captures rather than hash edits: the lint fix in `src/aiddo
 and the independent-review corrections in the probe path (exact named flag only, cap enforced during
 transfer, request-path authority read in `boundary.py` and `chat_models.py`).
 
-Current receipt is the capture taken after those corrections, against the bytes that are now
-committed: 51 cases (12 recorded positive HTTP rows, 39 unchanged historical synthetic negatives),
-97 source commitments, probe exit 0, report kind `REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER`
-state `SUCCEEDED`, PostgreSQL state `CLEAN`, container absence readback, volume absence readback and
-clean native retirement.
-Path: `/home1/piecer/ddospector-evidence/normal-wire-https-origin-v5/normal-wire-current.json`,
-SHA-256 `4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41`, promoted
-byte-identically to `tests/fixtures/runs/normal-wire-current.json`.
+Current receipt is the capture taken after those corrections plus the mode canonicalization,
+against the bytes that are now committed: 51 cases (12 recorded positive HTTP rows, 39 unchanged
+historical synthetic negatives), 97 source commitments, probe exit 0, report kind
+`REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER` state `SUCCEEDED`, PostgreSQL state `CLEAN`,
+container absence readback, volume absence readback and clean native retirement.
+Path: `/home1/piecer/ddospector-evidence/normal-wire-https-origin-v11/normal-wire-current.json`,
+SHA-256 `e0520860555bf3d6d6044548851879d139cb1e876d17706645a4f8fb5494be81`, promoted
+byte-identically to `tests/fixtures/runs/normal-wire-current.json`. Pinned source files are recorded
+at mode 644; three files had been left 755 by tooling, which a clean checkout cannot reproduce.
 
 Superseded records (kept, not edited): the 2026-12-05 capture
 `b83405cb005e4c897ebb1f49dbe123104cac1dacc5b66ae0048de57a93034452`, the intermediate 2026-12-06
-captures `f1e8b523449d20b2b31b1223f8a0ccd82911d4c307374b53a8ea56d884d7d092` and
-`1deb5a13122294b5850cab1e80f57fef8cf3ac963f58444756ba358b748355af`; `27789f80…` remains historical.
+captures `f1e8b523449d20b2b31b1223f8a0ccd82911d4c307374b53a8ea56d884d7d092`,
+`1deb5a13122294b5850cab1e80f57fef8cf3ac963f58444756ba358b748355af` and
+`4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41`; `27789f80…` remains historical.

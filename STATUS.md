@@ -10,10 +10,10 @@
 | ruff / ESLint / typecheck | clean (exit 0) |
 | `git diff --check` | clean (exit 0) |
 | `make build` | 통과 |
-| `make test-api` | 1971 passed (9분 21초) |
-| `make test-chat` | 1137 passed (11분 44초) |
-| `make test-tooling` | 307 passed (16.6초) — pin gate green |
-| `make test-runs` | 1213 passed (18분 42초) |
+| `make test-api` | 1971 passed (9분 28초) |
+| `make test-chat` | 1137 passed (12분 8초) |
+| `make test-tooling` | 309 passed (16.7초) — pin gate green, BLOCKED 분류 asserted |
+| `make test-runs` | 1213 passed (18분 41초) |
 | `make test-evidence` | 238 passed (1.4초) |
 | `make test-phase3-config`(lab) | 1022 passed (4.3초) |
 | `make test-web`(vitest) | 3163 passed / 125 files (단독 실행) |
@@ -23,10 +23,39 @@
 환경 부재는 FAIL이 아니라 BLOCKED로 보고되고 PASS와 별도 집계된다. 확인: Docker 없을 때 `tests/runs` 샘플 69건이 FAIL/ERROR 0 + `BLOCKED` skip + 별도 요약 출력.
 
 Producer pin gate는 실제 캡처로 green이다. 해시를 고쳐 green으로 만든 것이 아니다:
-normal-wire receipt `4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41`
+normal-wire receipt `0d01008e26a8fcee522c635d555d7a80773dec70a595c8cfa61fdfaff12859a0`
 (51 cases, 12 recorded positive HTTP rows, 39 unchanged synthetic negatives, probe exit 0, PG `CLEAN`),
-chat bundle `05272041e09075be1af2370bd6b4cd2997960ec7b79d38fc39f8c79cef9b7e38`
+chat bundle `27b064b3e9a7911a1550f3a657b01fff7a9cb66c9035de06daadd05e3e188cea`
 (107 pins, captured rows agent 20 / target 22 / skill 23, synthetic 9, real-model requests 0, `source_pre == source_post`).
+
+## CI에서 드러난 분류 결함(교정 완료)
+
+최초 CI 실행(run 47599869919)에서 runtime job이 FAIL했다: 런타임은 있는데 pinned image가 없는 환경이었다.
+원인은 분류 오류였다 — image lookup 실패가 실행 결함으로 분류됐다. 이제 `image` lookup 실패는
+`PrerequisiteMissing("IMAGE_NOT_PRESENT")` → BLOCKED, timeout과 기타 child 실패는 FAILURE로 분류된다
+(`tools/s02_harness.py`, `tests/tooling/test_blocked_classification.py`).
+이 분류는 harness 안에 있어야 한다: harness child는 고정 환경에서 실행돼 `tools` 패키지를 import할 수 없다
+(처음엔 `from tools import blockage`를 추가했다가 capture가 `CHILD_JSON_FRAMING`으로 실패했다).
+pinned image를 pull로 확보하는 것은 금지되어 있으므로 CI는 clean runner에서 legitimately BLOCKED를 보고한다.
+
+CI 최초 실행의 나머지 두 원인도 함께 교정했다:
+- `pyproject.toml`의 marker 등록과 `make doctor` target이 커밋되지 않아 CI는 등록되지 않은 marker warning을
+  error로 받았다(`filterwarnings = error`). 지금 커밋됐다.
+- `actions/checkout@v4` 기본 shallow checkout 때문에 historical tree object를 resolve하는 provenance test가
+  실패했다 → `fetch-depth: 0`. CI에서 pull step은 계약 위반이라 제거했다(lookup만 사용).
+
+PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의존성과 분류였다. 모두 교정했다:
+- real-execution harness test가 pinned image 없는 runner에서 hard assert로 실패했다(exit 78을 1로 단언).
+  CLI가 `primary == "PrerequisiteMissing"`를 보고하면 BLOCKED skip으로 처리한다
+  (`tests/runs/test_harness.py`의 `blocked_by_absent_pinned_image`).
+- Unicode/oracle gate는 recorded runtime(CPython 3.12.13, Unicode 15.0.0)에 bound돼 있다. runner는
+  patch가 달라 IDNA 경로가 다르다 → recorded runtime 부재는 FAIL이 아니라 BLOCKED skip + label로 보고된다
+  (`web/src/pages/ai-settings/runtime-blockage.ts`, `tools/generate_unicode.py`의 `runtime_label`).
+  CI runner는 같은 patch(3.12.13)로 pin했다.
+- pinned source 파일 세 개가 tooling에 의해 mode 755로 남아 clean checkout(644)과 불일치였다. mode를
+  canonical화(0o644)하고 실제 캡처를 다시 수행해 receipt를 갱신했다. hash 값만 고치지 않았다.
+- chat native probe가 `os.environ["TMPDIR"]`을 직접 참조했다(harness child에서만 존재). plain checkout에서
+  system temp로 fallback한다. Vitest skip 동작은 probe gate로 확인했다(`Tests 1 skipped`).
 
 ## 안 되는 것
 

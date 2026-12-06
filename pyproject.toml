@@ -23,6 +23,9 @@ packages = ["src/ddospector", "src/aiddos"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/api", "tests/chat", "tests/runs"]
+markers = [
+    "requires_docker: needs the pinned container image and a Docker runtime",
+]
 pythonpath = ["src", ".", "tests/api", "tests/chat"]
 junit_family = "legacy"
 addopts = "-ra -p no:cacheprovider --basetemp=.venv/pytest-tmp"

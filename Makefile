@@ -1,13 +1,16 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup api web test test-api test-chat test-web test-tooling test-runs test-evidence test-phase3-config lint build test-e2e
+.PHONY: help setup api web test test-api test-chat test-web test-tooling test-runs test-evidence test-phase3-config lint build test-e2e doctor
 help:
 	@printf '%s\n' 'DDoSpector · local UI workspace' '  make setup     Locked Python and web dependencies' '  make api       Local API on 127.0.0.1:5180' '  make web       UI on 127.0.0.1:5173 (separate terminal)' '  make test      API and UI unit/integration suites' '  make lint      Ruff, ESLint and TypeScript checks' '  make build     Production UI build' '  make test-e2e  Real Chromium + isolated API/browser state'
 	@printf '%s\n' '  make test-phase3-config  Zero-network deployment-profile and CLI tests'
+	@printf '%s\n' '  make doctor  Prerequisite check; reports BLOCKED for absent tooling and never installs'
 	@printf '%s\n' '  make test-chat   Chat API and owned local-provider protocol tests'
 setup:
 	uv sync --frozen
 	npm --prefix web ci
 	npm --prefix web exec -- playwright install --no-shell chromium
+doctor:
+	.venv/bin/python -m tools.doctor
 runs-migrate:
 	.venv/bin/python -m ddospector.runs.migrate
 .PHONY: runs-migrate worker worker-once test-phase1

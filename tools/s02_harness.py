@@ -84,6 +84,19 @@ class PrerequisiteMissing(Blocked):
     """The environment prerequisite is absent: reported BLOCKED, never a pass or a defect."""
 
 
+def classify_child_failure(args, code, timed_out):
+    """Classify a CLI child failure as BLOCKED or FAILURE.
+
+    A failed lookup of the pinned image is a missing prerequisite: the pipeline never
+    pulls, so an image not present under its pinned ID reports BLOCKED. A timeout, or
+    any other child failure, stays FAILURE. This lives here because the child that runs
+    this file has a fixed environment and cannot import the tools package.
+    """
+    if code and not timed_out and args[:1] == ("image",):
+        return "BLOCKED"
+    return "FAILURE"
+
+
 @contextmanager
 def close_once(resource):
     """Never retry a close that may have released its underlying descriptor."""
@@ -892,6 +905,8 @@ class Harness:
         result = self.backend.call(*args, timeout=self.remaining(timeout))
         self.note("docker_result", args=args, **asdict(result))
         if result.code or result.timed_out:
+            if classify_child_failure(args, result.code, result.timed_out) == "BLOCKED":
+                raise PrerequisiteMissing("IMAGE_NOT_PRESENT")
             raise Blocked("DOCKER_COMMAND_UNCONFIRMED")
         return result.stdout
 
