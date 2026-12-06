@@ -13,7 +13,7 @@ assert.equal(createHash("sha256").update(p0a).digest("hex"),
   "04fa85bd80ea052efb35c1fea781fe8dac01095da36addbc95fc1bca947877d2");
 const bytes = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wire-current.json"));
 assert.equal(createHash("sha256").update(bytes).digest("hex"),
-  "4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41");
+  "0d01008e26a8fcee522c635d555d7a80773dec70a595c8cfa61fdfaff12859a0");
 const paths = ["pyproject.toml", "uv.lock", "tests/api/scenario_producer.py",
   "tests/runs/phase1_probe.py", "tools/s02_harness.py", "tools/s02_web_probe.py",
   "tools/normal_wire.py", "tools/normal_wire_observer/sitecustomize.py"];

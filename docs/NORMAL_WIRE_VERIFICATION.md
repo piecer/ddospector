@@ -277,11 +277,12 @@ committed: 51 cases (12 recorded positive HTTP rows, 39 unchanged historical syn
 97 source commitments, probe exit 0, report kind `REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER`
 state `SUCCEEDED`, PostgreSQL state `CLEAN`, container absence readback, volume absence readback and
 clean native retirement.
-Path: `/home1/piecer/ddospector-evidence/normal-wire-https-origin-v5/normal-wire-current.json`,
-SHA-256 `4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41`, promoted
+Path: `/home1/piecer/ddospector-evidence/normal-wire-https-origin-v8/normal-wire-current.json`,
+SHA-256 `0d01008e26a8fcee522c635d555d7a80773dec70a595c8cfa61fdfaff12859a0`, promoted
 byte-identically to `tests/fixtures/runs/normal-wire-current.json`.
 
 Superseded records (kept, not edited): the 2026-12-05 capture
 `b83405cb005e4c897ebb1f49dbe123104cac1dacc5b66ae0048de57a93034452`, the intermediate 2026-12-06
-captures `f1e8b523449d20b2b31b1223f8a0ccd82911d4c307374b53a8ea56d884d7d092` and
-`1deb5a13122294b5850cab1e80f57fef8cf3ac963f58444756ba358b748355af`; `27789f80…` remains historical.
+captures `f1e8b523449d20b2b31b1223f8a0ccd82911d4c307374b53a8ea56d884d7d092`,
+`1deb5a13122294b5850cab1e80f57fef8cf3ac963f58444756ba358b748355af` and
+`4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41`; `27789f80…` remains historical.

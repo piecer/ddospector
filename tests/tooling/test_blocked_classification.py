@@ -129,6 +129,35 @@ def test_blocked_skips_are_aggregated_separately_from_passes():
     assert summary.count("3 ") >= 1 or "3 BLOCKED" in summary
 
 
+def test_absent_pinned_image_lookup_is_blocked_not_failure(tmp_path):
+    class StubBackend:
+        def __init__(self, result):
+            self.result = result
+
+        def call(self, *args, timeout):
+            return self.result
+
+    def drive(result):
+        harness = h.Harness(tmp_path, backend=StubBackend(result))
+        try:
+            harness.call("image", "inspect", h.IMAGE)
+        except h.Blocked as exc:
+            return exc
+        raise AssertionError("a failing child lookup must raise")
+
+    absent = drive(h.Result(code=1, stdout="", stderr="no such image"))
+    assert isinstance(absent, h.PrerequisiteMissing)
+    assert str(absent) == "IMAGE_NOT_PRESENT"
+    assert h.classify_child_failure(("image", "inspect", h.IMAGE), 1, False) == "BLOCKED"
+
+    timed_out = drive(h.Result(code=0, stdout="", stderr="", timed_out=True))
+    assert not isinstance(timed_out, h.PrerequisiteMissing), "a timeout is a failure, not BLOCKED"
+    assert str(timed_out) == "DOCKER_COMMAND_UNCONFIRMED"
+    assert h.classify_child_failure(("image", "inspect", h.IMAGE), 0, True) == "FAILURE"
+    short = ("version", "--format", "{{json .}}")
+    assert h.classify_child_failure(short, 1, False) == "FAILURE"
+
+
 def test_requires_docker_marker_is_registered():
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "requires_docker" in text.split("markers")[1]

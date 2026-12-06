@@ -23,10 +23,26 @@
 환경 부재는 FAIL이 아니라 BLOCKED로 보고되고 PASS와 별도 집계된다. 확인: Docker 없을 때 `tests/runs` 샘플 69건이 FAIL/ERROR 0 + `BLOCKED` skip + 별도 요약 출력.
 
 Producer pin gate는 실제 캡처로 green이다. 해시를 고쳐 green으로 만든 것이 아니다:
-normal-wire receipt `4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41`
+normal-wire receipt `0d01008e26a8fcee522c635d555d7a80773dec70a595c8cfa61fdfaff12859a0`
 (51 cases, 12 recorded positive HTTP rows, 39 unchanged synthetic negatives, probe exit 0, PG `CLEAN`),
-chat bundle `05272041e09075be1af2370bd6b4cd2997960ec7b79d38fc39f8c79cef9b7e38`
+chat bundle `27b064b3e9a7911a1550f3a657b01fff7a9cb66c9035de06daadd05e3e188cea`
 (107 pins, captured rows agent 20 / target 22 / skill 23, synthetic 9, real-model requests 0, `source_pre == source_post`).
+
+## CI에서 드러난 분류 결함(교정 완료)
+
+최초 CI 실행(run 47599869919)에서 runtime job이 FAIL했다: 런타임은 있는데 pinned image가 없는 환경이었다.
+원인은 분류 오류였다 — image lookup 실패가 실행 결함으로 분류됐다. 이제 `image` lookup 실패는
+`PrerequisiteMissing("IMAGE_NOT_PRESENT")` → BLOCKED, timeout과 기타 child 실패는 FAILURE로 분류된다
+(`tools/s02_harness.py`, `tests/tooling/test_blocked_classification.py`).
+이 분류는 harness 안에 있어야 한다: harness child는 고정 환경에서 실행돼 `tools` 패키지를 import할 수 없다
+(처음엔 `from tools import blockage`를 추가했다가 capture가 `CHILD_JSON_FRAMING`으로 실패했다).
+pinned image를 pull로 확보하는 것은 금지되어 있으므로 CI는 clean runner에서 legitimately BLOCKED를 보고한다.
+
+CI 최초 실행의 나머지 두 원인도 함께 교정했다:
+- `pyproject.toml`의 marker 등록과 `make doctor` target이 커밋되지 않아 CI는 등록되지 않은 marker warning을
+  error로 받았다(`filterwarnings = error`). 지금 커밋됐다.
+- `actions/checkout@v4` 기본 shallow checkout 때문에 historical tree object를 resolve하는 provenance test가
+  실패했다 → `fetch-depth: 0`. CI에서 pull step은 계약 위반이라 제거했다(lookup만 사용).
 
 ## 안 되는 것
 

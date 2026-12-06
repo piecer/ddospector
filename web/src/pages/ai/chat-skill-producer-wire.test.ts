@@ -121,7 +121,7 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
     "510fddb9e16a62bb08330b13ed3b637eb06dcaa5a608133c82573bbf3151b7da",
   );
   expect(sha(bundleBytes)).toBe(
-    "05272041e09075be1af2370bd6b4cd2997960ec7b79d38fc39f8c79cef9b7e38",
+    "27b064b3e9a7911a1550f3a657b01fff7a9cb66c9035de06daadd05e3e188cea",
   );
   expect(bundle.schema_version).toBe(1);
   expect(bundle.provenance).toBe(
@@ -140,7 +140,7 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   expect(bundle.source_post).toEqual(bundle.source_pre);
   expect(sha(canonical(bundle.source_pre))).toBe(bundle.capture.source_sha256);
   expect(bundle.capture.source_sha256).toBe(
-    "b87de4cef9b032c96c953dcacf813a144f17afbc784147724f4b690307990ef1",
+    "f3f78c3c1990a9c66f600d762dfc16e81006207debc0e50fc80a9c3de9ab0520",
   );
   expect(bundle.producer_inputs).toEqual(
     bundle.source_pre.filter(
