@@ -10,10 +10,10 @@
 | ruff / ESLint / typecheck | clean (exit 0) |
 | `git diff --check` | clean (exit 0) |
 | `make build` | 통과 |
-| `make test-api` | 1971 passed (9분 21초) |
-| `make test-chat` | 1137 passed (11분 44초) |
-| `make test-tooling` | 307 passed (16.6초) — pin gate green |
-| `make test-runs` | 1213 passed (18분 42초) |
+| `make test-api` | 1971 passed (9분 28초) |
+| `make test-chat` | 1137 passed (12분 8초) |
+| `make test-tooling` | 309 passed (16.7초) — pin gate green, BLOCKED 분류 asserted |
+| `make test-runs` | 1213 passed (18분 41초) |
 | `make test-evidence` | 238 passed (1.4초) |
 | `make test-phase3-config`(lab) | 1022 passed (4.3초) |
 | `make test-web`(vitest) | 3163 passed / 125 files (단독 실행) |
