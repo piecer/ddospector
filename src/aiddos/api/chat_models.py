@@ -1,4 +1,4 @@
-"""Pure profile selection; this module never resolves names or credentials."""
+"""Pure profile selection; it checks the outbound authority but never resolves a value."""
 
 import json
 import re
@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, Field
 
+from .ai_probe import request_authority
 from .ai_settings import AIIdentifier, AIModel
 from .errors import ERRORS, DraftError
 from .models import ClosedModel
@@ -139,7 +140,7 @@ def selected(snapshot):
     )
     if (
         profile["format"] != "openai"
-        or profile["credential_env"]
+        or (profile["credential_env"] and not request_authority().outbound_enabled)
         or match is None
         or (match[2] is not None and not 1 <= int(match[2]) <= 65535)
     ):

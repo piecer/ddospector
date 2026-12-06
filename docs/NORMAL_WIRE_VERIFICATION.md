@@ -235,10 +235,10 @@ source commitments were recomputed against the live worktree. The report returne
 exit 0, PostgreSQL state `CLEAN`, container absence readback, clean native retirement and
 no remaining native resources.
 
-The promoted `tests/fixtures/runs/normal-wire-current.json` is byte-identical to that
-completed capture at
+That completed capture is retained at
 `/home1/piecer/ddospector-evidence/normal-wire-https-origin-v1/normal-wire-current.json`,
-SHA-256 `ec7d506c71af4ba7499a07f6c97fd94e2b6a9a313a3c598ee5ac8d8b2e8c7d6f`.
+SHA-256 `ec7d506c71af4ba7499a07f6c97fd94e2b6a9a313a3c598ee5ac8d8b2e8c7d6f`. It is a historical
+record and is no longer the current fixture pin; the current pin is the 2026-12-05 refresh below.
 Its 12 recorded positive HTTP rows and 39 unchanged historical synthetic negative
 rows retain distinct provenance. The Web pin changes together with the actual
 capture; historical `normal-wire.json` and `normal-wire-p0a.json` remain unchanged.
@@ -248,3 +248,40 @@ pin.
 This refresh is source-bound OFFLINE regression evidence, not an authenticated
 remote deployment, selected-model evaluation, DUT traffic or full S02 acceptance.
 Canonical and browser gate results must be read from their own actual receipts.
+
+## 2026-12-05 admitted AI-probe refresh
+
+The admitted outbound-probe path added `src/aiddos/api/ai_probe.py` and changed six
+producer-pinned paths — `app.py`, `boundary.py`, `chat_models.py`, `chat_transport.py`,
+`errors.py`, `models.py` — plus `pyproject.toml` (pytest marker registration). One genuine
+normal-only capture ran on 2026-12-05 against the final live bytes, using the existing cached,
+network-isolated PostgreSQL owner and separate OFFLINE workers: 51 cases (12 recorded positive
+HTTP rows, 39 unchanged historical synthetic negatives), 97 source commitments, probe exit 0,
+PostgreSQL state `CLEAN`, container absence readback, clean native retirement and no remaining
+native resources.
+
+The promoted `tests/fixtures/runs/normal-wire-current.json` is byte-identical to that capture at
+`/home1/piecer/ddospector-evidence/normal-wire-https-origin-v2/normal-wire-current.json`,
+SHA-256 `b83405cb005e4c897ebb1f49dbe123104cac1dacc5b66ae0048de57a93034452`. The Web pin was taken
+from that actual capture; no recorded hash was adjusted.
+
+## 2026-12-06 refresh
+
+The 2026-12-05 receipt stopped matching the tree afterwards. Two later changes to pinned producer
+paths required fresh captures rather than hash edits: the lint fix in `src/aiddos/api/ai_probe.py`,
+and the independent-review corrections in the probe path (exact named flag only, cap enforced during
+transfer, request-path authority read in `boundary.py` and `chat_models.py`).
+
+Current receipt is the capture taken after those corrections, against the bytes that are now
+committed: 51 cases (12 recorded positive HTTP rows, 39 unchanged historical synthetic negatives),
+97 source commitments, probe exit 0, report kind `REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER`
+state `SUCCEEDED`, PostgreSQL state `CLEAN`, container absence readback, volume absence readback and
+clean native retirement.
+Path: `/home1/piecer/ddospector-evidence/normal-wire-https-origin-v5/normal-wire-current.json`,
+SHA-256 `4e7ef7140fb52558820657e21e70ea40e7157c04be79ca1d1b2a9f88259a8b41`, promoted
+byte-identically to `tests/fixtures/runs/normal-wire-current.json`.
+
+Superseded records (kept, not edited): the 2026-12-05 capture
+`b83405cb005e4c897ebb1f49dbe123104cac1dacc5b66ae0048de57a93034452`, the intermediate 2026-12-06
+captures `f1e8b523449d20b2b31b1223f8a0ccd82911d4c307374b53a8ea56d884d7d092` and
+`1deb5a13122294b5850cab1e80f57fef8cf3ac963f58444756ba358b748355af`; `27789f80…` remains historical.

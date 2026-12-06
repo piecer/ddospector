@@ -237,6 +237,10 @@ class AISettingsSnapshot(AISettingsInput):
         )
 
 
+class ProbeInput(ClosedModel):
+    profile_id: AIIdentifier
+
+
 class LegacyDraftState(ClosedModel):
     """UI-01's exact schema and invariants, admitted only for explicit migration."""
 

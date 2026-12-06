@@ -1,5 +1,18 @@
-import type { AISettingsInput, AISettingsSnapshot } from "./types";
-import { assertSettingsInput, parseSettingsSnapshot } from "./wire";
+import type {
+  AISettingsInput,
+  AISettingsSnapshot,
+  ProbeCapability,
+  ProbeFailureCode,
+  ProbeMode,
+  ProbeResult,
+} from "./types";
+import {
+  assertSettingsInput,
+  parseProbeCapability,
+  parseProbeFailure,
+  parseProbeResult,
+  parseSettingsSnapshot,
+} from "./wire";
 const MAX_BYTES = 256 * 1024;
 async function readJSON(
   response: Response,
@@ -107,4 +120,95 @@ export const aiSettingsAPI = {
   read: (signal?: AbortSignal) => request("GET", undefined, signal),
   save: (input: AISettingsInput, signal?: AbortSignal) =>
     request("PUT", input, signal),
+  capability: (signal?: AbortSignal) => probeCapability(signal),
+  probe: (mode: ProbeMode, profileId: string, signal?: AbortSignal) =>
+    probe(mode, profileId, signal),
 };
+
+export class ProbeFailureError extends Error {
+  readonly code: ProbeFailureCode;
+  constructor(code: ProbeFailureCode) {
+    super(code);
+    this.name = "ProbeFailureError";
+    this.code = code;
+  }
+}
+
+export const PROBE_TIMEOUT_MS = 15_000;
+const probeAbortMessage = "Probe request cancelled.";
+
+async function probeRequest(
+  path: string,
+  body: string | undefined,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  let rejectAbort!: (reason: unknown) => void;
+  const aborted = new Promise<never>((_, reject) => {
+    rejectAbort = reject;
+  });
+  const onAbort = () => rejectAbort(controller.signal.reason);
+  controller.signal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(
+    () => controller.abort(new DOMException(probeAbortMessage, "TimeoutError")),
+    PROBE_TIMEOUT_MS,
+  );
+  async function perform(): Promise<unknown> {
+    const response = await fetch(`/api/v1/ai-settings/${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      cache: "no-store",
+      redirect: "error",
+      credentials: "same-origin",
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body }),
+    });
+    if (controller.signal.aborted) {
+      void response.body?.cancel().catch(() => undefined);
+      controller.signal.throwIfAborted();
+    }
+    const parsed = await readJSON(response, controller.signal);
+    if (response.status !== 200) {
+      const code = parseProbeFailure(parsed);
+      controller.signal.throwIfAborted();
+      throw new ProbeFailureError(code);
+    }
+    controller.signal.throwIfAborted();
+    return parsed;
+  }
+  try {
+    // One owned request only: a transport failure must not trigger a second call.
+    return await Promise.race([perform(), aborted]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    controller.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+export async function probeCapability(
+  signal?: AbortSignal,
+): Promise<ProbeCapability> {
+  return parseProbeCapability(await probeRequest("capability", undefined, signal));
+}
+
+export async function probe(
+  mode: ProbeMode,
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<ProbeResult> {
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(profileId))
+    throw new Error("Invalid probe profile reference.");
+  const parsed = await probeRequest(
+    mode === "connection" ? "test" : "models",
+    JSON.stringify({ profile_id: profileId }),
+    signal,
+  );
+  return parseProbeResult(parsed);
+}

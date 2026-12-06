@@ -25,6 +25,7 @@ def provider(payload, *, content_type="application/json", status=200, headers=No
                     "host": self.headers["Host"],
                     "body": json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
                     "encoding": self.headers.get("Accept-Encoding"),
+                    "authorization": self.headers.get("Authorization"),
                 }
             )
             self.send_response(status)
@@ -354,3 +355,46 @@ def test_default_transport_nonstream_turn_and_server_context(tmp_path):
             and r["encoding"] == "identity"
             for r in requests
         )
+
+
+def test_admitted_authority_carries_the_named_reference_exactly_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv("CHAT_TEST_TOKEN", "SECRET-PROVIDER-VALUE")
+    with provider(sse("ok"), content_type="text/event-stream") as (url, requests):
+        app = create_app(state_path=tmp_path / "draft.json")
+        with TestClient(app, base_url="http://localhost") as client:
+            configure(client, base_url=url, credential_env="CHAT_TEST_TOKEN")
+            session = start(client)[0].json()
+            turn = settled(client, app, submit(client, session)[0].json())
+            assert turn["status"] == "succeeded", turn
+            assert requests[0]["authorization"] == "Bearer SECRET-PROVIDER-VALUE"
+            assert "SECRET-PROVIDER-VALUE" not in json.dumps(turn)
+            assert len(requests) == 1
+
+
+def test_closed_authority_never_resolves_a_stored_reference(tmp_path, monkeypatch):
+    monkeypatch.delenv("DDOSPECTOR_AI_OUTBOUND", raising=False)
+    monkeypatch.setenv("CHAT_TEST_TOKEN", "SECRET-PROVIDER-VALUE")
+    with provider(sse("ok"), content_type="text/event-stream") as (url, requests):
+        app = create_app(state_path=tmp_path / "draft.json")
+        with TestClient(app, base_url="http://localhost") as client:
+            configure(client, base_url=url, credential_env="CHAT_TEST_TOKEN")
+            response = client.get("/api/v1/chat/runtime")
+            data = response.json()
+            assert data["reason"] == "CHAT_UNSUPPORTED_PROFILE" and data["supported"] is False
+            assert data["profile"] is None
+            assert requests == []
+
+
+def test_admitted_reference_that_is_not_present_stops_before_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.delenv("CHAT_TEST_TOKEN", raising=False)
+    with provider(sse("ok"), content_type="text/event-stream") as (url, requests):
+        app = create_app(state_path=tmp_path / "draft.json")
+        with TestClient(app, base_url="http://localhost") as client:
+            configure(client, base_url=url, credential_env="CHAT_TEST_TOKEN")
+            session = start(client)[0].json()
+            turn = settled(client, app, submit(client, session)[0].json())
+            assert turn["status"] == "failed"
+            assert turn["error_code"] == "AI_CREDENTIAL_UNAVAILABLE"
+            assert requests == []

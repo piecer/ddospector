@@ -274,28 +274,27 @@ it("opens and saves a profile without secure-context randomUUID", async () => {
 });
 
 it("caps creation at twenty profiles without preventing editing", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue(
-      response({
-        ...empty(),
-        profiles: Array.from({ length: 20 }, (_, i) =>
-          profile({ id: "llm-" + i, name: "Profile " + i }),
-        ),
-      }),
-    ),
+  const fetcher = vi.fn().mockResolvedValue(
+    response({
+      ...empty(),
+      profiles: Array.from({ length: 20 }, (_, i) =>
+        profile({ id: "llm-" + i, name: "Profile " + i }),
+      ),
+    }),
   );
+  vi.stubGlobal("fetch", fetcher);
   render(<AISettingsPage {...props()} />);
   await screen.findByRole("heading", { name: "Profile 19" });
   expect(screen.getByRole("button", { name: "Create profile" })).toBeDisabled();
   expect(screen.getByText(/20-profile limit/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Edit Profile 19" })).toBeEnabled();
+  // Probe actions are real actions, not a claim: nothing is asserted before a response,
+  // and they stay locked until an explicit authority read reports the authority open.
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Discover models" })).toBeDisabled();
   expect(
-    screen.getByRole("button", { name: "Test connection" }),
-  ).toBeDisabled();
-  expect(
-    screen.getByRole("button", { name: "Discover models" }),
-  ).toBeDisabled();
+    fetcher.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST"),
+  ).toHaveLength(0);
 });
 
 it.each([
@@ -729,4 +728,193 @@ it("distinguishes a loading read from authoritative empty settings", async () =>
     "/api/v1/ai-settings",
     expect.objectContaining({ method: "GET" }),
   );
+});
+
+// ---- admitted outbound probe (one bounded request, no fabricated health) ----
+const closedCapability = { outbound_enabled: false };
+const admittedCapability = { outbound_enabled: true };
+
+function probeRouter(
+  settings: AISettingsSnapshot,
+  capability: unknown,
+  probeResponse: unknown,
+  status = 200,
+) {
+  return vi.fn(async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith("/capability")) return response(capability);
+    if (init?.method === "GET") return response(settings);
+    if (probeResponse !== undefined) return response(probeResponse, status);
+    const input = JSON.parse(init?.body as string) as AISettingsInput;
+    return response({ ...settings, ...input, revision: settings.revision + 1 });
+  });
+}
+
+it("asserts nothing about the probe authority until an explicit read answers", async () => {
+  const fetcher = probeRouter(
+    { ...empty(), profiles: [profile()] },
+    admittedCapability,
+    undefined,
+  );
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Probe authority: not read")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Read probe authority" }));
+  await screen.findByText("Probe authority: admitted");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls[1][0]).toBe("/api/v1/ai-settings/capability");
+});
+
+it("keeps probe actions locked until a read reports the authority open, and locked when it reports closed", async () => {
+  const fetcher = probeRouter(
+    { ...empty(), profiles: [profile()] },
+    closedCapability,
+    undefined,
+  );
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Discover models" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Read probe authority" }));
+  await screen.findByText("Probe authority: not admitted");
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Discover models" })).toBeDisabled();
+  expect(fetcher.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST")).toHaveLength(0);
+});
+
+async function readOpenAuthority() {
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Read probe authority" }));
+  await screen.findByText("Probe authority: admitted");
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeEnabled();
+}
+
+it("sends exactly one bounded probe per click and shows only the actual response", async () => {
+  const settings = { ...empty(), profiles: [profile()] };
+  const fetcher = probeRouter(settings, admittedCapability, {
+    probe: "connection",
+    endpoint: "https://models.example.test/v1",
+    status: 200,
+    credential: "reference_resolved",
+    latency_ms: 42,
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  expect(screen.getByText("Probe authority: not read")).toBeVisible();
+  await readOpenAuthority();
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  const region = await screen.findByRole("group", { name: "Probe result" });
+  expect(within(region).getByText("Actual result for this request")).toBeInTheDocument();
+  expect(within(region).getByText("https://models.example.test/v1")).toBeInTheDocument();
+  expect(within(region).getByText("42")).toBeInTheDocument();
+  expect(within(region).getByText("reference_resolved")).toBeInTheDocument();
+  const probeCall = fetcher.mock.calls.find(([u]) => String(u).endsWith("/test"))!;
+  expect(probeCall[1]).toMatchObject({ method: "POST" });
+  expect(JSON.parse((probeCall[1] as RequestInit).body as string)).toEqual({
+    profile_id: "llm-test",
+  });
+  expect(fetcher.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST")).toHaveLength(1);
+  // The saved settings status is not rewritten by a probe result.
+  expect(screen.getByText("Draft / Not tested")).toBeVisible();
+});
+
+it("lists only the model ids the actual discovery response returned", async () => {
+  const settings = { ...empty(), profiles: [profile()] };
+  const fetcher = probeRouter(settings, admittedCapability, {
+    probe: "models",
+    endpoint: "https://models.example.test/v1",
+    status: 200,
+    credential: "none",
+    models: [{ id: "vendor/model-a" }, { id: "vendor/model-b" }],
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.click(screen.getByRole("button", { name: "Discover models" }));
+  const region = await screen.findByRole("group", { name: "Probe result" });
+  expect(within(region).getAllByText(/^vendor\/model-/)).toHaveLength(2);
+  expect(within(region).getByText("none")).toBeInTheDocument();
+  expect(within(region).queryByText("42")).not.toBeInTheDocument();
+});
+
+it("shows the fixed refusal code without reflecting provider text or claiming health", async () => {
+  const settings = { ...empty(), profiles: [profile()] };
+  const fetcher = probeRouter(
+    settings,
+    admittedCapability,
+    { code: "AI_CONNECTION_NOT_AVAILABLE", message: "PRIVATE PROVIDER TEXT" },
+    409,
+  );
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  const region = await screen.findByRole("group", { name: "Probe result" });
+  expect(within(region).getByText("AI_CONNECTION_NOT_AVAILABLE")).toBeInTheDocument();
+  expect(within(region).queryByText(/PRIVATE/)).not.toBeInTheDocument();
+  expect(within(region).queryByText(/healthy|connected|verified|reachable/i)).not.toBeInTheDocument();
+  expect(screen.getByText("Draft / Not tested")).toBeVisible();
+});
+
+it("cancels an in-flight probe on unmount and ignores its late response", async () => {
+  const settings = { ...empty(), profiles: [profile()] };
+  const pending = deferred<Response>();
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (String(url).endsWith("/test")) return pending.promise;
+    if (String(url).endsWith("/capability")) return response(admittedCapability);
+    return response(settings);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const view = render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  await waitFor(() =>
+    expect(fetcher.mock.calls.some(([u]) => String(u).endsWith("/test"))).toBe(true),
+  );
+  const probeCall = fetcher.mock.calls.find(([u]) =>
+    String(u).endsWith("/test"),
+  );
+  expect(probeCall?.[1]).toBeTruthy();
+  const probeInit = probeCall![1] as { signal: AbortSignal };
+  view.unmount();
+  expect(probeInit.signal.aborted).toBe(true);
+  await act(async () =>
+    pending.resolve(
+      response({
+        probe: "connection",
+        endpoint: "https://models.example.test/v1",
+        status: 200,
+        credential: "none",
+        latency_ms: 1,
+      }),
+    ),
+  );
+  expect(screen.queryByRole("group", { name: "Probe result" })).not.toBeInTheDocument();
+  expect(fetcher.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST")).toHaveLength(1);
+});
+
+it("renders the probe panel in Korean with the actual authority read", async () => {
+  const input = { ...props(), locale: "ko" as const };
+  vi.stubGlobal(
+    "fetch",
+    probeRouter(
+      { ...empty(), profiles: [profile({ name: "검토 모델" })] },
+      admittedCapability,
+      undefined,
+    ),
+  );
+  render(<AISettingsPage {...input} />);
+  await screen.findByRole("heading", { name: "검토 모델" });
+  expect(screen.getByText("연결 프로브")).toBeVisible();
+  expect(screen.getByText("프로브 권한: 읽지 않음")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "프로브 권한 읽기" }));
+  await screen.findByText("프로브 권한: 허용됨");
+  expect(screen.getByLabelText("프로브 프로필")).toBeEnabled();
+  expect(screen.getByRole("button", { name: "연결 테스트" })).toBeEnabled();
 });

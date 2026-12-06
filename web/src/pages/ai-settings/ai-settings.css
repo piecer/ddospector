@@ -80,6 +80,32 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.ai-settings-page .probe-authority,
+.ai-settings-page .probe-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ai-settings-page .probe-line span {
+  min-width: 90px;
+}
+.ai-settings-page .probe-result {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.ai-settings-page .probe-result p {
+  margin: 0;
+}
+.ai-settings-page .probe-models {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+}
 @media (max-width: 600px) {
   .ai-settings-page .form-grid {
     grid-template-columns: minmax(0, 1fr);

@@ -3,13 +3,14 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 
 from aiddos.runs.lifetime import lifespan
 from aiddos.startup import startup_setting
 
+from . import ai_probe
 from .boundary import LOCAL_ACCESS, DevelopmentBoundary
 from .chat import chat_router
 from .chat_runtime import ChatRuntime
@@ -130,10 +131,17 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
     def create_campaign(value: CampaignInput):
         return store.create_campaign(value)
 
+    @application.get("/api/v1/ai-settings/capability")
+    def ai_probe_capability():
+        return {"outbound_enabled": ai_probe.authority().outbound_enabled}
+
     @application.post("/api/v1/ai-settings/test")
+    async def ai_probe_connection(request: Request):
+        return ai_probe.handle(store, await request.body(), "connection")
+
     @application.post("/api/v1/ai-settings/models")
-    def deny_ai_connection():
-        return error_response("AI_CONNECTION_NOT_AVAILABLE")
+    async def ai_probe_models(request: Request):
+        return ai_probe.handle(store, await request.body(), "models")
 
     @application.post("/api/v1/runs")
     def deny_run():

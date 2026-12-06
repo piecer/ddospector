@@ -2,7 +2,13 @@ import type {
   AIModelProfile,
   AISettingsInput,
   AISettingsSnapshot,
+  ProbeCapability,
+  ProbeCredential,
+  ProbeFailureCode,
+  ProbeMode,
+  ProbeResult,
 } from "./types";
+import { PROBE_FAILURE_CODES } from "./types";
 import { integer, profileIssue } from "./validation";
 import { casefold } from "./casefold";
 function exact(
@@ -124,4 +130,64 @@ export function parseSettingsSnapshot(value: unknown): AISettingsSnapshot {
   )
     throw new Error("Invalid AI settings timestamp.");
   return value as AISettingsSnapshot;
+}
+
+export const MAX_PROBE_MODELS = 200;
+const probeBaseKeys = ["probe", "endpoint", "status", "credential"];
+
+export function parseProbeCapability(value: unknown): ProbeCapability {
+  if (
+    !exact(value, ["outbound_enabled"]) ||
+    typeof value.outbound_enabled !== "boolean"
+  )
+    throw new Error("Invalid probe capability response.");
+  return { outbound_enabled: value.outbound_enabled };
+}
+
+export function parseProbeResult(value: unknown): ProbeResult {
+  if (
+    !exact(value, [...probeBaseKeys, "latency_ms"]) &&
+    !exact(value, [...probeBaseKeys, "models"])
+  )
+    throw new Error("Invalid probe response.");
+  if (!["connection", "models"].includes(value.probe as string))
+    throw new Error("Invalid probe response.");
+  if (typeof value.endpoint !== "string" || !value.endpoint)
+    throw new Error("Invalid probe response.");
+  if (!integer(value.status, 100, 599)) throw new Error("Invalid probe response.");
+  if (!["reference_resolved", "none"].includes(value.credential as string))
+    throw new Error("Invalid probe response.");
+  const result: ProbeResult = {
+    probe: value.probe as ProbeMode,
+    endpoint: value.endpoint,
+    status: value.status,
+    credential: value.credential as ProbeCredential,
+  };
+  if (value.probe === "connection") {
+    if (!integer(value.latency_ms, 0, Number.MAX_SAFE_INTEGER))
+      throw new Error("Invalid probe response.");
+    result.latency_ms = value.latency_ms;
+    return result;
+  }
+  if (!Array.isArray(value.models) || value.models.length > MAX_PROBE_MODELS)
+    throw new Error("Invalid probe response.");
+  result.models = value.models.map((entry) => {
+    if (
+      !exact(entry, ["id"]) ||
+      typeof entry.id !== "string" ||
+      !entry.id ||
+      entry.id.length > 200
+    )
+      throw new Error("Invalid probe response.");
+    return { id: entry.id };
+  });
+  return result;
+}
+
+export function parseProbeFailure(value: unknown): ProbeFailureCode {
+  if (!exact(value, ["code", "message"]) || typeof value.message !== "string")
+    throw new Error("Invalid probe failure response.");
+  if (typeof value.code !== "string" || !PROBE_FAILURE_CODES.includes(value.code as ProbeFailureCode))
+    throw new Error("Invalid probe failure response.");
+  return value.code as ProbeFailureCode;
 }

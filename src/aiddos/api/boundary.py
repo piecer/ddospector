@@ -11,6 +11,7 @@ import time
 
 from starlette.responses import Response
 
+from .ai_probe import request_authority as probe_authority
 from .dev_access import DevelopmentAccess
 from .encoding import strict_json
 from .errors import DraftError, error_response
@@ -47,6 +48,18 @@ DENIAL_PATHS = frozenset(
         "/api/v1/ai-settings/models",
     }
 )
+AI_PROBE_PATHS = frozenset(
+    {"/api/v1/ai-settings/test", "/api/v1/ai-settings/models"}
+)
+
+
+def denial_paths() -> frozenset[str]:
+    """Probe routes deny before body grammar unless the authority is admitted.
+
+    An invalid flag value is never admitted: the request-path read reports it closed, so the
+    documented denial still applies.
+    """
+    return DENIAL_PATHS if not probe_authority().outbound_enabled else DENIAL_PATHS - AI_PROBE_PATHS
 
 
 def checked_headers(scope: dict, access: DevelopmentAccess = LOCAL_ACCESS) -> dict[str, str]:
@@ -187,7 +200,7 @@ class DevelopmentBoundary:
                 if expected_length is not None and len(body) != expected_length:
                     raise DraftError("INVALID_FRAMING")
                 raw = bytes(body)
-                if scope["path"] not in DENIAL_PATHS:
+                if scope["path"] not in denial_paths():
                     try:
                         strict_json(raw)
                     except (ValueError, RecursionError):

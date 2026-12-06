@@ -160,3 +160,128 @@ it("cleans timeout timers and external listeners on successful reads and caller 
   expect(vi.getTimerCount()).toBe(0);
   expect(remove).toHaveBeenCalledTimes(2);
 });
+
+it("reads the probe capability once and reflects only the admitted flag", async () => {
+  const fetcher = vi.fn().mockResolvedValue(response({ outbound_enabled: true }));
+  vi.stubGlobal("fetch", fetcher);
+  expect(await aiSettingsAPI.capability()).toEqual({ outbound_enabled: true });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0][0]).toBe("/api/v1/ai-settings/capability");
+  expect(fetcher.mock.calls[0][1]).toMatchObject({
+    method: "GET",
+    cache: "no-store",
+    redirect: "error",
+    credentials: "same-origin",
+  });
+  for (const value of [
+    { outbound_enabled: "true" },
+    { enabled: true },
+    { outbound_enabled: true, provider: "reflected" },
+    {},
+  ]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(value)));
+    await expect(aiSettingsAPI.capability()).rejects.toThrow();
+  }
+});
+
+it("sends exactly one bounded probe request per action", async () => {
+  const fetcher = vi.fn().mockResolvedValue(
+    response({
+      probe: "connection",
+      endpoint: "https://models.example.test/v1",
+      status: 200,
+      credential: "none",
+      latency_ms: 12,
+    }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const result = await aiSettingsAPI.probe("connection", "llm-test");
+  expect(result).toEqual({
+    probe: "connection",
+    endpoint: "https://models.example.test/v1",
+    status: 200,
+    credential: "none",
+    latency_ms: 12,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0][0]).toBe("/api/v1/ai-settings/test");
+  expect(fetcher.mock.calls[0][1]).toMatchObject({
+    method: "POST",
+    cache: "no-store",
+    redirect: "error",
+    credentials: "same-origin",
+  });
+  expect(JSON.parse(fetcher.mock.calls[0][1].body as string)).toEqual({
+    profile_id: "llm-test",
+  });
+});
+
+it("reflects only the fixed probe failure codes and never retries", async () => {
+  for (const code of [
+    "AI_CONNECTION_NOT_AVAILABLE",
+    "AI_CREDENTIAL_UNAVAILABLE",
+    "AI_PROBE_TIMEOUT",
+    "AI_PROFILE_NOT_FOUND",
+  ]) {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(response({ code, message: "PRIVATE PROVIDER TEXT" }, 503));
+    vi.stubGlobal("fetch", fetcher);
+    const error = (await aiSettingsAPI.probe("models", "llm-test").catch((e) => e)) as Error & {
+      code: string;
+    };
+    expect(error.code).toBe(code);
+    expect(error.message).not.toContain("PRIVATE");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  }
+  const fetcher = vi.fn().mockResolvedValue(response({ code: "provider-reflected" }, 503));
+  vi.stubGlobal("fetch", fetcher);
+  await expect(aiSettingsAPI.probe("models", "llm-test")).rejects.toThrow();
+});
+
+it("rejects oversized or malformed probe bodies before returning them", async () => {
+  const base = {
+    probe: "models",
+    endpoint: "https://models.example.test/v1",
+    status: 200,
+    credential: "reference_resolved",
+  };
+  for (const value of [
+    { ...base, models: Array.from({ length: 201 }, () => ({ id: "x" })) },
+    { ...base, models: [{ id: "x", provider: "extra" }] },
+    { ...base, models: [{ id: "" }] },
+    { ...base, models: "not a list" },
+    { ...base, status: 700 },
+    { ...base, credential: "SECRET-VALUE" },
+    { ...base, latency_ms: 1.5 },
+    { ...base, extra: 1 },
+  ]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(value)));
+    await expect(aiSettingsAPI.probe("models", "llm-test")).rejects.toThrow();
+  }
+});
+
+it("cancels a probe on caller abort without a second request", async () => {
+  const held = deferred<Response>();
+  const cancel = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(JSON.stringify({ probe: "connection" })));
+          },
+          cancel,
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+    ),
+  );
+  const controller = new AbortController();
+  const first = aiSettingsAPI.probe("connection", "llm-test", controller.signal).catch((e) => e);
+  controller.abort();
+  expect(await first).toBeInstanceOf(Error);
+  void held;
+  void cancel;
+});

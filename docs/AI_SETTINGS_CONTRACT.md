@@ -14,7 +14,12 @@ remain denied. CHAT-01 does not resolve credential environment references.
 
 Included: multiple named profiles; protocol is distinct from vendor; manual model ID and Base URL; explicit default; independent streaming/context/output/thinking/effort controls; profile-level connect/empty/stream retry overrides.
 
-Unavailable: plaintext API-key storage, arbitrary proxy/session headers, runtime provider activation, health claims, model discovery, connection/completion tests, automatic failover, global retry/pool machinery, or autonomous task execution. Connection tests and model discovery are disabled in the UI and denied by the server.
+Unavailable by default: plaintext API-key storage, arbitrary proxy/session headers, runtime
+provider activation, health claims, model discovery, connection/completion tests, automatic
+failover, global retry/pool machinery, or autonomous task execution. Connection tests and model
+discovery are denied by the server and disabled in the UI until the operator authority in
+"Admitted outbound probe" is present for the process; admitting that authority permits one
+bounded probe request per call and adds no execution, storage, health claim or inference.
 
 ## User surface
 
@@ -34,6 +39,12 @@ All field names below are exact. All request fields are required, including expl
 
 `GET /api/v1/ai-settings` -> `AISettingsSnapshot`
 
+`GET /api/v1/ai-settings/capability` -> `{outbound_enabled}` reports only whether the operator
+authority in "Admitted outbound probe" is admitted for this process. It performs no storage read,
+never returns the flag value or any credential reference value, and changes nothing. The UI reads it
+on an explicit user action and enables probe actions only when it reports open; before that read the
+UI states "not read" and keeps the actions locked.
+
 `PUT /api/v1/ai-settings` accepts `{revision, profiles, default_profile_id, agent_profile_id}` and returns the complete authoritative `AISettingsSnapshot` on 200. One atomic replacement is the sole mutation primitive for profile create/edit/delete/default/binding changes.
 
 `AISettingsSnapshot`:
@@ -51,7 +62,7 @@ All field names below are exact. All request fields are required, including expl
 - `format`: `anthropic` | `openai` | `openai-responses`. `openai` means Chat Completions, not a vendor restriction.
 - `model`: 1..200 characters, nonblank, no surrounding whitespace or control characters. Preserve the literal identifier.
 - `base_url`: empty or an absolute HTTP(S) URL, <=512 characters; valid hostname/port; no userinfo (including empty userinfo), query, fragment, backslash, whitespace/control characters or percent-encoded authority. It is draft metadata only: no DNS or connection during validation.
-- `credential_env`: empty or `[A-Z][A-Z0-9_]{0,63}`. This is a future server environment-variable reference, not a key. Do not look up, return, log or test any environment value.
+- `credential_env`: empty or `[A-Z][A-Z0-9_]{0,63}`. This is a future server environment-variable reference, not a key. Do not look up, return, log or test any environment value. Under the admitted probe below the named reference may be resolved only for the single owned request that needs it; the value is never stored, returned, logged or reflected, and the response carries only `reference_resolved` or `none`.
 - `rate_per_second`: integer 0..1000000; 0 = no profile-specific rate limit specified.
 - `rate_per_minute`: integer 0..1000000; 0 = no profile-specific rate limit specified.
 - `context_window_k`: integer 0..1000; 0 = reference default 200K, nonzero must be >=32. Total context capacity for a future local compression policy, not an output budget.
@@ -65,7 +76,37 @@ All field names below are exact. All request fields are required, including expl
 
 The PUT revision is the previously read revision, maximum 9007199254740990. Reject mismatch with 409 `AI_SETTINGS_CONFLICT`; it performs no write or audit mutation. Both selected IDs must exist in profiles; duplicates, dangling references or contradictory protocol options return sanitized 422. Identity/name uniqueness is checked over the entire submitted snapshot. IDs and names are not silently normalized by the API.
 
-`POST /api/v1/ai-settings/test` and `POST /api/v1/ai-settings/models` -> 409 `AI_CONNECTION_NOT_AVAILABLE`, without storage reads, secret/environment lookups, DNS, network, jobs or inference. Existing `/runs` and `/agent/execute` denials remain unchanged and unconditional.
+`POST /api/v1/ai-settings/test` and `POST /api/v1/ai-settings/models` -> 409 `AI_CONNECTION_NOT_AVAILABLE` while the outbound authority is closed, evaluated before the body grammar, without storage reads, secret/environment lookups, network, jobs or inference. Existing `/runs` and `/agent/execute` denials remain unchanged and unconditional.
+
+## Admitted outbound probe (2026-12-05)
+
+Default-closed. The two probe routes above stay denied until the operator sets exactly
+`DDOSPECTOR_AI_OUTBOUND=1` for the process; this named variable alone admits it, and a legacy
+`AIDDOS_AI_OUTBOUND` value does not. An empty or `0` value keeps the path closed; any other value
+raises `ValueError` at read time and is never admitted — the request path stays denied through an
+invalid value instead of crashing. `boundary.py` denies these two paths unless the authority is
+present, so the documented denial is the normal behavior and the enabling is an explicit operator
+act, recorded once as a warning.
+
+When admitted, one call makes exactly one owned request to the stored literal origin's `/models`
+target: no environment trust, no proxy, no redirect, no retry, one connection with no keepalive,
+`Accept-Encoding: identity`, response cap 65536 bytes enforced during transfer (not after the body
+is complete), connect 3s / write 5s / read 10s. Input is `ProbeInput` — a strict single field
+`profile_id` matching `[a-z][a-z0-9_-]{0,63}`.
+
+Per-request response (never stored state): `{probe, endpoint, status, credential, latency_ms}` for
+`connection`, `{probe, endpoint, status, credential, models}` for `models`; `models` entries are
+`{id}` only, at most 200 entries, each id 1..200 characters; `credential` is `reference_resolved`
+or `none`. Codes: 404 `AI_PROFILE_NOT_FOUND`, 503 `AI_CREDENTIAL_UNAVAILABLE`, 502
+`AI_PROBE_UNAVAILABLE`, 502 `AI_PROBE_PROTOCOL`, 413 `AI_PROBE_TOO_LARGE`, 504 `AI_PROBE_TIMEOUT`,
+422 `VALIDATION_ERROR`.
+
+The probe writes nothing: no revision change, no audit event, no health state. `connection_status`
+remains the literal `not_tested` and `execution_enabled` remains false. The UI asserts nothing about
+the authority before an actual response arrives — it reads the authority on an explicit user action,
+enables probe actions only after that read reports it open, shows only what a real response returned,
+and keeps `Draft / Not tested` for profiles that were never probed. Admitting the probe adds no
+inference execution, no provider activation and no defense verdict.
 
 ## Persistence and compatibility
 

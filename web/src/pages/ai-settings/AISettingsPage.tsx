@@ -6,16 +6,21 @@ import {
   Button,
   Dialog,
   EmptyState,
+  Field,
   Notice,
   PageHeader,
   Panel,
 } from "../../components/ui";
 import { choose } from "../../lib/i18n";
-import { aiSettingsAPI } from "./client";
+import { aiSettingsAPI, ProbeFailureError } from "./client";
 import type {
   AIModelProfile,
   AISettingsInput,
   AISettingsSnapshot,
+  ProbeCapability,
+  ProbeFailureCode,
+  ProbeMode,
+  ProbeResult,
 } from "./types";
 import { newProfile, ProfileEditor } from "./ProfileEditor";
 import { Bindings, type BindingsValue } from "./Bindings";
@@ -36,6 +41,13 @@ export function AISettingsPage({ locale }: PageProps) {
   const generation = useRef(0);
   const busy = phase === "saving" || phase === "loading";
   const [saved, setSaved] = useState(false);
+  const [capability, setCapability] = useState<ProbeCapability | null>(null);
+  const [authorityFailed, setAuthorityFailed] = useState(false);
+  const [probeId, setProbeId] = useState("");
+  const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
+  const [probeFailure, setProbeFailure] = useState<ProbeFailureCode | null>(null);
+  const [probing, setProbing] = useState(false);
+  const probeActive = useRef<AbortController | null>(null);
   const bindingDirty =
     !!snapshot &&
     (bindings.default_profile_id !== snapshot.default_profile_id ||
@@ -50,14 +62,23 @@ export function AISettingsPage({ locale }: PageProps) {
       default_profile_id: value.default_profile_id,
       agent_profile_id: value.agent_profile_id,
     });
+    setProbeId(
+      value.default_profile_id ??
+        value.agent_profile_id ??
+        value.profiles[0]?.id ??
+        "",
+    );
   }
   const read = useCallback(async (discard = false) => {
     active.current?.abort();
+    probeActive.current?.abort();
     const controller = new AbortController();
     active.current = controller;
     const token = ++generation.current;
     setPhase("loading");
     setSaved(false);
+    setProbeResult(null);
+    setProbeFailure(null);
     try {
       const value = await aiSettingsAPI.read(controller.signal);
       if (token !== generation.current || controller.signal.aborted) return;
@@ -83,8 +104,52 @@ export function AISettingsPage({ locale }: PageProps) {
       ++generation.current;
       active.current?.abort();
       active.current = null;
+      probeActive.current?.abort();
+      probeActive.current = null;
     };
   }, [read]);
+  async function readAuthority() {
+    if (busy || probing) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const token = ++generation.current;
+    try {
+      const authority = await aiSettingsAPI.capability(controller.signal);
+      if (token !== generation.current || controller.signal.aborted) return;
+      setCapability(authority);
+      setAuthorityFailed(false);
+    } catch {
+      if (token === generation.current && !controller.signal.aborted) {
+        setCapability(null);
+        setAuthorityFailed(true);
+      }
+    } finally {
+      if (active.current === controller) active.current = null;
+    }
+  }
+  async function runProbe(mode: ProbeMode) {
+    if (busy || probing || !probeId) return;
+    const controller = new AbortController();
+    probeActive.current = controller;
+    setProbing(true);
+    setProbeResult(null);
+    setProbeFailure(null);
+    try {
+      const result = await aiSettingsAPI.probe(mode, probeId, controller.signal);
+      if (controller.signal.aborted) return;
+      setProbeResult(result);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setProbeFailure(
+        failure instanceof ProbeFailureError
+          ? failure.code
+          : "AI_PROBE_UNAVAILABLE",
+      );
+    } finally {
+      if (probeActive.current === controller) probeActive.current = null;
+      setProbing(false);
+    }
+  }
   async function save(input: AISettingsInput) {
     if (blocked || active.current) return;
     const controller = new AbortController();
@@ -331,18 +396,121 @@ export function AISettingsPage({ locale }: PageProps) {
           )}
         </>
       )}
-      <Panel title={t("Connections are unavailable", "연결 기능 사용 불가")}>
+      <Panel title={t("Connection probe", "연결 프로브")}>
         <div className="form-stack">
           <p className="muted">
             {t(
-              "Connection tests and model discovery are disabled. This screen stores metadata only: no credential lookup, network connection or model execution.",
-              "연결 테스트와 모델 검색은 비활성화되어 있습니다. 이 화면은 메타데이터만 저장하며 자격 증명 조회, 네트워크 연결, 모델 실행을 하지 않습니다.",
+              "A probe sends exactly one bounded request to the stored endpoint of the selected profile, and only when the operator has admitted outbound for this process; otherwise the server refuses before reading the request body. Nothing here asserts a state before an actual response, and nothing is inferred, stored or retried.",
+              "프로브는 선택한 프로필의 저장된 엔드포인트로 정확히 하나의 제한된 요청을 보냅니다. 운영자가 이 프로세스의 아웃바운드 허용을 지정했을 때만 실행되며, 그렇지 않으면 서버가 요청 본문을 읽기 전에 거부합니다. 실제 응답이 있기 전에는 어떤 상태도 단정하지 않으며, 추론·저장·재시도는 없습니다.",
             )}
           </p>
-          <div className="button-row">
-            <Button disabled>{t("Test connection", "연결 테스트")}</Button>
-            <Button disabled>{t("Discover models", "모델 검색")}</Button>
+          <div className="probe-authority">
+            <Badge tone={capability?.outbound_enabled ? "success" : "warning"}>
+              {authorityFailed
+                ? t(
+                    "Probe authority: unknown (read failed)",
+                    "프로브 권한: 알 수 없음 (읽기 실패)",
+                  )
+                : capability === null
+                  ? t("Probe authority: not read", "프로브 권한: 읽지 않음")
+                  : capability.outbound_enabled
+                    ? t("Probe authority: admitted", "프로브 권한: 허용됨")
+                    : t(
+                        "Probe authority: not admitted",
+                        "프로브 권한: 허용되지 않음",
+                      )}
+            </Badge>
           </div>
+          <Field label={t("Probe profile", "프로브 프로필")}>
+            <select
+              value={probeId}
+              onChange={(e) => setProbeId(e.target.value)}
+            >
+              <option value="">{t("Not selected", "선택 안 됨")}</option>
+              {(snapshot?.profiles ?? []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="button-row">
+            <Button disabled={busy || probing} onClick={() => void readAuthority()}>
+              {t("Read probe authority", "프로브 권한 읽기")}
+            </Button>
+            <Button
+              disabled={
+                busy ||
+                probing ||
+                !probeId ||
+                !capability?.outbound_enabled
+              }
+              onClick={() => void runProbe("connection")}
+            >
+              {t("Test connection", "연결 테스트")}
+            </Button>
+            <Button
+              disabled={
+                busy ||
+                probing ||
+                !probeId ||
+                !capability?.outbound_enabled
+              }
+              onClick={() => void runProbe("models")}
+            >
+              {t("Discover models", "모델 검색")}
+            </Button>
+          </div>
+          {(probeResult || probeFailure) && (
+            <div
+              className="probe-result"
+              role="group"
+              aria-label={t("Probe result", "프로브 결과")}
+            >
+              <p>{t("Actual result for this request", "이 요청의 실제 결과")}</p>
+              {probeFailure ? (
+                <p className="probe-code">
+                  <code>{probeFailure}</code>
+                </p>
+              ) : (
+                <>
+                  <p className="probe-line">
+                    <span>{t("Endpoint", "엔드포인트")}</span>
+                    <code>{probeResult!.endpoint}</code>
+                  </p>
+                  <p className="probe-line">
+                    <span>{t("Status", "상태")}</span>
+                    <code>{probeResult!.status}</code>
+                  </p>
+                  <p className="probe-line">
+                    <span>{t("Credential", "자격 증명")}</span>
+                    <code>{probeResult!.credential}</code>
+                  </p>
+                  {probeResult!.latency_ms !== undefined && (
+                    <p className="probe-line">
+                      <span>{t("Latency ms", "지연(ms)")}</span>
+                      <code>{probeResult!.latency_ms}</code>
+                    </p>
+                  )}
+                  {probeResult!.models && (
+                    <ul className="probe-models">
+                      {probeResult!.models.map((model) => (
+                        <li key={model.id}>
+                          <code>{model.id}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          <p className="muted">
+            {t(
+              "A probe result is not a stored health state: the saved settings still show Draft / Not tested.",
+              "프로브 결과는 보관된 상태 정보가 아닙니다. 저장된 설정은 여전히 초안 / 테스트 안 됨으로 표시됩니다.",
+            )}
+          </p>
         </div>
       </Panel>
       <Dialog

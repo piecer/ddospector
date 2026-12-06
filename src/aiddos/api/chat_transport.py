@@ -5,6 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
 
+from .ai_probe import authority, resolve_credential
 from .chat_models import encoded, valid_text
 from .encoding import strict_json
 from .errors import DraftError
@@ -126,6 +127,14 @@ async def receive_text(profile, endpoint, payload):
     limits = httpx2.Limits(max_connections=1, max_keepalive_connections=0)
     transport = httpx2.AsyncHTTPTransport(trust_env=False, retries=0, limits=limits)
     timeout = httpx2.Timeout(connect=3, write=5, read=30, pool=3)
+    headers = {
+        "Host": host,
+        "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
+        "Accept": "application/json",
+    }
+    if authority().outbound_enabled and profile["credential_env"]:
+        headers["Authorization"] = f"Bearer {resolve_credential(profile)}"
     try:
         async with (
             httpx2.AsyncClient(
@@ -135,12 +144,7 @@ async def receive_text(profile, endpoint, payload):
                 "POST",
                 target,
                 content=encoded(payload),
-                headers={
-                    "Host": host,
-                    "Content-Type": "application/json",
-                    "Accept-Encoding": "identity",
-                    "Accept": "application/json",
-                },
+                headers=headers,
             ) as response,
         ):
             if not 200 <= response.status_code < 300:
