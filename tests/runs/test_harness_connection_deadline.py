@@ -11,6 +11,8 @@ from connection_deadline_probe import identity
 
 from tools import s02_harness as h
 
+pytestmark = pytest.mark.requires_docker
+
 CHILD = Path(__file__).with_name("connection_deadline_probe.py")
 
 

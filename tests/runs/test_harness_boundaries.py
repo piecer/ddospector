@@ -15,6 +15,8 @@ from test_harness import ModelDocker
 
 from tools import s02_harness as h
 
+pytestmark = pytest.mark.requires_docker
+
 
 def receipt(path, name, data):
     (path / (name + ".json")).write_text(json.dumps(data, indent=2) + "\n")

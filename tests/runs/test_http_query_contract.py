@@ -2,6 +2,8 @@
 
 import pytest
 
+pytestmark = pytest.mark.requires_docker
+
 
 @pytest.mark.parametrize(
     "raw",

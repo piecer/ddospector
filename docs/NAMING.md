@@ -22,6 +22,24 @@ The migration and worker require the existing separately provisioned private Pos
 
 The internal `aiddos` implementation package remains installed. The new `ddospector` entry modules delegate to the existing functions and app object rather than loading a second implementation. This preserves shared class identities, locks, owner registries, legacy imports and existing producer-origin evidence. The new namespace exposes the documented entry points, not a second copy of every internal module. Existing `python -m aiddos...` commands still work.
 
+### Placement rule for new code
+
+New code goes under `src/ddospector/` and imports the existing `aiddos` implementation; it does not
+re-implement it. A new module is added to `ddospector` only when it is an entry point or a clearly
+owned component — a second copy of an internal module is not an entry point. No bulk rename is
+performed: existing `aiddos` paths, imports and producer-pinned evidence stay as they are. If a new
+module must be reachable as `python -m ddospector.<name>`, that module is authored in `ddospector`
+and delegates.
+
+### Identifiers that must not change
+
+These are pinned by gates, fixtures or contracts, so a rename here invalidates recorded evidence:
+
+- `aiddos_s02`, `aiddos_s02_owner`, schema `aiddos_runs_v1`, the migration SQL and its checksum.
+- Browser locale preference `aegis.locale`, pending receipt `aiddos.s02.pending.v1`.
+- `AIDDOS_*` environment fallbacks listed above.
+- Frozen producer fixtures and their recorded source hashes (see `docs/NORMAL_WIRE_VERIFICATION.md`).
+
 ## Startup-setting compatibility
 
 | Preferred setting | Legacy fallback |

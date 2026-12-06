@@ -16,6 +16,8 @@ from test_harness import ModelDocker
 
 from tools import s02_harness as h
 
+pytestmark = pytest.mark.requires_docker
+
 
 def supervised_result(owner, action, *, failure=False, timeout=10):
     """Migration adapter retaining the REAL supervisor Result and observations."""

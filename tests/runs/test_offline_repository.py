@@ -3,6 +3,8 @@
 import pytest
 from offline_fixtures import application_probe
 
+pytestmark = pytest.mark.requires_docker
+
 
 def test_offline_missing_schema_never_migrates(owned_pg):
     result = application_probe(owned_pg, "missing-schema")

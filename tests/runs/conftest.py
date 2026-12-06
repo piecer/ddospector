@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tools import blockage  # noqa: E402
 from tools import s02_harness as h  # noqa: E402
 
 
@@ -110,3 +111,37 @@ def tmp_path(request):
     path = ROOT / "implementation-evidence" / "cases" / (request.node.name + "-" + uuid.uuid4().hex)
     path.mkdir(parents=True)
     return path
+
+
+def pytest_collection_modifyitems(config, items):
+    """Marked PG/Docker items report BLOCKED when the runtime is absent, never a pass."""
+    if blockage.docker_available():
+        return
+    for item in items:
+        if item.get_closest_marker("requires_docker"):
+            item.add_marker(pytest.mark.skip(reason=blockage.reason("DOCKER_MISSING")))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Prerequisite absence becomes a BLOCKED skip; custody refusals stay failures."""
+    outcome = yield
+    report = outcome.get_result()
+    value = getattr(getattr(call, "excinfo", None), "value", None)
+    if isinstance(value, h.PrerequisiteMissing):
+        report.outcome = "skipped"
+        report.longrepr = (
+            str(getattr(item, "fspath", "")),
+            str(getattr(item, "name", "")),
+            blockage.reason(str(value)),
+        )
+
+
+def pytest_terminal_summary(terminalreporter):
+    counts = blockage.blocked_counts(terminalreporter.stats)
+    if not counts:
+        return
+    terminalreporter.write_sep("=", "BLOCKED prerequisites (not counted as passed)")
+    passed = len(terminalreporter.stats.get("passed", []))
+    for line in blockage.summary(counts, passed).splitlines():
+        terminalreporter.write_line(line)

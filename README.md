@@ -8,6 +8,12 @@ AI-powered open-source framework for automated DDoS defense testing, mitigation 
 
 UI-first implementation of the project in `PLAN.md`. The historical plan is preserved. The initial delivery focuses on the complete layout/menu and real local draft workflows, **not the live test platform**. The description above states the project direction, not completed LIVE capabilities. Naming and compatibility are documented in `docs/NAMING.md`.
 
+## Current status
+
+What works, what does not and what comes next: one page, [`STATUS.md`](STATUS.md).
+Prerequisites and the BLOCKED-vs-failure distinction: `docs/DEV_SETUP.md`.
+License: Apache-2.0 (`LICENSE`). Vulnerability reporting: `SECURITY.md`. Gates and the evidence rule: `CONTRIBUTING.md`.
+
 ## Phase 1: supervised OFFLINE trial
 
 The approved first milestone is implemented and verified: a human-supervised
@@ -32,17 +38,10 @@ not `create`; never delete data or use the legacy daemon to force progress.
 
 ## Historical S02 manual-review checkpoint
 
-The immediate delivery goal has changed to a **human-supervised, single-worker,
-single-scenario OFFLINE run in a project-owned local environment**. Automatic
-recovery and multiworker operation are deferred, not accepted. The current scope
-and implementation checklist are in `docs/PHASE1_SUPERVISED_OFFLINE.md`; the
-checkpoint description below is historical and does not certify this new goal.
-
-This checkout includes the OFFLINE Runs UI and its candidate API/worker implementation
-for manual review. It is **not a completed S02 release**. At the user's request,
-backend and real-browser integration acceptance are deferred for this checkpoint.
-See `docs/S02_REVIEW_CHECKPOINT.md` for the verified scope, known gaps and review steps.
-No LIVE traffic, device control or defense evaluation is enabled.
+Preserved record, moved to `docs/history/README.md`. It does not certify the current goal:
+the current scope is `docs/PHASE1_SUPERVISED_OFFLINE.md`, and `docs/S02_REVIEW_CHECKPOINT.md`
+holds the verified scope, known gaps and review steps. No LIVE traffic, device control or
+defense evaluation is enabled.
 
 ## Run locally
 

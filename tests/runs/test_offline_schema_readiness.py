@@ -3,6 +3,8 @@
 import pytest
 from offline_fixtures import application_probe
 
+pytestmark = pytest.mark.requires_docker
+
 
 def test_missing_checksum_is_not_ready(owned_pg):
     result = application_probe(owned_pg, "schema-readiness-checksum-run")

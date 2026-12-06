@@ -3,6 +3,8 @@
 import pytest
 from offline_fixtures import application_probe
 
+pytestmark = pytest.mark.requires_docker
+
 
 @pytest.mark.parametrize("route", ["run", "request"])
 def test_missing_get_precedes_corrupt_quota(owned_pg, route):

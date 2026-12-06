@@ -80,6 +80,10 @@ class Blocked(RuntimeError):
     """Custody/prerequisite refusal; retained evidence requires recovery."""
 
 
+class PrerequisiteMissing(Blocked):
+    """The environment prerequisite is absent: reported BLOCKED, never a pass or a defect."""
+
+
 @contextmanager
 def close_once(resource):
     """Never retry a close that may have released its underlying descriptor."""
@@ -695,7 +699,7 @@ class Docker:
         self.observe = observe
         self.executable = shutil.which("docker", path="/usr/bin:/bin")
         if not self.executable:
-            raise Blocked("DOCKER_MISSING")
+            raise PrerequisiteMissing("DOCKER_MISSING")
 
     def call(self, *args, timeout=10):
         return run_child(
@@ -718,7 +722,7 @@ def admit(observed):
         or len(path.encode("utf-8")) > 80
         or any(c.isspace() or c in ",\x00" for c in path)
     ):
-        raise Blocked("PREREQUISITE_REFUSED")
+        raise PrerequisiteMissing("PREREQUISITE_REFUSED")
 
 
 def work_operation(method):

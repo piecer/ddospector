@@ -17,6 +17,8 @@ import pytest
 
 from tools import s02_harness as h
 
+pytestmark = pytest.mark.requires_docker
+
 
 class ModelDocker:
     """Stateful daemon model; never a real PG witness."""

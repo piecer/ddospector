@@ -4,7 +4,11 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from tools import s02_harness as h
+
+pytestmark = pytest.mark.requires_docker
 
 ROOT = Path(__file__).resolve().parents[2]
 

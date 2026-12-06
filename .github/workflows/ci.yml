@@ -1,0 +1,67 @@
+name: validation
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-free:
+    name: Docker-free gates (ruff + Python suites that need no container runtime + web)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Locked dependencies
+        run: |
+          uv sync --frozen
+          npm --prefix web ci
+      - name: Ruff
+        run: uv run --frozen ruff check src tests/api tests/chat tests/runs tests/tooling tests/evidence tests/lab tools
+      - name: Whitespace gate
+        run: git diff --check "${{ github.event.pull_request.base.sha || github.sha }}" HEAD
+      - name: Python gates with no container runtime
+        # tests/runs is deliberately NOT run here: it is the container-runtime gate.
+        run: uv run --frozen pytest tests/api tests/chat tests/tooling tests/evidence tests/lab -q
+      - name: Web lint, typecheck, unit tests, build
+        run: |
+          npm --prefix web run lint
+          npm --prefix web run typecheck
+          npm --prefix web test
+          npm --prefix web run build
+
+  runs-docker:
+    name: Container-runtime gate (tests/runs, marked requires_docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Locked dependencies
+        run: uv sync --frozen
+      - name: Pinned image must be present under its pinned ID (no implicit pull)
+        run: |
+          docker pull postgres:16.6-alpine3.21
+          pinned=$(uv run --frozen python -c 'from tools import s02_harness as h; print(h.IMAGE_ID)')
+          observed=$(docker image inspect postgres:16.6-alpine3.21 --format '{{.Id}}')
+          printf 'pinned %s\nobserved %s\n' "$pinned" "$observed"
+          if [ "$pinned" != "$observed" ]; then
+            echo "pinned image drift: the harness refuses to pull and reports BLOCKED"
+            exit 1
+          fi
+      - name: Runs gate
+        run: make test-runs

@@ -15,6 +15,8 @@ from test_harness import ModelDocker
 
 from tools import s02_harness as h
 
+pytestmark = pytest.mark.requires_docker
+
 
 def test_pending_precedes_first_custody_preparation(tmp_path, monkeypatch):
     owner = h.Harness(tmp_path, backend=ModelDocker()).create()
