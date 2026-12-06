@@ -44,6 +44,19 @@ CI 최초 실행의 나머지 두 원인도 함께 교정했다:
 - `actions/checkout@v4` 기본 shallow checkout 때문에 historical tree object를 resolve하는 provenance test가
   실패했다 → `fetch-depth: 0`. CI에서 pull step은 계약 위반이라 제거했다(lookup만 사용).
 
+PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의존성과 분류였다. 모두 교정했다:
+- real-execution harness test가 pinned image 없는 runner에서 hard assert로 실패했다(exit 78을 1로 단언).
+  CLI가 `primary == "PrerequisiteMissing"`를 보고하면 BLOCKED skip으로 처리한다
+  (`tests/runs/test_harness.py`의 `blocked_by_absent_pinned_image`).
+- Unicode/oracle gate는 recorded runtime(CPython 3.12.13, Unicode 15.0.0)에 bound돼 있다. runner는
+  patch가 달라 IDNA 경로가 다르다 → recorded runtime 부재는 FAIL이 아니라 BLOCKED skip + label로 보고된다
+  (`web/src/pages/ai-settings/runtime-blockage.ts`, `tools/generate_unicode.py`의 `runtime_label`).
+  CI runner는 같은 patch(3.12.13)로 pin했다.
+- pinned source 파일 세 개가 tooling에 의해 mode 755로 남아 clean checkout(644)과 불일치였다. mode를
+  canonical화(0o644)하고 실제 캡처를 다시 수행해 receipt를 갱신했다. hash 값만 고치지 않았다.
+- chat native probe가 `os.environ["TMPDIR"]`을 직접 참조했다(harness child에서만 존재). plain checkout에서
+  system temp로 fallback한다. Vitest skip 동작은 probe gate로 확인했다(`Tests 1 skipped`).
+
 ## 안 되는 것
 
 - **AI 연결 프로브**: 기본값 거절. 운영자가 이 프로세스에 `DDOSPECTOR_AI_OUTBOUND=1`을 정확히 지정했을 때만

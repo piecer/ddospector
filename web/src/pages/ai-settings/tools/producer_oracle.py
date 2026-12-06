@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from generate_unicode import require_runtime
+from generate_unicode import require_runtime, runtime_label
 
 from aiddos.api.app import create_app
 
@@ -49,4 +49,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    label = runtime_label()
+    if label:
+        print(json.dumps({"blocked": label}, ensure_ascii=True))
+    else:
+        main()

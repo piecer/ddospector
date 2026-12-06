@@ -19,7 +19,10 @@ async def main():
     import aiddos.api.chat_tool_domain as module
 
     assert Path(module.__file__).resolve() == root / "src/aiddos/api/chat_tool_domain.py"
-    with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
+    # TMPDIR is an isolated directory when the harness owns the run; a plain checkout
+    # has no TMPDIR, so fall back to the system temp dir rather than failing.
+    scratch = os.environ.get("TMPDIR") or tempfile.gettempdir()
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
         draft = DraftStore(Path(directory) / "draft.json")
         worker = DomainWorker(draft)
         entered, release = threading.Event(), threading.Event()

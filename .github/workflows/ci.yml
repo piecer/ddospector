@@ -17,7 +17,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          # The Unicode tables and the oracle are bound to this exact CPython patch;
+          # a different patch changes the IDNA path and the gate would report BLOCKED.
+          python-version: "3.12.13"
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
@@ -53,7 +55,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.13"
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true

@@ -11,7 +11,7 @@ import random
 import sys
 import unicodedata
 
-from generate_unicode import require_runtime
+from generate_unicode import runtime_label
 from pydantic import TypeAdapter
 
 from aiddos.api.ai_settings import AIBaseURL
@@ -122,5 +122,8 @@ def exhaustive():
 
 
 if __name__ == "__main__":
-    require_runtime()
-    print(json.dumps(exhaustive() if sys.argv[1] == "exhaustive" else corpus(), ensure_ascii=True))
+    label = runtime_label()
+    if label:
+        print(json.dumps({"blocked": label}, ensure_ascii=True))
+    else:
+        print(json.dumps(exhaustive() if sys.argv[1] == "exhaustive" else corpus(), ensure_ascii=True))
