@@ -41,6 +41,10 @@ def assert_required_gate(text: str) -> None:
 
 def test_long_docker_free_suites_are_split_across_independent_jobs():
     text = WORKFLOW.read_text()
+    assert re.search(
+        r"(?m)^on:\n  push:\n    branches:\n      - master\n  pull_request:$",
+        text,
+    )
     static = job_block(text, "static")
     assert "github.event.pull_request.base.sha || github.event.before" in static
     assert 'git cat-file -e "${BASE}^{commit}"' in static
