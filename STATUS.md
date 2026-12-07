@@ -1,6 +1,6 @@
 # STATUS
 
-측정 기준: 2026-12-06, 이 머신(piecer-H610H7-M2)에서 실제 실행한 결과. HEAD `9d9635e` 이후 로컬 M0-4 변경 포함.
+측정 기준: 2026-12-07, 이 머신(piecer-H610H7-M2)의 로컬 gate와 PR #5 workflow head `4774f91` hosted 결과. 이후 상태 문서 갱신 포함.
 게이트는 단독 runner에서 순서대로 실행했다(두 pytest 프로세스 동시 실행은 basetemp 공유로 false failure를 만든다).
 
 ## 지금 되는 것
@@ -20,6 +20,7 @@
 | Playwright E2E | 86 passed (1.9분) |
 | `make doctor` | uv·node·npm·container_runtime·chromium 모두 OK (exit 0) |
 | master CI (`9d9635e`, run `47641382576`) | Docker-free required check 성공(29분 28초), container-runtime required check 성공(2분 5초) |
+| PR #5 hosted CI (`4774f91`, run `47820891791`) | 전체 7개 check green, end-to-end 13분 57초(52.7% 단축), action annotation 0건 |
 | master 보호 규칙 | strict required checks 2개, admin 적용, linear history, force-push·삭제 금지 |
 
 환경 부재는 FAIL이 아니라 BLOCKED로 보고되고 PASS와 별도 집계된다. 확인: Docker 없을 때 `tests/runs` 샘플 69건이 FAIL/ERROR 0 + `BLOCKED` skip + 별도 요약 출력.
@@ -59,14 +60,11 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 - chat native probe가 `os.environ["TMPDIR"]`을 직접 참조했다(harness child에서만 존재). plain checkout에서
   system temp로 fallback한다. Vitest skip 동작은 probe gate로 확인했다(`Tests 1 skipped`).
 
-## 제한·검증 대기
+## 제한
 
 - **AI 연결 프로브**: 기본값 거절. 운영자가 이 프로세스에 `DDOSPECTOR_AI_OUTBOUND=1`을 정확히 지정했을 때만
   call당 하나의 bounded 요청(전송 중 65536바이트 cap, connect 3s / write 5s / read 10s, proxy·redirect·retry·env trust 없음).
   credential reference는 그 단일 요청에서만 해석되고 저장·로그·반영되지 않는다. 프로브는 저장·상태·health 판정을 만들지 않는다.
-- **M0-4 hosted 검증**: API·Chat·tooling/evidence/lab·Web·정적 검사를 독립 runner로 분할하고 기존 required-check 이름을
-  fail-closed 집계 job으로 유지하는 변경은 로컬 구현됐다. 최신 공식 action은 immutable SHA로 pin했다. 아직 원격에 push하지 않아
-  새 workflow의 실제 wall-clock과 Node.js 20 폐기 경고 제거는 hosted runner에서 미확인이다.
 
 ## 독립 리뷰 결과(2026-12-06)
 
@@ -79,7 +77,7 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 
 ## 다음
 
-1. M0-4 변경을 리뷰 가능한 커밋으로 만들고 push한 뒤, 분할 workflow의 hosted wall-clock·각 job 결과·required-check 집계를 확인한다.
+1. PR #5를 최종 리뷰·merge한 뒤 master push run에서 required check 2개와 branch protection 연속성을 다시 확인한다.
 2. `PLAN.md` §9 결정 사항(M2 오프라인 실측 평가 우선 여부, 배포 범위, Lab 사양)을 확정한 뒤 M2-1 판정 체계 계약을 시작한다.
 
 ## M0 체크리스트
@@ -87,7 +85,7 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 - [x] M0-1 CI(`.github/workflows/ci.yml`) + master strict required checks 2개 + admin 적용 branch protection
 - [x] M0-2 `requires_docker` marker + BLOCKED 별도 집계
 - [x] M0-3 `make doctor` + `docs/DEV_SETUP.md`
-- [ ] M0-4 테스트 시간 — 독립 CI job 분할·fail-closed required aggregator·immutable action pin 로컬 구현, hosted 측정 대기
+- [x] M0-4 테스트 시간 — hosted 병렬 job·fail-closed required aggregator·immutable action pin, 29분 28초 → 13분 57초
 - [x] M0-5 `STATUS.md` + README 상단 링크(과거 checkpoint는 `docs/history/`로 이동, 내용 보존)
 - [x] M0-6 `docs/NAMING.md` 신규 코드 배치 규칙 + 변경 금지 식별자
 - [x] M0-7 LICENSE·SECURITY·CONTRIBUTING
