@@ -60,6 +60,7 @@ def test_long_docker_free_suites_are_split_across_independent_jobs():
     assert "make test-evidence" in support
     assert "make test-phase3-config" in support
     web = job_block(text, "web")
+    assert "fetch-depth: 0" in web
     assert "actions/setup-python@" in web
     assert "astral-sh/setup-uv@" in web
     assert "uv sync --frozen" in web
