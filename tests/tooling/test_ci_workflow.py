@@ -50,10 +50,16 @@ def test_long_docker_free_suites_are_split_across_independent_jobs():
     assert "run: make test-api" in job_block(text, "python-api")
     assert "run: make test-chat" in job_block(text, "python-chat")
     support = job_block(text, "python-support")
+    assert "actions/setup-node@" in support
+    assert "npm --prefix web ci" in support
     assert "make test-tooling" in support
     assert "make test-evidence" in support
     assert "make test-phase3-config" in support
     web = job_block(text, "web")
+    assert "actions/setup-python@" in web
+    assert "astral-sh/setup-uv@" in web
+    assert "uv sync --frozen" in web
+    assert "npm --prefix web ci" in web
     assert "npm --prefix web test" in web
     assert "npm --prefix web run build" in web
     assert_required_gate(text)
