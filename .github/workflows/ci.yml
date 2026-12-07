@@ -8,55 +8,163 @@ permissions:
   contents: read
 
 jobs:
-  docker-free:
-    name: Docker-free gates (ruff + Python suites that need no container runtime + web)
+  static:
+    name: Static gates (ruff + whitespace)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Locked dependencies
+        run: uv sync --frozen
+      - name: Ruff
+        run: uv run --frozen ruff check src tests/api tests/chat tests/runs tests/tooling tests/evidence tests/lab tools
+      - name: Whitespace gate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            git diff --check "$BASE" HEAD
+          else
+            EMPTY_TREE=$(git hash-object -t tree /dev/null)
+            git diff --check "$EMPTY_TREE" HEAD
+          fi
+
+  python-api:
+    name: Python API suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # The Unicode tables and the oracle are bound to this exact CPython patch;
           # a different patch changes the IDNA path and the gate would report BLOCKED.
           python-version: "3.12.13"
-      - uses: astral-sh/setup-uv@v3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-      - uses: actions/setup-node@v4
+      - name: Locked dependencies
+        run: uv sync --frozen
+      - name: API tests
+        run: make test-api
+
+  python-chat:
+    name: Python Chat suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Locked dependencies
+        run: uv sync --frozen
+      - name: Chat tests
+        run: make test-chat
+
+  python-support:
+    name: Python tooling, evidence and lab suites
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A provenance test resolves a historical tree object; a shallow checkout
+          # would make it fail instead of reporting the missing prerequisite.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Locked dependencies
+        run: uv sync --frozen
+      - name: Tooling, evidence and lab tests
+        run: |
+          make test-tooling
+          make test-evidence
+          make test-phase3-config
+
+  web:
+    name: Web lint, typecheck, unit tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: Locked dependencies
-        run: |
-          uv sync --frozen
-          npm --prefix web ci
-      - name: Ruff
-        run: uv run --frozen ruff check src tests/api tests/chat tests/runs tests/tooling tests/evidence tests/lab tools
-      - name: Whitespace gate
-        run: git diff --check "${{ github.event.pull_request.base.sha || github.sha }}" HEAD
-      - name: Python gates with no container runtime
-        # tests/runs is deliberately NOT run here: it is the container-runtime gate.
-        run: uv run --frozen pytest tests/api tests/chat tests/tooling tests/evidence tests/lab -q
-      - name: Web lint, typecheck, unit tests, build
+        run: npm --prefix web ci
+      - name: Web gates
         run: |
           npm --prefix web run lint
           npm --prefix web run typecheck
           npm --prefix web test
           npm --prefix web run build
 
+  docker-free:
+    name: Docker-free gates (ruff + Python suites that need no container runtime + web)
+    needs:
+      - static
+      - python-api
+      - python-chat
+      - python-support
+      - web
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    env:
+      STATIC_RESULT: ${{ needs.static.result }}
+      PYTHON_API_RESULT: ${{ needs.python-api.result }}
+      PYTHON_CHAT_RESULT: ${{ needs.python-chat.result }}
+      PYTHON_SUPPORT_RESULT: ${{ needs.python-support.result }}
+      WEB_RESULT: ${{ needs.web.result }}
+    steps:
+      - name: Require every Docker-free gate
+        run: |
+          printf '%s\n' \
+            "static=$STATIC_RESULT" \
+            "python-api=$PYTHON_API_RESULT" \
+            "python-chat=$PYTHON_CHAT_RESULT" \
+            "python-support=$PYTHON_SUPPORT_RESULT" \
+            "web=$WEB_RESULT"
+          test "$STATIC_RESULT" = success
+          test "$PYTHON_API_RESULT" = success
+          test "$PYTHON_CHAT_RESULT" = success
+          test "$PYTHON_SUPPORT_RESULT" = success
+          test "$WEB_RESULT" = success
+
   runs-docker:
     name: Container-runtime gate (tests/runs, marked requires_docker)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A provenance test resolves a historical tree object; a shallow checkout
           # would make it fail instead of reporting the missing prerequisite.
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.13"
-      - uses: astral-sh/setup-uv@v3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - name: Locked dependencies
