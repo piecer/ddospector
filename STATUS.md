@@ -1,6 +1,6 @@
 # STATUS
 
-측정 기준: 2026-12-06, 이 머신(piecer-H610H7-M2)에서 실제 실행한 결과. HEAD `5aeec47` 이후 진행 중인 변경 포함.
+측정 기준: 2026-12-06, 이 머신(piecer-H610H7-M2)에서 실제 실행한 결과. HEAD `9d9635e` 이후 로컬 M0-4 변경 포함.
 게이트는 단독 runner에서 순서대로 실행했다(두 pytest 프로세스 동시 실행은 basetemp 공유로 false failure를 만든다).
 
 ## 지금 되는 것
@@ -10,15 +10,17 @@
 | ruff / ESLint / typecheck | clean (exit 0) |
 | `git diff --check` | clean (exit 0) |
 | `make build` | 통과 |
-| `make test-api` | 1971 passed (9분 28초) |
-| `make test-chat` | 1137 passed (12분 8초) |
-| `make test-tooling` | 309 passed (16.7초) — pin gate green, BLOCKED 분류 asserted |
-| `make test-runs` | 1213 passed (18분 41초) |
+| `make test-api` | 1971 passed (10분 47초) |
+| `make test-chat` | 1137 passed (13분 42초, 외부 pytest process group 0건 감시) |
+| `make test-tooling` | 312 passed (16.7초) — workflow 정의·pin gate green, BLOCKED 분류 asserted |
+| `make test-runs` | 1213 passed (19분 5초) |
 | `make test-evidence` | 238 passed (1.4초) |
-| `make test-phase3-config`(lab) | 1022 passed (4.3초) |
-| `make test-web`(vitest) | 3163 passed / 125 files (단독 실행) |
+| `make test-phase3-config`(lab) | 1022 passed (4.4초) |
+| `make test-web`(vitest) | 3163 passed / 125 files (33.9초, 단독 실행) |
 | Playwright E2E | 86 passed (1.9분) |
 | `make doctor` | uv·node·npm·container_runtime·chromium 모두 OK (exit 0) |
+| master CI (`9d9635e`, run `47641382576`) | Docker-free required check 성공(29분 28초), container-runtime required check 성공(2분 5초) |
+| master 보호 규칙 | strict required checks 2개, admin 적용, linear history, force-push·삭제 금지 |
 
 환경 부재는 FAIL이 아니라 BLOCKED로 보고되고 PASS와 별도 집계된다. 확인: Docker 없을 때 `tests/runs` 샘플 69건이 FAIL/ERROR 0 + `BLOCKED` skip + 별도 요약 출력.
 
@@ -57,13 +59,14 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 - chat native probe가 `os.environ["TMPDIR"]`을 직접 참조했다(harness child에서만 존재). plain checkout에서
   system temp로 fallback한다. Vitest skip 동작은 probe gate로 확인했다(`Tests 1 skipped`).
 
-## 안 되는 것
+## 제한·검증 대기
 
 - **AI 연결 프로브**: 기본값 거절. 운영자가 이 프로세스에 `DDOSPECTOR_AI_OUTBOUND=1`을 정확히 지정했을 때만
   call당 하나의 bounded 요청(전송 중 65536바이트 cap, connect 3s / write 5s / read 10s, proxy·redirect·retry·env trust 없음).
   credential reference는 그 단일 요청에서만 해석되고 저장·로그·반영되지 않는다. 프로브는 저장·상태·health 판정을 만들지 않는다.
-- **CI branch protection**: `.github/workflows/ci.yml` 존재. required check는 workflow가 기본 브랜치에서 최소 한 번 실행된 뒤 추가할 수 있다.
-- LICENSE는 Apache-2.0로 작성됨(`LICENSE`). `SECURITY.md`, `CONTRIBUTING.md` 존재.
+- **M0-4 hosted 검증**: API·Chat·tooling/evidence/lab·Web·정적 검사를 독립 runner로 분할하고 기존 required-check 이름을
+  fail-closed 집계 job으로 유지하는 변경은 로컬 구현됐다. 최신 공식 action은 immutable SHA로 pin했다. 아직 원격에 push하지 않아
+  새 workflow의 실제 wall-clock과 Node.js 20 폐기 경고 제거는 hosted runner에서 미확인이다.
 
 ## 독립 리뷰 결과(2026-12-06)
 
@@ -76,16 +79,15 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 
 ## 다음
 
-1. `ci.yml` push 후 Actions 최초 실행 확인, main 보호 규칙 + required check 추가(gh).
-2. 성능(M0-4): vitest environment 생성 27%, `tests/api` 9분 → 분할/병렬 검토. 가장 느린 테스트
-   `tests/runs/test_worker_lifecycle.py::test_worker_unaccelerated_300s_queued_deadline` (단독 5분, budget 360초) → unloaded runner 단독 실행 필요.
+1. M0-4 변경을 리뷰 가능한 커밋으로 만들고 push한 뒤, 분할 workflow의 hosted wall-clock·각 job 결과·required-check 집계를 확인한다.
+2. `PLAN.md` §9 결정 사항(M2 오프라인 실측 평가 우선 여부, 배포 범위, Lab 사양)을 확정한 뒤 M2-1 판정 체계 계약을 시작한다.
 
 ## M0 체크리스트
 
-- [x] M0-1 CI(`.github/workflows/ci.yml`: Docker 불필요 group + 별도 runtime job) — 보호 규칙은 최초 실행 후 적용
+- [x] M0-1 CI(`.github/workflows/ci.yml`) + master strict required checks 2개 + admin 적용 branch protection
 - [x] M0-2 `requires_docker` marker + BLOCKED 별도 집계
 - [x] M0-3 `make doctor` + `docs/DEV_SETUP.md`
-- [ ] M0-4 테스트 시간 (측정 완료, 개선 결정 대기)
+- [ ] M0-4 테스트 시간 — 독립 CI job 분할·fail-closed required aggregator·immutable action pin 로컬 구현, hosted 측정 대기
 - [x] M0-5 `STATUS.md` + README 상단 링크(과거 checkpoint는 `docs/history/`로 이동, 내용 보존)
 - [x] M0-6 `docs/NAMING.md` 신규 코드 배치 규칙 + 변경 금지 식별자
 - [x] M0-7 LICENSE·SECURITY·CONTRIBUTING
