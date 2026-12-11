@@ -89,7 +89,7 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 - fixture mode가 실제로 실패했다: `POST /api/v1/chat/sessions` → `503 CHAT_STORAGE_ERROR`. 원인은 harness가 store parent를 default umask(0775)로 만든 것 — chat storage는 group-writable parent를 refuse한다(`st_mode & 0o022`). harness가 owning directory를 owner-only(0700)로 만들고 기존 loose directory는 adopt하지 않는다.
 - live 확인(fixture case, synthetic provider): agent/target/skill 모두 `browser exit 0`, `provider_requests 3`, `cleanup_verified true`, `wrapper_exit 0`, verdict `FIXTURE_BROWSER_PASS_NOT_REAL`.
 - regression tests: `tests/chat/test_chat_tool_storage.py`(storage refuses group-writable parent), `tests/tooling/test_chat_tools_acceptance.py`(harness creates owner-only and refuses an existing loose dir). 재실행: test-chat 1138 passed(727.12s), test-tooling 317 passed(16.86s), ruff clean.
-- pinned path 영향: `tools/chat_tools_acceptance.py`, `tests/chat/test_chat_tool_storage.py`, `tests/tooling/test_chat_tools_acceptance.py`는 chat bundle pin 대상이므로 recapture 시 drift 집합에 포함된다.
+- pinned path 영향: `tools/chat_tools_acceptance.py`와 `tests/tooling/test_chat_tools_acceptance.py`는 chat bundle pin 대상이므로 recapture 시 drift 집합에 포함된다(현재 live-checked bundle의 drift 7 pins). `tests/chat/test_chat_tool_storage.py`는 pin 대상이 아니다.
 
 ## BLOCKED (2026-12-11)
 
