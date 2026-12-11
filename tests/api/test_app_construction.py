@@ -9,6 +9,7 @@ import warnings
 from pathlib import Path
 
 import pytest
+from fastapi import routing as fastapi_routing
 from fastapi._compat.v2 import ModelField
 from fastapi.testclient import TestClient
 from scenario_producer import definition, register_targets
@@ -154,6 +155,21 @@ def test_concurrent_apps_keep_routes_filters_and_cas(tmp_path, same_path):
         statuses = sorted(f.result(10) for f in futures)
     assert statuses == ([201, 409] if same_path else [201, 201])
     assert warnings.filters == before
+
+
+def test_create_app_materializes_included_routes_before_serving_requests(tmp_path, monkeypatch):
+    app = create_app(state_path=tmp_path / "draft.json")
+
+    def late_route_construction(*args, **kwargs):
+        raise AssertionError("included route construction escaped the serialized app builder")
+
+    monkeypatch.setattr(
+        vars(fastapi_routing)["_EffectiveRouteContext"],
+        "from_api_route",
+        classmethod(late_route_construction),
+    )
+    with TestClient(app, base_url="http://localhost") as client:
+        assert client.get("/api/v1/offline-runs/not-valid").status_code == 422
 
 
 @pytest.mark.parametrize("builder", ["scenario", "runs", "app"])

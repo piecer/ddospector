@@ -156,6 +156,10 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
     application.include_router(tool_router(chat))
     application.include_router(runs)
     application.include_router(evidence_router())
+    # FastAPI 0.143 builds included-route Pydantic fields on the first request.
+    # Materialize them while the process-wide construction lock still protects
+    # warning contexts; serving requests must be read-only with respect to routes.
+    application.openapi()
     return application
 
 

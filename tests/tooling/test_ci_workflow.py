@@ -7,7 +7,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-REQUIRED_PARTS = {"static", "python-api", "python-chat", "python-support", "web"}
+RUNS_EXECUTED_WORKFLOW = ROOT / ".github" / "workflows" / "runs-executed.yml"
+REQUIRED_PARTS = {"static", "python-api", "python-chat", "python-support", "web", "e2e"}
+IMAGE_DIGEST = "sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef"
 
 
 def job_block(text: str, name: str) -> str:
@@ -28,7 +30,7 @@ def required_needs(block: str) -> set[str]:
 def assert_required_gate(text: str) -> None:
     block = job_block(text, "docker-free")
     required_name = (
-        "name: Docker-free gates (ruff + Python suites that need no container runtime + web)"
+        "name: Docker-free gates (ruff + Python suites + web + browser E2E)"
     )
     assert required_name in block
     assert required_needs(block) == REQUIRED_PARTS
@@ -67,6 +69,20 @@ def test_long_docker_free_suites_are_split_across_independent_jobs():
     assert "npm --prefix web ci" in web
     assert "npm --prefix web test" in web
     assert "npm --prefix web run build" in web
+    e2e = job_block(text, "e2e")
+    assert "actions/setup-python@" in e2e
+    assert "astral-sh/setup-uv@" in e2e
+    assert "actions/setup-node@" in e2e
+    assert "uv sync --frozen" in e2e
+    assert "npm --prefix web ci" in e2e
+    assert "playwright install --with-deps chromium" in e2e
+    assert "run: make test-e2e" in e2e
+    runs = job_block(text, "runs-docker")
+    assert "Container prerequisite classification (not acceptance)" in runs
+    assert "lookup only; never installs or pulls" in runs
+    assert "docker pull" not in runs
+    assert "run: make test-runs" in runs
+    assert "reports BLOCKED and exits 0" in runs
     assert_required_gate(text)
 
 
@@ -77,8 +93,19 @@ def test_required_gate_definition_rejects_a_missing_dependency():
         assert_required_gate(mutated)
 
 
+def test_runs_acceptance_requires_a_preloaded_dedicated_runner():
+    text = RUNS_EXECUTED_WORKFLOW.read_text()
+    assert re.search(r"(?m)^on:\n  workflow_dispatch:$", text)
+    assert "runs-on: [self-hosted, linux, x64, ddospector-runs]" in text
+    assert "docker pull" not in text
+    assert f'IMAGE_DIGEST: "{IMAGE_DIGEST}"' in text
+    assert 'test "$ACTUAL_IMAGE_ID" = "$IMAGE_DIGEST"' in text
+    assert "run: make test-runs" in text
+    assert "persist-credentials: false" in text
+
+
 def test_actions_are_immutable_and_checkout_does_not_persist_credentials():
-    text = WORKFLOW.read_text()
+    text = WORKFLOW.read_text() + "\n" + RUNS_EXECUTED_WORKFLOW.read_text()
     uses = re.findall(r"(?m)^\s+- uses: (\S+)", text)
     assert uses
     assert all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", action) for action in uses)
