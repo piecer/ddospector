@@ -42,3 +42,9 @@ def test_selected_run_real_postgresql_and_separate_process(owned_pg):
     assert value["state"] == "SUCCEEDED" and value["attempt"] == 1
     assert value["other_run_untouched"] and value["repeat_refused"]
     assert value["stored_result_matches_http"]
+    assert value["operator_reconcile"] == {
+        "inspected_live_lease": True,
+        "expired_action": "REQUEUED",
+        "event": "REQUEUED",
+        "stale_compare_and_set": "CONFLICT",
+    }

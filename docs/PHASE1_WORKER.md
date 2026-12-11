@@ -55,10 +55,34 @@ packets, measured telemetry or defense verdicts.
 
 If a worker stops without a confirmed terminal result, preserve the existing Run
 and investigate before any new invocation. A RUNNING/CANCEL_REQUESTED record may
-remain unresolved and block entry. Repeating the command does not repair it.
+remain unresolved and block entry. Repeating the worker command does not repair it.
 Do not delete the database, edit counters or launch the legacy daemon to force
-progress. Automatic recovery and a general manual-reconciliation utility are not
-part of this component.
+progress.
+
+Use the explicit operator path instead. Inspection is read-only and reports the
+current state, generation and the action that is eligible under the same precedence
+as worker recovery:
+
+```sh
+DDOSPECTOR_RUN_DB_SOCKET=/absolute/owned/socket \
+  make runs-inspect RUN_ID=<exact-run-id>
+```
+
+If `eligible_action` is non-null, copy the returned state and generation unchanged
+into the compare-and-set command:
+
+```sh
+DDOSPECTOR_RUN_DB_SOCKET=/absolute/owned/socket \
+  make runs-reconcile RUN_ID=<exact-run-id> \
+  EXPECTED_STATE=<returned-state> EXPECTED_GENERATION=<returned-generation>
+```
+
+The command takes the exclusive repository-directory lock, mutates only that Run,
+uses the existing transactional transition and event path, and never deletes data.
+A live lease returns `NOT_ELIGIBLE`; a changed state or generation returns `CONFLICT`;
+both exit 69 without mutation. `BUSY` exits 75 when a worker owns the repository,
+and configuration/schema refusal exits 78. Re-inspect instead of changing the
+expected values by guesswork.
 
 ## Scoped verification
 
@@ -75,11 +99,14 @@ and tooling tests. Docker and the already-cached PostgreSQL image required by th
 owned test harness must be available. It does not execute the deferred W2 outage,
 restart, failover or retry-exhaustion campaign. The original full targets remain.
 
-The database proof uses real in-process ASGI HTTP responses, not a network API or
-browser. It checks selected-run completion, untouched queued work, repeat refusal,
-raw stored-result/HTTP agreement, a disclosed SQL-seeded prior-attempt refusal,
-and refusal while a real unexecuted claim exists. The last two are admission
-fixtures, not crash/recovery or competing-worker acceptance.
+The database proof uses real in-process ASGI HTTP responses and separate worker/operator
+processes, not a network API or browser. It checks selected-run completion, untouched
+queued work, repeat refusal, raw stored-result/HTTP agreement, a real claimed lease
+that is inspected before and after expiry, exact compare-and-set requeue, stale
+compare-and-set refusal, a disclosed SQL-seeded prior-attempt refusal, and refusal
+while another real unexecuted claim exists. The prior-attempt row is an admission
+fixture; the operator recovery path uses the real PostgreSQL transition and event
+transaction.
 
 The current normal-wire corpus is freshly captured from that ASGI/PG/worker path;
 its 39 synthetic consumer negatives are retained unchanged. Producer-source and

@@ -1,10 +1,12 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup api web test test-api test-chat test-web test-tooling test-runs test-evidence test-phase3-config lint build test-e2e doctor
+.PHONY: help setup api web test test-api test-chat test-web test-tooling test-runs test-evidence test-phase3-config lint build test-e2e doctor runs-inspect runs-reconcile
 help:
 	@printf '%s\n' 'DDoSpector · local UI workspace' '  make setup     Locked Python and web dependencies' '  make api       Local API on 127.0.0.1:5180' '  make web       UI on 127.0.0.1:5173 (separate terminal)' '  make test      API and UI unit/integration suites' '  make lint      Ruff, ESLint and TypeScript checks' '  make build     Production UI build' '  make test-e2e  Real Chromium + isolated API/browser state'
 	@printf '%s\n' '  make test-phase3-config  Zero-network deployment-profile and CLI tests'
 	@printf '%s\n' '  make doctor  Prerequisite check; reports BLOCKED for absent tooling and never installs'
 	@printf '%s\n' '  make test-chat   Chat API and owned local-provider protocol tests'
+	@printf '%s\n' '  make runs-inspect RUN_ID=<id>  Read-only stuck-Run eligibility check'
+	@printf '%s\n' '  make runs-reconcile RUN_ID=<id> EXPECTED_STATE=<state> EXPECTED_GENERATION=<n>  Exact compare-and-set recovery'
 setup:
 	uv sync --frozen
 	npm --prefix web ci
@@ -13,6 +15,14 @@ doctor:
 	.venv/bin/python -m tools.doctor
 runs-migrate:
 	.venv/bin/python -m ddospector.runs.migrate
+runs-inspect: export RUN_ID := $(RUN_ID)
+runs-inspect:
+	@.venv/bin/python -m ddospector.runs.reconcile inspect --run-id "$$RUN_ID"
+runs-reconcile: export RUN_ID := $(RUN_ID)
+runs-reconcile: export EXPECTED_STATE := $(EXPECTED_STATE)
+runs-reconcile: export EXPECTED_GENERATION := $(EXPECTED_GENERATION)
+runs-reconcile:
+	@.venv/bin/python -m ddospector.runs.reconcile reconcile --run-id "$$RUN_ID" --expected-state "$$EXPECTED_STATE" --expected-generation "$$EXPECTED_GENERATION"
 .PHONY: runs-migrate worker worker-once test-phase1
 worker: worker-once
 worker-once: export RUN_ID := $(RUN_ID)
