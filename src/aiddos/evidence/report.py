@@ -7,8 +7,9 @@ from aiddos.api.scenarios import canonical, record_digest
 from aiddos.runs.contracts import identifier
 from aiddos.runs.validation import moment
 
-from .analysis import STATISTICS, analyze, decision
+from .analysis import STATISTICS, analyze
 from .contracts import MAX_REPORT, MAX_SIDE_BYTES
+from .rules import ISSUES, RULES, SCOPE, evaluate, rule_for
 from .validation import check, digest, originals, provenance, summary_value
 
 POLICY_KEYS = {"profile_id", "ip_version", "protocol", "expected_action", "delivery_expectation",
@@ -129,8 +130,7 @@ def validate(value):
         shape(value, KEYS)
         integer(value["schema_version"], 1, 1)
         for key, literal in (("kind", "offline_capture_criterion"),
-                             ("rule_id", "TCP_ALLOW_CAPTURE_V1"),
-                             ("scope", "CAPTURE_RECORDSET_ONLY"),
+                             ("scope", SCOPE),
                              ("scenario_evaluation", "NOT_EVALUATED")):
             enum(value[key], {literal})
         check(value["defense_verdict"] is None)
@@ -140,6 +140,7 @@ def validate(value):
         timestamp_value(value["created_at"])
         digest(value["digest"])
         policy = policy_value(value["policy"])
+        check(value["rule_id"] in RULES and value["rule_id"] == rule_for(policy))
         shape(value["captures"], {"ingress", "egress"})
         captures = value["captures"]
         for side in captures.values():
@@ -166,11 +167,10 @@ def validate(value):
                 check(facts["delivery_basis_points_floor"] == 10000 * m // n)
             else:
                 check(facts["delivery_basis_points_floor"] is None)
-        strings(value["issues"], {"UNSUPPORTED_SCENARIO", "CAPTURE_COVERAGE_UNKNOWN",
-                                  "NO_INGRESS_RECORDS"}, 3)
+        strings(value["issues"], ISSUES, 3)
         enum(value["outcome"], {"SATISFIED", "VIOLATED", "UNKNOWN"})
-        check((value["issues"], value["outcome"]) == decision(
-            policy, value["coverage"], captures, facts))
+        check((value["issues"], value["outcome"]) == evaluate(
+            value["rule_id"], policy, value["coverage"], captures, facts))
         strings(value["unassessed_requirements"], REQUIREMENTS, 3)
         check(value["unassessed_requirements"] == [key for key in policy["evidence_requirements"]
                                                   if key not in {"ingress_pcap", "egress_pcap"}])
@@ -217,7 +217,7 @@ def build(summary, policy, created_at, ingress, egress, *, check_work=None):
     policy_value(policy)
     timestamp_value(created_at)
     value = {"schema_version": 1, "kind": "offline_capture_criterion",
-             "rule_id": "TCP_ALLOW_CAPTURE_V1", "scope": "CAPTURE_RECORDSET_ONLY",
+             "rule_id": rule_for(policy), "scope": SCOPE,
              "evidence_id": summary["id"], "run_id": summary["run_id"],
              "run_snapshot_digest": summary["run_snapshot_digest"], "created_at": created_at,
              "scenario_evaluation": "NOT_EVALUATED", "defense_verdict": None,
