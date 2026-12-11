@@ -4,6 +4,7 @@ from io import BytesIO
 
 from .contracts import MAX_SIDE_BYTES
 from .pcap import PcapError, parse_capture
+from .rules import evaluate, rule_for
 from .validation import check, provenance
 
 STATISTICS = ("packet_count", "wire_bytes", "payload_bytes", "first_timestamp_ns",
@@ -17,20 +18,8 @@ def applicable(policy):
 
 
 def decision(policy, coverage, captures, facts):
-    issues = []
-    if not applicable(policy):
-        issues.append("UNSUPPORTED_SCENARIO")
-    if coverage != "COMPLETE_SYNTHETIC":
-        issues.append("CAPTURE_COVERAGE_UNKNOWN")
-    if captures["ingress"]["packet_count"] == 0:
-        issues.append("NO_INGRESS_RECORDS")
-    outcome = "UNKNOWN"
-    if not issues and facts is not None:
-        n = captures["ingress"]["packet_count"]
-        m = facts["matched_packets"]
-        outcome = ("SATISFIED" if policy["minimum_delivery_pct"] * n <= 100 * m
-                   <= policy["maximum_delivery_pct"] * n else "VIOLATED")
-    return issues, outcome
+    """Registry dispatch; the recorded capture rule keeps its exact behaviour."""
+    return evaluate(rule_for(policy), policy, coverage, captures, facts)
 
 
 def analyze(ingress, egress, policy, *, check_work=None):

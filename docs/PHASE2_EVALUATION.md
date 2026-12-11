@@ -165,3 +165,26 @@ Operation retirement before releasing the common socket-directory flock.
 Browser, EN/KO export and retained TCP/open workflow passed P2-03 on 2026-10-17
 (KST). Phase 2 is accepted only for its synthetic FILES ONLY scope; the evaluator
 still evaluates only the frozen partial capture criterion, not DUT effectiveness.
+
+## P2-04 · rule registry executed locally (2026-12-11)
+
+`src/aiddos/evidence/rules.py` now decides through a closed registry instead of a
+single hard-coded branch. Recorded report bytes are unchanged: every retained fixture
+still replays through `validate()` and `decision()` dispatches to `TCP_ALLOW_CAPTURE_V1`
+with identical results (`tests/evidence/test_rule_registry.py`; evidence gate 245 passed).
+
+- `TCP_ALLOW_CAPTURE_V1` — recorded path, preserved as the regression case.
+- `TCP_BLOCK_EXPECTATION_V1` — the zero-delivery criterion is executable only when the
+  policy actually states zero delivery (`minimum == maximum == 0`) and declares no
+  DUT-dependent criterion. `matched_packets == 0` is SATISFIED, otherwise VIOLATED.
+  An unverified coverage is never upgraded into a satisfied criterion.
+- `DETECTION_EXPECTATION_V1` — declared, but the DUT event record is outside the capture
+  record set, so the criterion stays UNKNOWN until S08 equipment ingests it.
+- Per-criterion table (`policy_consistency`, `delivery`, `detection`, `transmission`,
+  `requirements`, `fact_separation`): facts stay byte-derived, and a declared expectation
+  never becomes a fact. Changing `minimum_delivery_pct` changes the judgement only;
+  `facts` and `captures` are identical.
+- `defense_gate(policy, observations)` never mints a verdict. A declared requirement class
+  without an observation record is reported as `missing`, and even when every declared class
+  has one the result keeps `verdict is None` with `verdict_authority =
+  OPERATOR_APPROVAL_REQUIRED`. Admissibility is not authority.
