@@ -137,14 +137,40 @@ jobs:
           npm --prefix web test
           npm --prefix web run build
 
+  e2e:
+    name: Browser E2E (isolated API + Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Locked dependencies and Chromium
+        run: |
+          uv sync --frozen
+          npm --prefix web ci
+          npm --prefix web exec -- playwright install --with-deps chromium
+      - name: Browser acceptance
+        run: make test-e2e
+
   docker-free:
-    name: Docker-free gates (ruff + Python suites that need no container runtime + web)
+    name: Docker-free gates (ruff + Python suites + web + browser E2E)
     needs:
       - static
       - python-api
       - python-chat
       - python-support
       - web
+      - e2e
     if: ${{ always() }}
     runs-on: ubuntu-latest
     env:
@@ -153,6 +179,7 @@ jobs:
       PYTHON_CHAT_RESULT: ${{ needs.python-chat.result }}
       PYTHON_SUPPORT_RESULT: ${{ needs.python-support.result }}
       WEB_RESULT: ${{ needs.web.result }}
+      E2E_RESULT: ${{ needs.e2e.result }}
     steps:
       - name: Require every Docker-free gate
         run: |
@@ -161,15 +188,17 @@ jobs:
             "python-api=$PYTHON_API_RESULT" \
             "python-chat=$PYTHON_CHAT_RESULT" \
             "python-support=$PYTHON_SUPPORT_RESULT" \
-            "web=$WEB_RESULT"
+            "web=$WEB_RESULT" \
+            "e2e=$E2E_RESULT"
           test "$STATIC_RESULT" = success
           test "$PYTHON_API_RESULT" = success
           test "$PYTHON_CHAT_RESULT" = success
           test "$PYTHON_SUPPORT_RESULT" = success
           test "$WEB_RESULT" = success
+          test "$E2E_RESULT" = success
 
   runs-docker:
-    name: Container-runtime gate (tests/runs, marked requires_docker)
+    name: Container prerequisite classification (not acceptance)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,7 +215,7 @@ jobs:
           enable-cache: true
       - name: Locked dependencies
         run: uv sync --frozen
-      - name: Runs gate (lookup only; never installs or pulls)
-        # The harness checks the pinned image under its pinned ID. On a runner where
-        # the image is not present, the gate reports BLOCKED and exits 0.
+      - name: Runs prerequisite classification (lookup only; never installs or pulls)
+        # The harness checks the pinned image under its pinned ID. On a hosted runner
+        # where it is absent, this reports BLOCKED and exits 0; it is not acceptance.
         run: make test-runs
