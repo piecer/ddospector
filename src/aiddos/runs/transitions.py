@@ -13,6 +13,183 @@ class StaleClaim(Exception):
     """The caller owns no publication authority; never clean up another owner."""
 
 
+def _recovery_action(state, attempt, deadline_at, lease_until, now):
+    if state == "CANCEL_REQUESTED" and lease_until is not None and lease_until <= now:
+        return "CANCELLED"
+    if state in {"RUNNING", "QUEUED"} and deadline_at <= now:
+        return "TIMED_OUT"
+    if state == "RUNNING" and lease_until is not None and lease_until <= now:
+        return "FAILED" if attempt == 3 else "REQUEUED"
+    return None
+
+
+async def inspect_recovery(op, run_id):
+    identifier(run_id)
+    await begin(op, read=True)
+    rows = await op.execute(
+        "SELECT state,attempt,generation,deadline_at,lease_until,clock_timestamp() "
+        "FROM aiddos_runs_v1.jobs WHERE run_id=%s",
+        (run_id,),
+    )
+    await commit(op)
+    if not rows:
+        return {"status": "NOT_FOUND", "run_id": run_id}
+    state, attempt, generation, deadline_at, lease_until, now = rows[0]
+    return {
+        "status": "INSPECTED",
+        "run_id": run_id,
+        "state": state,
+        "attempt": attempt,
+        "generation": generation,
+        "deadline_at": timestamp(deadline_at),
+        "lease_until": None if lease_until is None else timestamp(lease_until),
+        "eligible_action": _recovery_action(state, attempt, deadline_at, lease_until, now),
+    }
+
+
+async def _recover_run(op, run_id, *, expected_state=None, expected_generation=None):
+    op.affected = run_id
+    await begin(op)
+    await quota(op, lock=True)
+    locked = await op.execute(
+        "SELECT state,generation FROM aiddos_runs_v1.jobs WHERE run_id=%s FOR UPDATE",
+        (run_id,),
+    )
+    if not locked:
+        await commit(op)
+        return {"status": "NOT_FOUND", "run_id": run_id}
+    actual_state, actual_generation = locked[0]
+    if expected_state is not None and (
+        actual_state != expected_state or actual_generation != expected_generation
+    ):
+        await commit(op)
+        return {
+            "status": "CONFLICT",
+            "run_id": run_id,
+            "state": actual_state,
+            "generation": actual_generation,
+        }
+    cancelled = await op.execute(
+        "WITH t AS (SELECT clock_timestamp() AS at) UPDATE aiddos_runs_v1.jobs j "
+        "SET state='CANCELLED',generation=generation+1,owner_token=NULL,lease_until=NULL,"
+        "finished_at=t.at,updated_at=t.at,event_count=event_count+1 FROM t "
+        "WHERE run_id=%s AND state='CANCEL_REQUESTED' AND lease_until<=t.at "
+        "RETURNING attempt,generation,updated_at,event_count",
+        (run_id,),
+    )
+    if cancelled:
+        attempt, generation, at, seq = cancelled[0]
+        event = {
+            "seq": seq,
+            "at": timestamp(at),
+            "type": "CANCELLED",
+            "state": "CANCELLED",
+            "attempt": attempt,
+            "generation": generation,
+            "reason": "LEASE_REVOKED",
+        }
+        await op.execute(
+            "INSERT INTO aiddos_runs_v1.events VALUES(%s,%s,%s)",
+            (run_id, seq, canonical(event)),
+        )
+        await op.execute(
+            "UPDATE aiddos_runs_v1.quota SET leased_count=leased_count-1,"
+            "unfinished_count=unfinished_count-1"
+        )
+        await commit(op, mutation=True)
+        return {"status": "RECONCILED", "run_id": run_id, "event": event}
+    expired = await op.execute(
+        "WITH t AS (SELECT clock_timestamp() AS at), old AS ("
+        "SELECT run_id,state IN ('RUNNING','CANCEL_REQUESTED') AS owned "
+        "FROM aiddos_runs_v1.jobs WHERE run_id=%s) "
+        "UPDATE aiddos_runs_v1.jobs j SET state='TIMED_OUT',"
+        "generation=generation+old.owned::integer,owner_token=NULL,lease_until=NULL,"
+        "failure_code='DEADLINE_EXCEEDED',finished_at=t.at,updated_at=t.at,"
+        "event_count=event_count+1 FROM t,old WHERE j.run_id=old.run_id "
+        "AND j.state IN ('QUEUED','RUNNING') AND j.deadline_at<=t.at "
+        "RETURNING attempt,generation,updated_at,event_count,old.owned",
+        (run_id,),
+    )
+    if expired:
+        attempt, generation, at, seq, owned = expired[0]
+        event = {
+            "seq": seq,
+            "at": timestamp(at),
+            "type": "TIMED_OUT",
+            "state": "TIMED_OUT",
+            "attempt": attempt,
+            "generation": generation,
+            "reason": "DEADLINE_EXCEEDED",
+        }
+        await op.execute(
+            "INSERT INTO aiddos_runs_v1.events VALUES(%s,%s,%s)",
+            (run_id, seq, canonical(event)),
+        )
+        await op.execute(
+            "UPDATE aiddos_runs_v1.quota SET leased_count=leased_count-%s,"
+            "unfinished_count=unfinished_count-1",
+            (int(owned),),
+        )
+        await commit(op, mutation=True)
+        return {"status": "RECONCILED", "run_id": run_id, "event": event}
+    changed = await op.execute(
+        "WITH t AS (SELECT clock_timestamp() AS at) UPDATE aiddos_runs_v1.jobs j "
+        "SET state=CASE WHEN attempt=3 THEN 'FAILED' ELSE 'QUEUED' END,"
+        "generation=generation+1,owner_token=NULL,lease_until=NULL,"
+        "failure_code=CASE WHEN attempt=3 THEN 'RETRY_EXHAUSTED' ELSE NULL END,"
+        "finished_at=CASE WHEN attempt=3 THEN t.at ELSE NULL END,"
+        "step=CASE WHEN attempt=3 THEN step ELSE 0 END,"
+        "updated_at=t.at,event_count=event_count+1 FROM t "
+        "WHERE run_id=%s AND state='RUNNING' AND lease_until<=t.at AND deadline_at>t.at "
+        "RETURNING attempt,generation,updated_at,event_count",
+        (run_id,),
+    )
+    if changed:
+        attempt, generation, at, seq = changed[0]
+        exhausted = attempt == 3
+        event = {
+            "seq": seq,
+            "at": timestamp(at),
+            "type": "FAILED" if exhausted else "REQUEUED",
+            "state": "FAILED" if exhausted else "QUEUED",
+            "attempt": attempt,
+            "generation": generation,
+            "reason": "RETRY_EXHAUSTED" if exhausted else "LEASE_EXPIRED",
+        }
+        await op.execute(
+            "INSERT INTO aiddos_runs_v1.events VALUES(%s,%s,%s)",
+            (run_id, seq, canonical(event)),
+        )
+        await op.execute(
+            "UPDATE aiddos_runs_v1.quota SET leased_count=leased_count-1,"
+            "unfinished_count=unfinished_count-%s",
+            (int(exhausted),),
+        )
+        await commit(op, mutation=True)
+        return {"status": "RECONCILED", "run_id": run_id, "event": event}
+    await commit(op)
+    return {
+        "status": "NOT_ELIGIBLE",
+        "run_id": run_id,
+        "state": actual_state,
+        "generation": actual_generation,
+    }
+
+
+async def reconcile(op, run_id, *, expected_state, expected_generation):
+    identifier(run_id)
+    if expected_state not in {"QUEUED", "RUNNING", "CANCEL_REQUESTED"}:
+        raise DraftError("RUN_STATE_CORRUPT")
+    if type(expected_generation) is not int or expected_generation < 0:
+        raise DraftError("RUN_STATE_CORRUPT")
+    return await _recover_run(
+        op,
+        run_id,
+        expected_state=expected_state,
+        expected_generation=expected_generation,
+    )
+
+
 async def recover(op):
     candidates = await op.execute(
         "SELECT j.run_id FROM aiddos_runs_v1.jobs j JOIN aiddos_runs_v1.inputs i "
@@ -22,109 +199,7 @@ async def recover(op):
         "ORDER BY i.ordinal LIMIT 16"
     )
     for (run_id,) in candidates:
-        op.affected = run_id
-        await begin(op)
-        await quota(op, lock=True)
-        await op.execute(
-            "SELECT run_id FROM aiddos_runs_v1.jobs WHERE run_id=%s FOR UPDATE", (run_id,)
-        )
-        cancelled = await op.execute(
-            "WITH t AS (SELECT clock_timestamp() AS at) UPDATE aiddos_runs_v1.jobs j "
-            "SET state='CANCELLED',generation=generation+1,owner_token=NULL,lease_until=NULL,"
-            "finished_at=t.at,updated_at=t.at,event_count=event_count+1 FROM t "
-            "WHERE run_id=%s AND state='CANCEL_REQUESTED' AND lease_until<=t.at "
-            "RETURNING attempt,generation,updated_at,event_count",
-            (run_id,),
-        )
-        if cancelled:
-            attempt, generation, at, seq = cancelled[0]
-            event = {
-                "seq": seq,
-                "at": timestamp(at),
-                "type": "CANCELLED",
-                "state": "CANCELLED",
-                "attempt": attempt,
-                "generation": generation,
-                "reason": "LEASE_REVOKED",
-            }
-            await op.execute(
-                "INSERT INTO aiddos_runs_v1.events VALUES(%s,%s,%s)",
-                (run_id, seq, canonical(event)),
-            )
-            await op.execute(
-                "UPDATE aiddos_runs_v1.quota SET leased_count=leased_count-1,"
-                "unfinished_count=unfinished_count-1"
-            )
-            await commit(op, mutation=True)
-            continue
-        expired = await op.execute(
-            "WITH t AS (SELECT clock_timestamp() AS at), old AS ("
-            "SELECT run_id,state IN ('RUNNING','CANCEL_REQUESTED') AS owned "
-            "FROM aiddos_runs_v1.jobs WHERE run_id=%s) "
-            "UPDATE aiddos_runs_v1.jobs j SET state='TIMED_OUT',"
-            "generation=generation+old.owned::integer,owner_token=NULL,lease_until=NULL,"
-            "failure_code='DEADLINE_EXCEEDED',finished_at=t.at,updated_at=t.at,"
-            "event_count=event_count+1 FROM t,old WHERE j.run_id=old.run_id "
-            "AND j.state IN ('QUEUED','RUNNING') AND j.deadline_at<=t.at "
-            "RETURNING attempt,generation,updated_at,event_count,old.owned",
-            (run_id,),
-        )
-        if expired:
-            attempt, generation, at, seq, owned = expired[0]
-            event = {
-                "seq": seq,
-                "at": timestamp(at),
-                "type": "TIMED_OUT",
-                "state": "TIMED_OUT",
-                "attempt": attempt,
-                "generation": generation,
-                "reason": "DEADLINE_EXCEEDED",
-            }
-            await op.execute(
-                "INSERT INTO aiddos_runs_v1.events VALUES(%s,%s,%s)",
-                (run_id, seq, canonical(event)),
-            )
-            await op.execute(
-                "UPDATE aiddos_runs_v1.quota SET leased_count=leased_count-%s,"
-                "unfinished_count=unfinished_count-1",
-                (int(owned),),
-            )
-            await commit(op, mutation=True)
-            continue
-        changed = await op.execute(
-            "WITH t AS (SELECT clock_timestamp() AS at) UPDATE aiddos_runs_v1.jobs j "
-            "SET state=CASE WHEN attempt=3 THEN 'FAILED' ELSE 'QUEUED' END,"
-            "generation=generation+1,owner_token=NULL,lease_until=NULL,"
-            "failure_code=CASE WHEN attempt=3 THEN 'RETRY_EXHAUSTED' ELSE NULL END,"
-            "finished_at=CASE WHEN attempt=3 THEN t.at ELSE NULL END,"
-            "step=CASE WHEN attempt=3 THEN step ELSE 0 END,"
-            "updated_at=t.at,event_count=event_count+1 FROM t "
-            "WHERE run_id=%s AND state='RUNNING' AND lease_until<=t.at AND deadline_at>t.at "
-            "RETURNING attempt,generation,updated_at,event_count",
-            (run_id,),
-        )
-        if changed:
-            attempt, generation, at, seq = changed[0]
-            exhausted = attempt == 3
-            event = {
-                "seq": seq,
-                "at": timestamp(at),
-                "type": "FAILED" if exhausted else "REQUEUED",
-                "state": "FAILED" if exhausted else "QUEUED",
-                "attempt": attempt,
-                "generation": generation,
-                "reason": "RETRY_EXHAUSTED" if exhausted else "LEASE_EXPIRED",
-            }
-            await op.execute(
-                "INSERT INTO aiddos_runs_v1.events VALUES(%s,%s,%s)",
-                (run_id, seq, canonical(event)),
-            )
-            await op.execute(
-                "UPDATE aiddos_runs_v1.quota SET leased_count=leased_count-1,"
-                "unfinished_count=unfinished_count-%s",
-                (int(exhausted),),
-            )
-        await commit(op, mutation=bool(changed))
+        await _recover_run(op, run_id)
 
 
 async def claim(op, *, run_id=None):
