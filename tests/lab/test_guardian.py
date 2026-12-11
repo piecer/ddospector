@@ -46,6 +46,7 @@ def launch(
     pipe_case=None,
     expect_ready=True,
     auto_release=True,
+    entrypoint="ddospector.lab.guardian",
 ):
     wrapped = (
         "import os,signal; print('CREATED', flush=True); "
@@ -113,7 +114,7 @@ def launch(
         [
             sys.executable,
             "-m",
-            "ddospector.lab.guardian",
+            entrypoint,
             "--spec-fd",
             str(spec_fd),
             "--target-pidfd",
@@ -149,6 +150,9 @@ def launch(
         assert select.select([ready_read], [], [], 5)[0]
         ready = os.read(ready_read, 6)
         assert ready == (b"READY\n" if expect_ready else b"")
+        if expect_ready:
+            assert select.select([ready_read], [], [], 1)[0]
+            assert os.read(ready_read, 1) == b""
     except BaseException:
         os.close(ready_read)
         os.close(control_write)

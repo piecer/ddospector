@@ -111,7 +111,9 @@ Receipt 충돌은 기존 파일을 읽거나 덮지 않는다. stop이 필요한
 
 ## 아직 열린 안전 gate
 
-- Guardian process 자체의 crash/restart 및 별도 service-manager 감시.
+- Guardian process 자체의 crash/restart: P0-B3의 별도 로컬 supervisor 후보와
+  same-root 재시작 거절은 `P0B3_GUARDIAN_SUPERVISION.md`를 따른다. 별도
+  service-manager 배포·동시 사망/정지·hostile same-UID 격리는 여전히 OPEN이다.
 - SessionOwner/실제 adapter가 paused target을 생성하고 READY 뒤 release하는 통합.
 - hostile same-UID signal sender를 제거하는 target-side capability barrier/격리.
 - process 종료 이후 packet/device 실제 중단 readback과 물리적 차단 수단.
