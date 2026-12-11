@@ -253,6 +253,25 @@ class SessionOwner:
         if code:
             raise SessionError(code, uncertain) from None
 
+    def record(self, leaf, kind, **fields):
+        """Durability path for measurements; existing leaves are never read or replaced."""
+        return self._record(leaf, kind, **fields)
+
+    def leaf_exists(self, leaf):
+        try:
+            _stat(leaf, dir_fd=self._fd, follow_symlinks=False)
+        except OSError:
+            return False
+        return True
+
+    @property
+    def authority_sha256(self):
+        return self._authority.sha256
+
+    @property
+    def profile_sha256(self):
+        return self._sha
+
     def _retire_root(self):
         with self._lock:
             retiring, self._fd = self._fd, None
