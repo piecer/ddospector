@@ -67,6 +67,25 @@ def invoke(data, run_id, label):
     return code
 
 
+def invoke_reconcile(data, *arguments):
+    output = Path(data["output"])
+    env = h.child_environment(output)
+    env["DDOSPECTOR_RUN_DB_SOCKET"] = data["socket"]
+    env["PYTHONPATH"] = str(ROOT / "src")
+    result = subprocess.run(
+        [sys.executable, "-m", "ddospector.runs.reconcile", *arguments],
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    assert result.stderr == ""
+    return result.returncode, json.loads(result.stdout)
+
+
 def main(data):
     assert data["root"] == str(ROOT)
     assert h.identity_of(data["owner"]["pid"]) == data["owner"]
@@ -190,17 +209,57 @@ def main(data):
             assert response.status_code == 202, response.text
             pending.append(response.json()["run"]["id"])
 
-        async def leave_unexecuted_claim():
+        async def leave_unexecuted_claim(run_id):
             owner = ConnectionOwner()
             try:
                 await owner.acquire(psycopg, h.connection_parameters(Path(data["socket"])))
                 await schema.settings(owner.execute)
-                assert await transitions.claim(owner, run_id=pending[0]) is not None
+                assert await transitions.claim(owner, run_id=run_id) is not None
             finally:
                 assert await owner.dispose()
 
-        asyncio.run(leave_unexecuted_claim())
-        # A real claim without computation, not a second competing worker.
+        asyncio.run(leave_unexecuted_claim(pending[0]))
+        # A real claim without computation is inspected without mutation while its lease is live.
+        code, active = invoke_reconcile(data, "inspect", "--run-id", pending[0])
+        assert code == 0
+        assert active["state"] == "RUNNING" and active["eligible_action"] is None
+        with psycopg.connect(**h.connection_parameters(Path(data["socket"]))) as db:
+            db.execute(
+                "UPDATE aiddos_runs_v1.jobs SET lease_until=clock_timestamp()-interval '1 second' "
+                "WHERE run_id=%s",
+                (pending[0],),
+            )
+        code, expired = invoke_reconcile(data, "inspect", "--run-id", pending[0])
+        assert code == 0 and expired["eligible_action"] == "REQUEUED"
+        code, reconciled = invoke_reconcile(
+            data,
+            "reconcile",
+            "--run-id",
+            pending[0],
+            "--expected-state",
+            expired["state"],
+            "--expected-generation",
+            str(expired["generation"]),
+        )
+        assert code == 0
+        assert reconciled["status"] == "RECONCILED"
+        assert reconciled["event"]["type"] == "REQUEUED"
+        recovered = client.get(f"/api/v1/offline-runs/{pending[0]}").json()["run"]
+        assert recovered["state"] == "QUEUED" and recovered["attempt"] == 1
+        code, conflict = invoke_reconcile(
+            data,
+            "reconcile",
+            "--run-id",
+            pending[0],
+            "--expected-state",
+            expired["state"],
+            "--expected-generation",
+            str(expired["generation"]),
+        )
+        assert code == 69 and conflict["status"] == "CONFLICT"
+
+        # An unrelated live lease remains untouched and cannot be claimed by a one-shot worker.
+        asyncio.run(leave_unexecuted_claim(pending[1]))
         before = client.get(f"/api/v1/offline-runs/{pending[1]}")
         assert before.status_code == 200, before.text
         assert invoke(data, pending[1], "unresolved-lease") == 69
@@ -210,6 +269,12 @@ def main(data):
             "run_id": selected, "state": detail["run"]["state"], "attempt": 1,
             "other_run_untouched": True, "repeat_refused": True,
             "stored_result_matches_http": True, "detail": detail,
+            "operator_reconcile": {
+                "inspected_live_lease": active["eligible_action"] is None,
+                "expired_action": expired["eligible_action"],
+                "event": reconciled["event"]["type"],
+                "stale_compare_and_set": conflict["status"],
+            },
             "previous_attempt_refused": "VALID_SQL_SEEDED_REQUEUED_FIXTURE",
             "unresolved_lease_refused": "REAL_CLAIM_WITHOUT_COMPUTATION",
             "source": data["source"],

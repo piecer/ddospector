@@ -1,0 +1,33 @@
+name: runs-executed
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runs-executed:
+    name: Runs acceptance (preloaded exact PostgreSQL image)
+    runs-on: [self-hosted, linux, x64, ddospector-runs]
+    env:
+      IMAGE_DIGEST: "sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Locked dependencies
+        run: uv sync --frozen
+      - name: Require the preloaded pinned image
+        run: |
+          ACTUAL_IMAGE_ID=$(docker image inspect postgres:16.6-alpine3.21 --format '{{.Id}}')
+          test "$ACTUAL_IMAGE_ID" = "$IMAGE_DIGEST"
+      - name: Execute Runs acceptance
+        run: make test-runs
