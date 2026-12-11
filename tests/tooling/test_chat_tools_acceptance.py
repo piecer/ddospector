@@ -546,3 +546,18 @@ def test_sanitized_environment_is_absolute_and_offline(monkeypatch):
         "OPENAI_API_KEY",
         "HTTP_PROXY",
     }.intersection(env)
+
+
+def test_owned_state_directory_is_created_owner_only(tmp_path):
+    # The harness creates the store parent, so it must be owner-only before the store
+    # opens it; an existing group-writable parent is refused rather than adopted.
+    created = harness.owned_state(tmp_path)
+    assert created.stat().st_mode & 0o777 == 0o700
+    assert created.stat().st_uid == os.getuid()
+    # A state parent that is already group-writable is refused, not repaired or adopted.
+    loose = tmp_path / "loose"
+    loose.mkdir(mode=0o700)
+    state = harness.owned_state(loose)
+    os.chmod(state, 0o775)
+    with pytest.raises(RuntimeError, match="owner-only"):
+        harness.owned_state(loose)
