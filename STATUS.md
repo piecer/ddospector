@@ -75,10 +75,24 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 4. `GET /api/v1/ai-settings/capability`가 계약 endpoint 목록에 없었다 → 계약에 추가.
 5. 잘못된 flag 값이 request path에서Unhandled exception 만들었다 → request-path read는 closed로 보고하고 denial 유지.
 
+## 2026-12-11 재측정 (단일 runner, serial, retained logs)
+
+- ruff / ESLint / TypeScript / `git diff --check` clean, `make build` 통과(658ms), `make doctor` OK(uv·node·npm·docker·chromium).
+- gate: test-api 1972(655.82s) · test-chat 1137(773.26s) · test-tooling 313(17.10s) · test-evidence 245(1.45s) · test-phase3-config(lab) 1054(16.87s) · test-runs 1219(1134.44s) · Playwright real-Chromium 86(2.0m). Web vitest single-worker: 3162/3163.
+- tooling pin gate는 genuine fresh capture로 green이 됐다. capture root `/home1/piecer/ddospector-evidence/normal-wire-20261211-final`(51 cases, probe exit 0, PG `state CLEAN`, native `clean True`/`remaining []`), recorded `producer_source_sha256` == live `source_manifest(root)`, promotion byte-identical(341770 bytes, `d64dab37b06bb0f6403e4d7d31e5dc31ede402d9aeb5e8077b314023cbbc3e10`), disk mode = Git index mode `100644`. promotion 전 recorded 값(HEAD blob)은 `e0520860…`; web fixture loader가 그 값을 hard-cache하고 있어 같은 capture의 sha로 갱신했다 — 해시를 고친 것이 아니라 capture를 promotion했다.
+- M4-1 baseline executor가 실제로 요청을 집행한다(pytest 밖 live probe): HTTP GET 1회 → `BASELINE_SUCCEEDED`, `measurement_source ACTUAL_RESPONSE_BYTES`, 실측 body sha 일치, `socket_retired True`; redirect 요청 1회·Location 미추적 → `BASELINE_REDIRECT_NOT_ACCEPTABLE`; body cap read 중 감지(32768+1) → `BASELINE_BODY_LIMIT`; unrelated anchor에서는 요청 0건으로 `BASELINE_TLS_VERIFICATION_FAILED`, 올바른 anchor에서만 통과(`tls_verified True`) — insecure fallback 경로 없음; budget gate 3 요청·2 실행 → `BUDGET_EXHAUSTED`, gate 거절은 session code를 adopt하지 않는다.
+- M2 rule registry(`src/aiddos/evidence/rules.py`)이 registry로 dispatch된다. recorded report bytes는 불변이고 defense gate는 verdict를 만들지 않는다(`verdict_authority OPERATOR_APPROVAL_REQUIRED`).
+- Web 기본 병렬 실행에서 `producer-differential.test.ts` 2건이 5000ms timeout; single-worker와 단독 실행에서는 통과 → load artifact로 분류하고 gate 설정(testTimeout)은 변경하지 않았다.
+
+## BLOCKED (2026-12-11)
+
+- chat bundle live pin(web 3163 중 1 failure): recapture에는 operator admission이 필요하다 — `parent_admitted must be True`, `boot_id` must match current boot, ≤900-second window, current-source fixture browser receipt. agent는 admission을 스스로 발행할 수 없으므로 operator 입력(`--parent-admission`, `--correction-reason`) 대기.
+
 ## 다음
 
 1. PR #5를 최종 리뷰·merge한 뒤 master push run에서 required check 2개와 branch protection 연속성을 다시 확인한다.
 2. `PLAN.md` §9 결정 사항(M2 오프라인 실측 평가 우선 여부, 배포 범위, Lab 사양)을 확정한 뒤 M2-1 판정 체계 계약을 시작한다.
+3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
 ## M0 체크리스트
 
