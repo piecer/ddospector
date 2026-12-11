@@ -654,6 +654,17 @@ def require_runtime(base, artifacts, *, fixture_case="agent"):
         assert runtime["schema_version"] in {3, 4}, "missing CHAT02B2 skill runtime"
 
 
+def owned_state(directory):
+    """Owner-only state directory for the harness-owned store; a loose one is refused."""
+    path = Path(directory) / "owned-state"
+    if not path.exists():
+        path.mkdir(mode=0o700)
+    info = path.stat()
+    if info.st_mode & 0o777 != 0o700 or info.st_uid != os.getuid():
+        raise RuntimeError("owned state directory is not owner-only")
+    return path
+
+
 def run_browser(mode, directory, result, admission=None, *, fixture_case="agent"):
     if mode == "fixture" and admission is not None:
         raise RuntimeError("fixture cannot use real-model admission or ledger")
@@ -664,7 +675,10 @@ def run_browser(mode, directory, result, admission=None, *, fixture_case="agent"
     deadline = admission["deadline"] if admission else time.monotonic() + 900
     ledger = admission["ledger"] if admission else None
     api = vite = provider = None
-    state = directory / "owned-state" / "draft.json"
+    # The harness owns this directory, so it must be created owner-only before the
+    # store opens it: chat storage refuses a group-writable parent and reports
+    # CHAT_STORAGE_ERROR instead of creating history.
+    state = owned_state(directory) / "draft.json"
     try:
         endpoint, model = ENDPOINT, MODEL
         if mode == "fixture":

@@ -1,5 +1,6 @@
 """Component ledger tests use real SQLite, never HTTP/model/domain mocks."""
 
+import os
 from uuid import uuid4
 
 import pytest
@@ -148,5 +149,21 @@ def test_grant_binding_is_atomic_when_insert_fails(tmp_path):
         raw = json.loads(storage.db.execute("SELECT data FROM tool_grants").fetchone()[0])
         assert raw["status"] == "pending"
         assert storage.db.execute("SELECT count(*) FROM tool_reservations").fetchone() == (0,)
+    finally:
+        storage.close()
+
+
+def test_open_refuses_a_group_writable_state_parent(tmp_path):
+    # The harness-owned state directory is the store parent; a group-writable parent is
+    # refused rather than repaired, so history is never created behind an unsafe path.
+    state = tmp_path / "owned-state"
+    state.mkdir(mode=0o700)
+    os.chmod(state, 0o775)
+    storage = ChatStorage(state / "draft.json")
+    try:
+        with pytest.raises(DraftError) as error:
+            storage.open(create=True)
+        assert error.value.code == "CHAT_STORAGE_ERROR"
+        assert storage.db is None
     finally:
         storage.close()
