@@ -64,7 +64,7 @@ def resolve_credential(profile: dict, environ: dict | None = None) -> str | None
     if not name:
         return None
     value = (os.environ if environ is None else environ).get(name)
-    if value is None or len(value) > MAX_CREDENTIAL_CHARS or any(c.isspace() for c in value):
+    if not value or len(value) > MAX_CREDENTIAL_CHARS or any(c.isspace() for c in value):
         raise DraftError("AI_CREDENTIAL_UNAVAILABLE")
     return value
 
