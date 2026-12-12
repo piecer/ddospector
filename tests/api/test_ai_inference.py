@@ -143,6 +143,14 @@ def test_named_reference_that_cannot_be_resolved_makes_no_request(client, provid
     assert response.json()["code"] == "AI_CREDENTIAL_UNAVAILABLE"
     assert SEEN == []
 
+    # An empty reference is not a credential either: it refuses instead of sending a blank header.
+    monkeypatch.setenv("TEST_INFER_CRED", "")
+    SEEN.clear()
+    response = infer(client)
+    assert response.status_code == 503
+    assert response.json()["code"] == "AI_CREDENTIAL_UNAVAILABLE"
+    assert SEEN == []
+
 
 def test_unimplemented_response_format_is_refused_before_any_request(client, provider, monkeypatch):
     profile = profile_for(provider)
