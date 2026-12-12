@@ -91,6 +91,35 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 - regression tests: `tests/chat/test_chat_tool_storage.py`(storage refuses group-writable parent), `tests/tooling/test_chat_tools_acceptance.py`(harness creates owner-only and refuses an existing loose dir). 재실행: test-chat 1138 passed(727.12s), test-tooling 317 passed(16.86s), ruff clean.
 - pinned path 영향: `tools/chat_tools_acceptance.py`와 `tests/tooling/test_chat_tools_acceptance.py`는 chat bundle pin 대상이므로 recapture 시 drift 집합에 포함된다(현재 live-checked bundle의 drift 7 pins). `tests/chat/test_chat_tool_storage.py`는 pin 대상이 아니다.
 
+## 2026-12-12 · operator-gated LIVE vertical (실행 경로)
+
+transport 거절(`POST /api/v1/runs` → `LIVE_NOT_AVAILABLE`)은 그대로 두었다. LIVE는 operator decision
+document로만 열리는 별도 vertical로 구현했다: `src/aiddos/lab/live_gate.py`(closed boundary +
+confirmation 비교), `src/aiddos/lab/live_budget.py`(root당 1 claim = 단일 LIVE limit, append-only
+create-only spend, 과다 예약은 clamp가 아니라 refuse), `src/aiddos/lab/live.py`(실행 state machine
+SENSOR_PREP→BASELINE→TEST_LOAD→COLLECTION→VERDICT→REPORT), `tools/live_vertical.py`(operator entry
+point; tool은 confirmation을 mint하지 못하고 이미 confirmed 값을 인자로만 받는다).
+
+- tool이 confirmation을 default할 수 없다: 누락은 usage error(exit 2), 값 불일치는
+  `GATE_CONFIRMATION_MISMATCH`로 refuse되고 state directory에는 아무것도 쓰이지 않는다.
+  readDocument는 document별 limit을 사용한다(잘못된 limit이 다른 refuse code로 덮어쓰지 않는다).
+- live demonstration(pytest 밖, operator-supplied fixture decision + loopback fixture):
+  refuse run → exit 1, state contents `[]`. execute run → exit 0, fixture server가 실제로 본 요청
+  `[('GET','/baseline','localhost')]`, `BASELINE_SUCCEEDED` / `measurement_source ACTUAL_RESPONSE_BYTES`,
+  spent 1 · remaining 2, TEST_LOAD `TRANSMITTER_NOT_IMPLEMENTED`(`load_generated 0`, 장비 없음),
+  VERDICT `defense_verdict null` + `verdict_authority OPERATOR_APPROVAL_REQUIRED`. machine은
+  instrument acceptance·approval·verdict·traffic을 만들지 않는다.
+- HTTPS로 재확인: `POST /api/v1/runs` → `LIVE_NOT_AVAILABLE`, capability `outbound_enabled false`.
+- gate 재측정(serial): ruff / ESLint / typecheck / `git diff --check` clean, test-tooling 314 passed(17.23s),
+  test-phase3-config(lab) 1079 passed(22.71s, LIVE 모듈 포함), web single-worker 3162/3163(잔존 red 1건 =
+  chat bundle live pin, operator admission 대기), denial tests 24 passed.
+- pin gate는 genuine fresh capture로 green: capture root `/home1/piecer/ddospector-evidence/normal-wire-20261212-final`
+  (51 cases, probe exit 0, PG `state CLEAN`, native `clean True`/`remaining []`), recorded
+  `producer_source_sha256` == live `source_manifest(root)`, promotion byte-identical(341790 bytes,
+  `8e2c405c1207f8d1abca88a67d739749ec349a5e14a7ada6a5bdc64dbdf3be53`), disk mode = Git index mode `100644`.
+  capture 직후 source를 edited으므로 promotion 전에 같은 tool로 recapture했다(첫 capture root
+  `normal-wire-20261212-live`는 superseded; web loader hard-cache는 promoted capture 값과 일치).
+
 ## BLOCKED (2026-12-11)
 
 - chat bundle live pin(web 3163 중 1 failure): recapture에는 operator admission이 필요하다 — `parent_admitted must be True`, `boot_id` must match current boot, ≤900-second window, current-source fixture browser receipt. agent는 admission을 스스로 발행할 수 없으므로 operator 입력(`--parent-admission`, `--correction-reason`) 대기. fixture browser gate 자체는 위 fix 이후 current source에서 통과한다(3 cases green) — 남은 red는 recorded pin vs current bytes 차이 하나다.
