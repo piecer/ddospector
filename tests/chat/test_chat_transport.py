@@ -45,7 +45,7 @@ def provider(payload, *, content_type="application/json", status=200, headers=No
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     try:
-        yield f"http://localhost:{server.server_port}/v1", requests
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests
     finally:
         server.shutdown()
         server.server_close()

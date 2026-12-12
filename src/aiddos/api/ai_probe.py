@@ -14,9 +14,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
 
+from .ai_settings import credential_transport_safe
 from .encoding import strict_json
 from .errors import DraftError
 from .models import ProbeInput
+from .outbound_deadline import outbound_deadline
+from .outbound_target import stream as outbound_stream
 
 MAX_CREDENTIAL_CHARS = 256
 MAX_MODEL_ENTRIES = 200
@@ -24,6 +27,7 @@ PROBE_BYTES = 64 * 1024
 CONNECT_SECONDS = 3
 WRITE_SECONDS = 5
 READ_SECONDS = 10
+OVERALL_SECONDS = 12
 _warned = False
 
 
@@ -43,9 +47,9 @@ def authority() -> ProbeAuthority:
     if not _warned:
         _warned = True
         logging.getLogger(__name__).warning(
-            "OUTBOUND AI AUTHORITY enabled: one bounded, no-retry, no-proxy request may be "
-            "made to the stored literal origin, carrying the named credential reference. "
-            "No inference execution, storage write or credential reflection is added."
+            "OUTBOUND AI AUTHORITY enabled: one bounded, no-retry, no-proxy probe or inference "
+            "request may be made to the stored literal origin, carrying the named credential "
+            "reference. No approval, storage write or credential reflection is added."
         )
     return ProbeAuthority(True)
 
@@ -78,7 +82,14 @@ def send(target: str, headers: dict) -> httpx2.Response:
     )
     with httpx2.Client(
         transport=transport, trust_env=False, timeout=timeout, follow_redirects=False
-    ) as client, client.stream("GET", target, headers=headers) as response:
+    ) as client, outbound_deadline(client, OVERALL_SECONDS), outbound_stream(
+        client,
+        "GET",
+        target,
+        headers=headers,
+        timeout_code="AI_PROBE_TIMEOUT",
+        unavailable_code="AI_PROBE_UNAVAILABLE",
+    ) as response:
         chunks = []
         total = 0
         for chunk in response.iter_bytes():
@@ -144,6 +155,8 @@ def probe(store, profile_id: str, mode: str) -> dict:
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     credential = resolve_credential(profile)
     if credential is not None:
+        if not credential_transport_safe(profile["base_url"]):
+            raise DraftError("AI_CREDENTIAL_TRANSPORT_UNSAFE")
         headers["Authorization"] = f"Bearer {credential}"
     started = time.monotonic()
     try:

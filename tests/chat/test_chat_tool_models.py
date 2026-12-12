@@ -86,7 +86,7 @@ def test_result_and_native_byte_limits_use_encoded_bytes():
             name="Skill",
             category="analysis",
             status="draft",
-            version="1.0.0",
+            version="1.1.0",
             description="😀" * 1000,
             instructions="😀" * 8000,
         ),

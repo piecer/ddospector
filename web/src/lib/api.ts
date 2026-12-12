@@ -1,9 +1,11 @@
+import { parseMcpConnectResult } from "../pages/lab/mcp-wire";
 import type {
   WorkspaceSnapshot,
   Target,
   TargetInput,
   McpServer,
   McpServerInput,
+  McpConnectInput,
   Skill,
   SkillInput,
   AgentProfile,
@@ -76,6 +78,12 @@ export const api = {
     request<Target>("/targets", "POST", input),
   createMcpServer: (input: McpServerInput) =>
     request<McpServer>("/mcp-servers", "POST", input),
+  connectMcpServer: (serverId: string, input: McpConnectInput) =>
+    request<unknown>(
+      `/mcp/servers/${encodeURIComponent(serverId)}/connect`,
+      "POST",
+      input,
+    ).then(parseMcpConnectResult),
   createSkill: (input: SkillInput) => request<Skill>("/skills", "POST", input),
   saveAgentProfile: (input: AgentProfileInput) =>
     request<AgentProfile>("/agent-profile", "PUT", input),

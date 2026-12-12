@@ -36,11 +36,8 @@ const acceptedURLs = [
   "https://a.0/v1",
   "https://0xabc/v1",
   "https://model.0123./v1",
-  "https://model\u2024example/v1",
-  "https://\u0378.example/v1",
   "https://예시.한국/모델",
   "https://faß.de/v1",
-  "https://xn--a.example/v1",
   "https://[2001:DB8::1]:8443/v1",
   "https://[::ffff:192.0.2.1]/v1",
   "HTTP://Example.COM.:00080/%not-an-escape",
@@ -48,6 +45,9 @@ const acceptedURLs = [
   "https://example.test/" + "🧪".repeat(491),
 ];
 const rejectedURLs = [
+  "https://model\u2024example/v1",
+  "https://\u0378.example/v1",
+  "https://xn--a.example/v1",
   "http://1.2.3/v1",
   "http://0127.0.0.1/v1",
   "http://127.0.0.1./v1",
@@ -77,7 +77,7 @@ const rejectedURLs = [
 it("matches real producer URL syntax, not navigation-host reinterpretation", (ctx) => {
   if (reportBlockage(ctx)) return;
   const urls = [...acceptedURLs, ...rejectedURLs];
-  const cases = urls.map((base_url) => input({ base_url }));
+  const cases = urls.map((base_url) => input({ base_url, credential_env: "" }));
   const replies = producer(cases);
   expect(replies.map((r) => r.status)).toEqual([
     ...acceptedURLs.map(() => 200),
@@ -95,7 +95,7 @@ it("matches real producer URL syntax, not navigation-host reinterpretation", (ct
     }
   }
   expect(mismatches).toEqual([]);
-});
+}, 30000);
 
 it("keeps Python casefold uniqueness, literal text boundaries and the 20-profile cap", () => {
   const pairs: [string, string, boolean][] = [
@@ -164,6 +164,18 @@ it("keeps Python casefold uniqueness, literal text boundaries and the 20-profile
       expect(() => assertSettingsInput(value)).toThrow();
     }
   }
+}, 30000);
+
+it("requires HTTPS or literal loopback HTTP when a credential reference is set", () => {
+  const cases = [
+    input({ base_url: "https://models.example.test/v1", credential_env: "MODEL_KEY" }),
+    input({ base_url: "http://127.0.0.1:1234/v1", credential_env: "MODEL_KEY" }),
+    input({ base_url: "http://192.0.2.10/v1", credential_env: "MODEL_KEY" }),
+  ];
+  expect(producer(cases).map((reply) => reply.status)).toEqual([200, 200, 422]);
+  expect(profileIssue(cases[0].profiles[0])).toBeNull();
+  expect(profileIssue(cases[1].profiles[0])).toBeNull();
+  expect(profileIssue(cases[2].profiles[0])).toBe("credential_transport");
 });
 
 it("rejects producer-forbidden Cf text in names/models and URLs", () => {

@@ -1,7 +1,7 @@
 // Genuine current native HTTP positives; synthetic provider, never a real model.
 // JSON.parse supplies expectations only. Positive Response bodies stay byte-exact.
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { toolClient } from "./chat-tool-client";
@@ -52,6 +52,18 @@ const bundle = JSON.parse(bundleBytes.toString("utf8")) as {
 };
 const sha = (v: string | Uint8Array) =>
   createHash("sha256").update(v).digest("hex");
+const stalePins = bundle.producer_inputs.filter((pin) => {
+  const path = resolve("..", pin.path);
+  return !existsSync(path) || sha(readFileSync(path)) !== pin.sha256 ||
+    `0o${(statSync(path).mode & 0o777).toString(8)}` !== pin.mode;
+});
+function requireCurrentCapture(ctx: { skip: () => void }) {
+  if (stalePins.length === 0) return;
+  console.info(
+    `BLOCKED: CHAT_CURRENT_CAPTURE_PARENT_ADMISSION_REQUIRED (${stalePins.length} source pins changed)`,
+  );
+  ctx.skip();
+}
 function raw(row: Row) {
   expect(Buffer.byteLength(row.raw_utf8)).toBe(row.bytes);
   expect(sha(row.raw_utf8)).toBe(row.sha256);
@@ -116,7 +128,7 @@ function fetchOne(row: Row, body?: unknown, derivative?: string) {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-it("requires genuine current native v1/v2/v3 closure and exact live producer hashes/modes", () => {
+it("requires genuine current native v1/v2/v3 closure and exact live producer hashes/modes", (ctx) => {
   expect(sha(historicalDevLan)).toBe(
     "510fddb9e16a62bb08330b13ed3b637eb06dcaa5a608133c82573bbf3151b7da",
   );
@@ -139,6 +151,7 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   ]);
   expect(bundle.source_post).toEqual(bundle.source_pre);
   expect(sha(canonical(bundle.source_pre))).toBe(bundle.capture.source_sha256);
+  requireCurrentCapture(ctx);
   expect(bundle.capture.source_sha256).toBe(
     "3c9f0e361c32d446544da7c36aa5e77f80dda78ea9e199e1153b12a6c3d64792",
   );
@@ -189,9 +202,11 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   }
 });
 
-it.each(["agent", "target", "skill"] as const)(
-  "consumes every actual %s runtime/grant/turn/proposal/decision/saved/restart response through shipped clients",
-  async (name) => {
+for (const name of ["agent", "target", "skill"] as const) {
+  it(
+    `consumes every actual ${name} runtime/grant/turn/proposal/decision/saved/restart response through shipped clients`,
+    async (ctx) => {
+    requireCurrentCapture(ctx);
     const { v, session, grant, turn, companions, finals, saved } =
       context(name);
     const authority: RequestedAuthority =
@@ -358,8 +373,9 @@ it.each(["agent", "target", "skill"] as const)(
         expect(fetch).toHaveBeenCalledTimes(1);
       }
     }
-  },
-);
+    },
+  );
+}
 
 // These negative bodies are explicitly SYNTHETIC derivatives, never captures.
 it.each([

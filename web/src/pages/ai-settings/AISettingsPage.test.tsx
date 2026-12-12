@@ -11,6 +11,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { AISettingsPage } from "./index";
 import { workspaceFixture } from "../../test/fixtures";
+import { assertSettingsInput, parseSettingsSnapshot } from "./wire";
 
 const props = () => ({
   data: workspaceFixture(),
@@ -819,6 +820,98 @@ it("sends exactly one bounded probe per click and shows only the actual response
   expect(fetcher.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST")).toHaveLength(1);
   // The saved settings status is not rewritten by a probe result.
   expect(screen.getByText("Draft / Not tested")).toBeVisible();
+});
+
+it("runs one admitted inference request and displays only the actual model answer", async () => {
+  const settings = {
+    ...empty(),
+    profiles: [profile({ rate_per_second: 1, rate_per_minute: 60 })],
+  };
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith("/capability")) return response(admittedCapability);
+    if (String(url).endsWith("/ai/inference"))
+      return response({
+        status: "GENERATED",
+        profile: "llm-test",
+        model: "vendor/model",
+        endpoint: "https://models.example.test/v1",
+        status_code: 200,
+        elapsed_ms: 17,
+        credential: "reference_resolved",
+        text: "actual model answer",
+        finish_reason: "stop",
+        source: "ACTUAL_MODEL_RESPONSE",
+        authority: "NONE",
+        authority_note: "Model output is not an approval, a measurement or a verdict.",
+      });
+    if (init?.method === "GET") return response(settings);
+    throw new Error("unexpected request");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.change(screen.getByLabelText("Inference prompt"), {
+    target: { value: "Summarize the retained evidence" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run inference" }));
+  const result = await screen.findByRole("group", { name: "Inference result" });
+  expect(within(result).getByText("actual model answer")).toBeVisible();
+  expect(within(result).getByText("ACTUAL_MODEL_RESPONSE")).toBeVisible();
+  expect(within(result).getByText(/not an approval/)).toBeVisible();
+  const call = fetcher.mock.calls.find(([url]) => String(url).endsWith("/ai/inference"))!;
+  expect(JSON.parse((call[1] as RequestInit).body as string)).toEqual({
+    profile_id: "llm-test",
+    prompt: "Summarize the retained evidence",
+  });
+});
+
+it("keeps inference disabled for a profile whose stored rates are zero", async () => {
+  const settings = { ...empty(), profiles: [profile()] };
+  const fetcher = probeRouter(settings, admittedCapability, undefined);
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.change(screen.getByLabelText("Inference prompt"), {
+    target: { value: "must not be sent" },
+  });
+  expect(screen.getByRole("button", { name: "Run inference" })).toBeDisabled();
+  expect(screen.getByText(/both stored rate limits are positive/)).toBeVisible();
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/ai/inference"))).toHaveLength(0);
+});
+
+it("reads legacy IDNA2003 snapshots but rejects them for a new replacement", () => {
+  const snapshot = {
+    ...empty(),
+    profiles: [profile({ base_url: "https://☃.example/v1", credential_env: "" })],
+  };
+  expect(() => parseSettingsSnapshot(snapshot)).not.toThrow();
+  expect(() => assertSettingsInput({
+    revision: snapshot.revision,
+    profiles: snapshot.profiles,
+    default_profile_id: snapshot.default_profile_id,
+    agent_profile_id: snapshot.agent_profile_id,
+  })).toThrow("Invalid AI settings replacement.");
+});
+
+it("reads a legacy unsafe transport snapshot but still rejects it for replacement", () => {
+  const snapshot = {
+    ...empty(),
+    profiles: [
+      profile({
+        base_url: "http://192.0.2.10/v1",
+        credential_env: "MODEL_KEY",
+      }),
+    ],
+  };
+  expect(() => parseSettingsSnapshot(snapshot)).not.toThrow();
+  expect(() => assertSettingsInput({
+    revision: snapshot.revision,
+    profiles: snapshot.profiles,
+    default_profile_id: snapshot.default_profile_id,
+    agent_profile_id: snapshot.agent_profile_id,
+  })).toThrow("Invalid AI settings replacement.");
 });
 
 it("lists only the model ids the actual discovery response returned", async () => {

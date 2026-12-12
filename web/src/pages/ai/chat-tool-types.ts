@@ -16,7 +16,7 @@ export type SkillSummary = {
   name: string;
   category: "planning" | "measurement" | "analysis";
   status: "template" | "draft";
-  version: "1.0.0";
+  version: "1.0.0" | "1.1.0";
 };
 export type ReadArguments =
   | { kind: "agent_profile" }

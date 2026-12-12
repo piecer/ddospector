@@ -3,6 +3,28 @@ import { casefold } from "./casefold";
 import { literalText as literal } from "./unicode-text";
 import { validBaseURL } from "./url-metadata";
 export { validBaseURL } from "./url-metadata";
+
+export function credentialTransportSafe(value: string): boolean {
+  if (!value) return true;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol.toLowerCase() === "https:") return true;
+  if (url.protocol.toLowerCase() !== "http:") return false;
+  if (url.hostname === "[::1]") return true;
+  const parts = url.hostname.split(".");
+  return (
+    parts.length === 4 &&
+    parts[0] === "127" &&
+    parts.every(
+      (part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255,
+    )
+  );
+}
+
 export function integer(
   value: unknown,
   min: number,
@@ -18,6 +40,7 @@ export function integer(
 export function profileIssue(
   profile: AIModelProfile,
   others: AIModelProfile[] = [],
+  allowLegacyTransport = false,
 ): string | null {
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(profile.id)) return "id";
   if (
@@ -28,12 +51,15 @@ export function profileIssue(
   )
     return "name";
   if (!literal(profile.model, 200)) return "model";
-  if (!validBaseURL(profile.base_url)) return "base_url";
+  if (!(allowLegacyTransport ? validBaseURL(profile.base_url, true) : validBaseURL(profile.base_url)))
+    return "base_url";
   if (
     profile.credential_env !== "" &&
     !/^[A-Z][A-Z0-9_]{0,63}$/.test(profile.credential_env)
   )
     return "credential_env";
+  if (!allowLegacyTransport && profile.credential_env && !credentialTransportSafe(profile.base_url))
+    return "credential_transport";
   for (const key of [
     "rate_per_second",
     "rate_per_minute",

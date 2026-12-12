@@ -1,6 +1,8 @@
 import type {
   AISettingsInput,
   AISettingsSnapshot,
+  InferenceFailureCode,
+  InferenceResult,
   ProbeCapability,
   ProbeFailureCode,
   ProbeMode,
@@ -8,6 +10,8 @@ import type {
 } from "./types";
 import {
   assertSettingsInput,
+  parseInferenceFailure,
+  parseInferenceResult,
   parseProbeCapability,
   parseProbeFailure,
   parseProbeResult,
@@ -123,6 +127,8 @@ export const aiSettingsAPI = {
   capability: (signal?: AbortSignal) => probeCapability(signal),
   probe: (mode: ProbeMode, profileId: string, signal?: AbortSignal) =>
     probe(mode, profileId, signal),
+  infer: (profileId: string, prompt: string, signal?: AbortSignal) =>
+    infer(profileId, prompt, signal),
 };
 
 export class ProbeFailureError extends Error {
@@ -134,13 +140,23 @@ export class ProbeFailureError extends Error {
   }
 }
 
+export class InferenceFailureError extends Error {
+  readonly code: InferenceFailureCode;
+  constructor(code: InferenceFailureCode) {
+    super(code);
+    this.name = "InferenceFailureError";
+    this.code = code;
+  }
+}
+
 export const PROBE_TIMEOUT_MS = 15_000;
 const probeAbortMessage = "Probe request cancelled.";
 
-async function probeRequest(
+async function actionRequest(
   path: string,
   body: string | undefined,
   signal?: AbortSignal,
+  failureKind: "probe" | "inference" = "probe",
 ): Promise<unknown> {
   signal?.throwIfAborted();
   const controller = new AbortController();
@@ -157,7 +173,7 @@ async function probeRequest(
     PROBE_TIMEOUT_MS,
   );
   async function perform(): Promise<unknown> {
-    const response = await fetch(`/api/v1/ai-settings/${path}`, {
+    const response = await fetch(`/api/v1/${path}`, {
       method: body === undefined ? "GET" : "POST",
       cache: "no-store",
       redirect: "error",
@@ -175,9 +191,14 @@ async function probeRequest(
     }
     const parsed = await readJSON(response, controller.signal);
     if (response.status !== 200) {
-      const code = parseProbeFailure(parsed);
+      const code =
+        failureKind === "inference"
+          ? parseInferenceFailure(parsed)
+          : parseProbeFailure(parsed);
       controller.signal.throwIfAborted();
-      throw new ProbeFailureError(code);
+      if (failureKind === "inference")
+        throw new InferenceFailureError(code as InferenceFailureCode);
+      throw new ProbeFailureError(code as ProbeFailureCode);
     }
     controller.signal.throwIfAborted();
     return parsed;
@@ -195,7 +216,9 @@ async function probeRequest(
 export async function probeCapability(
   signal?: AbortSignal,
 ): Promise<ProbeCapability> {
-  return parseProbeCapability(await probeRequest("capability", undefined, signal));
+  return parseProbeCapability(
+    await actionRequest("ai-settings/capability", undefined, signal),
+  );
 }
 
 export async function probe(
@@ -205,10 +228,28 @@ export async function probe(
 ): Promise<ProbeResult> {
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(profileId))
     throw new Error("Invalid probe profile reference.");
-  const parsed = await probeRequest(
-    mode === "connection" ? "test" : "models",
+  const parsed = await actionRequest(
+    mode === "connection" ? "ai-settings/test" : "ai-settings/models",
     JSON.stringify({ profile_id: profileId }),
     signal,
   );
   return parseProbeResult(parsed);
+}
+
+export async function infer(
+  profileId: string,
+  prompt: string,
+  signal?: AbortSignal,
+): Promise<InferenceResult> {
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(profileId))
+    throw new Error("Invalid inference profile reference.");
+  if (!prompt || prompt.length > 4096)
+    throw new Error("Invalid inference prompt.");
+  const parsed = await actionRequest(
+    "ai/inference",
+    JSON.stringify({ profile_id: profileId, prompt }),
+    signal,
+    "inference",
+  );
+  return parseInferenceResult(parsed);
 }

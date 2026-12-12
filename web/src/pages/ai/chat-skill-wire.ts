@@ -13,7 +13,7 @@ import {
   object,
   text,
 } from "./chat-tool-wire";
-import { skillSafety, skillTemplates } from "./chat-skill-catalog";
+import { legacySkillSafety, skillSafety, skillTemplates } from "./chat-skill-catalog";
 import type { ToolCall } from "./chat-tool-types";
 
 export function parseSkillInput(value: unknown): SkillInput {
@@ -31,7 +31,7 @@ export function parseDraftSkill(value: unknown): CompleteDraftSkill {
   );
   identifier(s.id);
   check(!skillTemplates.some((t) => t.id === s.id));
-  check(s.version === "1.0.0" && s.status === "draft");
+  check(["1.0.0", "1.1.0"].includes(s.version as string) && s.status === "draft");
   for (const key of ["name", "description", "instructions"]) {
     const locale = object(s[key], "en ko");
     check(locale.en === locale.ko);
@@ -49,7 +49,11 @@ export function parseDraftSkill(value: unknown): CompleteDraftSkill {
     const rule = object(r, "en ko");
     check(typeof rule.en === "string" && typeof rule.ko === "string");
   });
-  check(canonical(s.safety_rules) === canonical(skillSafety));
+  const encodedRules = canonical(s.safety_rules);
+  const allowedRules = s.version === "1.0.0"
+    ? [legacySkillSafety]
+    : [skillSafety];
+  check(allowedRules.some((rules) => canonical(rules) === encodedRules));
   return value as CompleteDraftSkill;
 }
 export function validateSkillResult(value: unknown, call: ToolCall) {
@@ -153,7 +157,7 @@ export function parseSkillInventory(value: unknown): SkillInventory {
     text(name.en, 120);
     text(name.ko, 120);
     check(
-      s.version === "1.0.0" &&
+      ["1.0.0", "1.1.0"].includes(s.version as string) &&
         ["planning", "measurement", "analysis"].includes(s.category as string),
     );
     if (index < skillTemplates.length) {

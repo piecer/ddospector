@@ -123,6 +123,61 @@ def assert_rejected(client, state_path, payload):
     assert (state_path.read_bytes() if state_path.exists() else None) == before
 
 
+def test_legacy_idna2003_profile_remains_readable_but_cannot_be_republished(
+        client, state_path):
+    saved = client.put(URL, json=image_with_profile()).json()
+    persisted = json.loads(state_path.read_text())
+    persisted["ai_settings"]["profiles"][0]["base_url"] = "https://☃.example/v1"
+    persisted["ai_settings"]["profiles"][0]["credential_env"] = ""
+    state_path.write_text(json.dumps(persisted, ensure_ascii=False, separators=(",", ":")))
+    retained = state_path.read_bytes()
+    with TestClient(create_app(state_path=state_path), base_url="http://localhost") as restarted:
+        legacy = restarted.get(URL).json()
+        assert legacy["profiles"][0]["base_url"] == "https://☃.example/v1"
+        refused = restarted.put(URL, json=put_image(legacy))
+        assert refused.status_code == 422
+        assert refused.json()["code"] == "VALIDATION_ERROR"
+    assert state_path.read_bytes() == retained
+    assert saved["revision"] == legacy["revision"]
+
+
+def test_legacy_unsafe_credential_transport_remains_readable_but_cannot_be_republished(
+        client, state_path):
+    saved = client.put(URL, json=image_with_profile()).json()
+    persisted = json.loads(state_path.read_text())
+    persisted["ai_settings"]["profiles"][0]["base_url"] = "http://192.0.2.10/v1"
+    state_path.write_text(json.dumps(persisted, separators=(",", ":")))
+    retained = state_path.read_bytes()
+
+    with TestClient(create_app(state_path=state_path), base_url="http://localhost") as restarted:
+        response = restarted.get(URL)
+        assert response.status_code == 200
+        legacy = response.json()
+        assert legacy["profiles"][0]["base_url"] == "http://192.0.2.10/v1"
+        assert state_path.read_bytes() == retained
+        workspace = restarted.get("/api/v1/workspace")
+        assert workspace.status_code == 200
+        refused = restarted.put(URL, json=put_image(legacy))
+        assert refused.status_code == 422
+        assert refused.json()["code"] == "VALIDATION_ERROR"
+    assert state_path.read_bytes() == retained
+    assert saved["revision"] == legacy["revision"]
+
+
+def test_remote_http_credential_reference_is_rejected_but_loopback_http_is_allowed(
+        client, state_path):
+    assert_rejected(
+        client,
+        state_path,
+        image_with_profile(base_url="http://192.0.2.10/v1", credential_env="MODEL_KEY"),
+    )
+    response = client.put(
+        URL,
+        json=image_with_profile(base_url="http://127.0.0.1:1234/v1", credential_env="MODEL_KEY"),
+    )
+    assert response.status_code == 200
+
+
 @pytest.mark.parametrize("field", list(PROFILE))
 def test_every_profile_field_is_required(client, state_path, field):
     payload = image_with_profile()
@@ -493,7 +548,7 @@ def test_unsafe_base_urls_reject_without_effects(client, state_path, url):
     ],
 )
 def test_base_urls_are_literal_offline_metadata(client, state_path, url):
-    response = client.put(URL, json=image_with_profile(base_url=url))
+    response = client.put(URL, json=image_with_profile(base_url=url, credential_env=""))
     assert response.status_code == 200
     saved = response.json()
     assert saved["profiles"][0]["base_url"] == url
@@ -613,6 +668,14 @@ LEGACY_V1 = {
     ],
     "audit_total": 5,
 }
+
+
+def test_v1_migration_rejects_future_skill_version(client, state_path):
+    image = deepcopy(LEGACY_V1)
+    skills = image["skills"]
+    assert isinstance(skills, list) and isinstance(skills[0], dict)
+    skills[0]["version"] = "1.1.0"
+    assert_corrupt_preserved(client, state_path, image)
 
 
 @pytest.mark.parametrize("mutation", ["ai", "old_target"])
@@ -814,6 +877,18 @@ def test_denied_actions_never_access_corrupt_storage_or_credentials(
 
 V2_AI = {**EMPTY, "revision": 1, "profiles": [PROFILE], "updated_at": "2026-10-09T01:02:03+00:00"}
 V2_REQUIRED_KEYS = [(path, key) for path, obj in nested_objects(V2_AI) for key in obj]
+
+
+def test_v2_state_with_version_1_draft_skill_remains_readable(client, state_path):
+    image = {**deepcopy(LEGACY_V1), "format_version": 2, "ai_settings": deepcopy(V2_AI)}
+    raw = json.dumps(image, ensure_ascii=False, separators=(",", ":")).encode()
+    state_path.write_bytes(raw)
+    response = client.get("/api/v1/workspace")
+    assert response.status_code == 200
+    draft = response.json()["skills"][-1]
+    assert draft["version"] == "1.0.0"
+    assert "disabled in UI-01" in draft["safety_rules"][0]["en"]
+    assert state_path.read_bytes() == raw
 
 
 @pytest.mark.parametrize(

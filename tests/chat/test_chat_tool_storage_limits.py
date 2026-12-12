@@ -172,7 +172,7 @@ def test_legal_oversized_read_detail_is_bounded_failed_tool_result(tmp_path):
                 name="Skill",
                 category="analysis",
                 status="draft",
-                version="1.0.0",
+                version="1.1.0",
                 description="😀" * 1000,
                 instructions="😀" * 8000,
             ),

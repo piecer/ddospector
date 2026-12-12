@@ -46,6 +46,33 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
 
+@contextmanager
+def raw_response(response: bytes):
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        connection = None
+        try:
+            connection, _ = listener.accept()
+            connection.recv(4096)
+            connection.sendall(response)
+        finally:
+            if connection is not None:
+                connection.close()
+            listener.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        listener.close()
+        thread.join(timeout=5)
+
+
 @pytest.fixture
 def fixture_server():
     @contextmanager
@@ -64,19 +91,25 @@ def fixture_server():
     return serve
 
 
-def configured(port, *, scheme="http", ca_file=None, **budget):
+def configured(port, *, scheme="http", ca_file=None, source_interface="lo", **budget):
     value = profile.template()
     value["target"].update(connect_ipv4="127.0.0.1", port=port, scheme=scheme,
                            http_host="localhost", path="/baseline", ca_file=ca_file)
-    value["source"].update(bind_ipv4="127.0.0.1", interface="lo")
+    value["source"].update(bind_ipv4="127.0.0.1", interface=source_interface)
     value["expected"]["http_status"] = 200
     value["budget"].update(budget)
     raw = profile.canonical(value)
     return raw, hashlib.sha256(raw).hexdigest()
 
 
-def admitted(tmp_path, port, *, scheme="http", ca_file=None, **budget):
-    raw, confirmation = configured(port, scheme=scheme, ca_file=ca_file, **budget)
+def admitted(tmp_path, port, *, scheme="http", ca_file=None, source_interface="lo", **budget):
+    raw, confirmation = configured(
+        port,
+        scheme=scheme,
+        ca_file=ca_file,
+        source_interface=source_interface,
+        **budget,
+    )
     inputs = arguments(document(raw, tmp_path))
     return session.SessionOwner.admit(raw, confirmation, str(tmp_path), **inputs)
 
@@ -87,6 +120,70 @@ def observed(handler):
 
 def body_of(handler):
     return handler.behavior["body"]
+
+
+def test_malformed_or_ambiguous_http_framing_is_never_success(tmp_path):
+    responses = [
+        b"NOTHTTP 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nok",
+        b"HTTP/1.1 200 OK\r\nMalformed\r\nContent-Length: 2\r\n\r\nok",
+        b"HTTP/1.1 200 OK\r\nX-Test: ok\x00bad\r\nContent-Length: 2\r\n\r\nok",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding:\r\nContent-Length: 2\r\n\r\nok",
+        b"HTTP/1.1 200 OK\r\nContent-Length: " + b"9" * 4301 + b"\r\n\r\n",
+    ]
+    for index, response in enumerate(responses):
+        root = tmp_path / str(index)
+        root.mkdir(mode=0o700)
+        with raw_response(response) as port:
+            owner = admitted(root, port)
+            result = baseline.execute(owner)
+        assert result["outcome"] in {
+            "BASELINE_TRANSPORT_FAILED",
+            "BASELINE_UNSUPPORTED_TRANSFER",
+            "BASELINE_BODY_LIMIT",
+        }
+
+
+def test_duplicate_non_framing_headers_are_valid(tmp_path):
+    response = (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Set-Cookie: first=1\r\n"
+        b"Set-Cookie: second=2\r\n"
+        b"Content-Length: 2\r\n\r\nok"
+    )
+    with raw_response(response) as port:
+        owner = admitted(tmp_path, port)
+        result = baseline.execute(owner)
+    assert result["outcome"] == "BASELINE_SUCCEEDED"
+    assert result["attempts"][0]["response_body_bytes"] == 2
+
+
+def test_content_length_succeeds_without_waiting_for_connection_eof(tmp_path, fixture_server):
+    body = b"keep-alive-body"
+    behavior = {"mode": "plain", "status": 200, "body": body}
+    original = Fixture.protocol_version
+    Fixture.protocol_version = "HTTP/1.1"
+    try:
+        with fixture_server(Fixture, behavior) as (server, _handler):
+            owner = admitted(tmp_path, server.server_address[1])
+            result = baseline.execute(owner)
+    finally:
+        Fixture.protocol_version = original
+    assert result["outcome"] == "BASELINE_SUCCEEDED"
+    assert result["attempts"][0]["response_body_bytes"] == len(body)
+
+
+def test_source_interface_binding_is_required_before_connect(tmp_path, fixture_server):
+    behavior = {"mode": "plain", "status": 200, "body": b"not-reached"}
+    with fixture_server(Fixture, behavior) as (server, handler):
+        owner = admitted(
+            tmp_path,
+            server.server_address[1],
+            source_interface="interface-does-not-exist",
+        )
+        result = baseline.execute(owner)
+    assert result["outcome"] == "BASELINE_SOURCE_BIND_FAILED"
+    assert observed(handler) == []
 
 
 def test_real_loopback_get_is_executed_and_measured(tmp_path, fixture_server):
@@ -170,7 +267,7 @@ def test_header_and_body_caps_are_enforced_while_reading(tmp_path, fixture_serve
         owner = admitted(second, server.server_address[1])
         result = baseline.execute(owner)
         assert result["outcome"] == "BASELINE_BODY_LIMIT"
-        assert result["attempts"][0]["response_body_bytes"] == baseline.MAX_BODY_BYTES + 1
+        assert result["attempts"][0]["response_body_bytes"] == 0
         assert result["attempts"][0]["body_sha256"] is None
 
 
@@ -247,6 +344,61 @@ def test_tls_verification_is_required_and_never_falls_back(tmp_path, fixture_ser
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+def test_retry_interval_never_waits_past_the_session_deadline(tmp_path, fixture_server):
+    behavior = {"mode": "plain", "status": 503, "body": b"x"}
+    with fixture_server(Fixture, behavior) as (server, handler):
+        owner = admitted(
+            tmp_path,
+            server.server_address[1],
+            max_attempts=2,
+            min_interval_ms=1000,
+            request_timeout_ms=1000,
+            overall_timeout_ms=1000,
+        )
+        started = time.monotonic()
+        result = baseline.execute(owner, attempts=2)
+        elapsed = time.monotonic() - started
+    settlement = owner.finish()
+    assert result["outcome"] == "BASELINE_STATUS_MISMATCH"
+    assert result["attempts_executed"] == 1
+    assert len(observed(handler)) == 1
+    assert elapsed < 1
+    assert settlement["state"] == "INCOMPLETE" and settlement["code"] is None
+
+
+def test_socket_close_uncertainty_is_not_recorded_as_retired(
+        tmp_path, fixture_server, monkeypatch):
+    behavior = {"mode": "plain", "status": 200, "body": b"baseline-ok\n"}
+    original = socket.socket
+
+    class CloseUncertain:
+        def __init__(self, *args, **kwargs):
+            self._inner = original(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def close(self):
+            try:
+                peer_port = self._inner.getpeername()[1]
+            except OSError:
+                peer_port = None
+            self._inner.close()
+            if peer_port == target_port:
+                raise OSError("close status unavailable")
+
+    with fixture_server(Fixture, behavior) as (server, _handler):
+        target_port = server.server_address[1]
+        owner = admitted(tmp_path, server.server_address[1])
+        monkeypatch.setattr(baseline.socket, "socket", CloseUncertain)
+        result = baseline.execute(owner)
+    assert result["outcome"] == "BASELINE_TRANSPORT_FAILED"
+    assert result["attempts"][0]["socket_retired"] is False
+    assert json.loads((tmp_path / "baseline-attempt-1.json").read_text())[
+        "socket_retired"
+    ] is False
 
 
 def test_budget_and_rate_limits_are_executed_not_configured(tmp_path, fixture_server):

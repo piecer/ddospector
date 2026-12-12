@@ -92,22 +92,7 @@ const corpus = [
       }),
     ],
   },
-  {
-    id: "idna-compatible-dot",
-    profiles: () => [
-      profile("IDNA compatibility mapping", {
-        base_url: "https://model\u2024example/v1",
-      }),
-    ],
-  },
-  {
-    id: "idna-unassigned-codepoint",
-    profiles: () => [
-      profile("IDNA unassigned scalar", {
-        base_url: "https://\u0378.example/v1",
-      }),
-    ],
-  },
+
   {
     id: "unicode-cyrillic-fold-boundary",
     profiles: () => [profile("Case \u1c89"), profile("Case \u1c8a")],
@@ -215,6 +200,18 @@ test("producer still rejects unsafe endpoints, malformed IP syntax, controls and
 }, info) => {
   const before = await read(request);
   const invalid = [
+    {
+      id: "idna-compatible-dot-current-admission",
+      profiles: [
+        profile("Invalid", { base_url: "https://model\u2024example/v1" }),
+      ],
+    },
+    {
+      id: "idna-unassigned-codepoint-current-admission",
+      profiles: [
+        profile("Invalid", { base_url: "https://\u0378.example/v1" }),
+      ],
+    },
     {
       id: "abbreviated-ip",
       profiles: [profile("Invalid", { base_url: "http://1.2.3/v1" })],

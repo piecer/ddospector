@@ -35,10 +35,44 @@ export type ProbeResult = {
   latency_ms?: number;
   models?: ProbeModelEntry[];
 };
+export type InferenceResult = {
+  status: "GENERATED";
+  profile: string;
+  model: string;
+  endpoint: string;
+  status_code: number;
+  elapsed_ms: number;
+  credential: ProbeCredential;
+  text: string;
+  finish_reason: string | null;
+  source: "ACTUAL_MODEL_RESPONSE";
+  authority: "NONE";
+  authority_note: string;
+};
+export const INFERENCE_FAILURE_CODES = [
+  "AI_INFER_NOT_AVAILABLE",
+  "AI_INFER_PROFILE_NOT_FOUND",
+  "AI_INFER_INVALID",
+  "AI_INFER_FORMAT_NOT_IMPLEMENTED",
+  "AI_INFER_EMPTY",
+  "AI_INFER_PROTOCOL",
+  "AI_INFER_TOO_LARGE",
+  "AI_INFER_TIMEOUT",
+  "AI_INFER_UNAVAILABLE",
+  "AI_INFER_RATE_LIMIT_REQUIRED",
+  "AI_INFER_RATE_LIMITED",
+  "AI_OUTBOUND_BUSY",
+  "AI_CREDENTIAL_TRANSPORT_UNSAFE",
+  "AI_CREDENTIAL_UNAVAILABLE",
+  "VALIDATION_ERROR",
+] as const;
+export type InferenceFailureCode = (typeof INFERENCE_FAILURE_CODES)[number];
 export const PROBE_FAILURE_CODES = [
   "AI_CONNECTION_NOT_AVAILABLE",
   "AI_PROFILE_NOT_FOUND",
   "AI_CREDENTIAL_UNAVAILABLE",
+  "AI_CREDENTIAL_TRANSPORT_UNSAFE",
+  "AI_OUTBOUND_BUSY",
   "AI_PROBE_UNAVAILABLE",
   "AI_PROBE_PROTOCOL",
   "AI_PROBE_TOO_LARGE",

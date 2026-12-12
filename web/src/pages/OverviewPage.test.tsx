@@ -26,6 +26,21 @@ describe("honest initial overview", () => {
     );
     expect(navigate).toHaveBeenCalledWith("targets");
   });
+  it("shows the operator-gated runtime state when the server reports it", () => {
+    const data = workspaceFixture();
+    data.capabilities.live_execution = true;
+    render(
+      <OverviewPage
+        data={data}
+        locale="ko"
+        navigate={vi.fn()}
+        refresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByText("운영자 게이트 LIVE 기준선을 사용할 수 있습니다.")).toBeVisible();
+    expect(screen.getByText("운영자 게이트")).toBeVisible();
+    expect(screen.queryByText("환경 구성은 열려 있고, LIVE 실행은 잠겨 있습니다.")).not.toBeInTheDocument();
+  });
   it("derives draft counts from the actual API snapshot", () => {
     const data = workspaceFixture();
     data.targets = [

@@ -50,26 +50,41 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
     {
       name: c("Live execution", "실제 실행"),
       available: data.capabilities.live_execution,
-      detail: c(
-        "The API does not admit live runs.",
-        "API가 실제 실행을 허용하지 않습니다.",
-      ),
+      detail: data.capabilities.live_execution
+        ? c(
+            "Operator-gated baseline execution is available; every run still requires confirmed profile, gate and authority documents. No test-load transmitter is implemented.",
+            "운영자 게이트 기준선 실행을 사용할 수 있습니다. 각 실행에는 확인된 프로필, 게이트, 권한 문서가 필요하며 시험 부하 송신기는 구현되지 않았습니다.",
+          )
+        : c(
+            "The API does not admit live runs.",
+            "API가 실제 실행을 허용하지 않습니다.",
+          ),
     },
     {
       name: c("MCP connection", "MCP 연결"),
       available: data.capabilities.mcp_connect,
-      detail: c(
-        "No server handshake, tool discovery, or device control.",
-        "서버 핸드셰이크, 도구 검색, 장치 제어를 수행하지 않습니다.",
-      ),
+      detail: data.capabilities.mcp_connect
+        ? c(
+            "Confirmed decisions may perform a real server handshake and tool discovery; device control remains unavailable.",
+            "확인된 결정문으로 실제 서버 핸드셰이크와 도구 검색을 수행할 수 있으며 장치 제어는 계속 사용할 수 없습니다.",
+          )
+        : c(
+            "No server handshake, tool discovery, or device control.",
+            "서버 핸드셰이크, 도구 검색, 장치 제어를 수행하지 않습니다.",
+          ),
     },
     {
       name: c("LLM inference", "LLM 추론"),
       available: data.capabilities.llm_inference,
-      detail: c(
-        "No model requests or simulated model replies.",
-        "모델에 요청하지 않으며 모델 응답을 모사하지 않습니다.",
-      ),
+      detail: data.capabilities.llm_inference
+        ? c(
+            "One bounded request can return the actual model response through a stored profile; model output has no authority.",
+            "저장된 프로필을 통해 제한된 요청 하나로 실제 모델 응답을 받을 수 있으며 모델 출력에는 권한이 없습니다.",
+          )
+        : c(
+            "No model requests or simulated model replies.",
+            "모델에 요청하지 않으며 모델 응답을 모사하지 않습니다.",
+          ),
     },
   ];
   return (
@@ -127,8 +142,10 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
             <div>
               <dt>{c("Operating mode", "운영 모드")}</dt>
               <dd>
-                <Badge tone="warning">
-                  {data.meta.mode} · {c("Offline", "오프라인")}
+                <Badge tone={data.meta.mode === "OFFLINE" ? "warning" : "success"}>
+                  {data.meta.mode === "OFFLINE"
+                    ? c("OFFLINE", "오프라인")
+                    : c("OPERATOR GATED OUTBOUND", "운영자 게이트 외부 요청")}
                 </Badge>
               </dd>
             </div>
@@ -150,10 +167,15 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
             </div>
           </dl>
           <p className="muted">
-            {c(
-              "Same-origin API requests stay within the local app. API availability is shown separately in the top bar; OFFLINE describes execution mode.",
-              "동일 출처 API 요청은 로컬 앱 범위에 머뭅니다. API 가용성은 상단 바에 별도로 표시되며 OFFLINE은 실행 모드를 뜻합니다.",
-            )}
+            {data.meta.mode === "OFFLINE"
+              ? c(
+                  "No outbound capability is admitted for this process. Same-origin metadata requests remain local.",
+                  "이 프로세스에는 외부 요청 기능이 허용되지 않았습니다. 동일 출처 메타데이터 요청은 로컬에 머뭅니다.",
+                )
+              : c(
+                  "One or more outbound paths are operator-gated. Availability is not per-request approval; each action still enforces its own documents, confirmations and limits.",
+                  "하나 이상의 외부 요청 경로가 운영자 게이트로 열려 있습니다. 가용성은 개별 요청 승인이 아니며 각 작업은 자체 문서, 확인값, 제한을 계속 검사합니다.",
+                )}
           </p>
         </Panel>
         <Panel title={c("Language & display", "언어 및 표시")}>

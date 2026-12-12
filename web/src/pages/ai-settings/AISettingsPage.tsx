@@ -12,11 +12,17 @@ import {
   Panel,
 } from "../../components/ui";
 import { choose } from "../../lib/i18n";
-import { aiSettingsAPI, ProbeFailureError } from "./client";
+import {
+  aiSettingsAPI,
+  InferenceFailureError,
+  ProbeFailureError,
+} from "./client";
 import type {
   AIModelProfile,
   AISettingsInput,
   AISettingsSnapshot,
+  InferenceFailureCode,
+  InferenceResult,
   ProbeCapability,
   ProbeFailureCode,
   ProbeMode,
@@ -47,6 +53,12 @@ export function AISettingsPage({ locale }: PageProps) {
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
   const [probeFailure, setProbeFailure] = useState<ProbeFailureCode | null>(null);
   const [probing, setProbing] = useState(false);
+  const [inferencePrompt, setInferencePrompt] = useState("");
+  const [inferenceResult, setInferenceResult] = useState<InferenceResult | null>(null);
+  const [inferenceFailure, setInferenceFailure] = useState<InferenceFailureCode | null>(null);
+  const inferenceProfile = snapshot?.profiles.find((profile) => profile.id === probeId);
+  const inferenceRateEnabled = !!inferenceProfile &&
+    inferenceProfile.rate_per_second > 0 && inferenceProfile.rate_per_minute > 0;
   const probeActive = useRef<AbortController | null>(null);
   const bindingDirty =
     !!snapshot &&
@@ -79,6 +91,8 @@ export function AISettingsPage({ locale }: PageProps) {
     setSaved(false);
     setProbeResult(null);
     setProbeFailure(null);
+    setInferenceResult(null);
+    setInferenceFailure(null);
     try {
       const value = await aiSettingsAPI.read(controller.signal);
       if (token !== generation.current || controller.signal.aborted) return;
@@ -144,6 +158,33 @@ export function AISettingsPage({ locale }: PageProps) {
         failure instanceof ProbeFailureError
           ? failure.code
           : "AI_PROBE_UNAVAILABLE",
+      );
+    } finally {
+      if (probeActive.current === controller) probeActive.current = null;
+      setProbing(false);
+    }
+  }
+  async function runInference() {
+    if (busy || probing || !probeId || !inferencePrompt) return;
+    const controller = new AbortController();
+    probeActive.current = controller;
+    setProbing(true);
+    setInferenceResult(null);
+    setInferenceFailure(null);
+    try {
+      const result = await aiSettingsAPI.infer(
+        probeId,
+        inferencePrompt,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setInferenceResult(result);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setInferenceFailure(
+        failure instanceof InferenceFailureError
+          ? failure.code
+          : "AI_INFER_UNAVAILABLE",
       );
     } finally {
       if (probeActive.current === controller) probeActive.current = null;
@@ -511,6 +552,79 @@ export function AISettingsPage({ locale }: PageProps) {
               "프로브 결과는 보관된 상태 정보가 아닙니다. 저장된 설정은 여전히 초안 / 테스트 안 됨으로 표시됩니다.",
             )}
           </p>
+        </div>
+      </Panel>
+      <Panel title={t("Model inference", "모델 추론")}>
+        <div className="form-stack">
+          <p className="muted">
+            {t(
+              "Send one bounded prompt through the selected stored profile. The displayed text is the actual provider response; it is not an approval, measurement or verdict and is not stored by this form.",
+              "선택한 저장 프로필로 제한된 프롬프트 하나를 보냅니다. 표시되는 텍스트는 실제 제공자 응답이며 승인, 측정값, 판정이 아니고 이 양식에서 저장하지 않습니다.",
+            )}
+          </p>
+          <Field label={t("Inference profile", "추론 프로필")}>
+            <select value={probeId} onChange={(event) => setProbeId(event.target.value)}>
+              <option value="">{t("Not selected", "선택 안 됨")}</option>
+              {(snapshot?.profiles ?? []).map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={t("Inference prompt", "추론 프롬프트")}>
+            <textarea
+              rows={5}
+              maxLength={4096}
+              value={inferencePrompt}
+              onChange={(event) => setInferencePrompt(event.target.value)}
+            />
+          </Field>
+          <Button
+            disabled={
+              busy ||
+              probing ||
+              !probeId ||
+              !inferencePrompt ||
+              !inferenceRateEnabled ||
+              !capability?.outbound_enabled
+            }
+            onClick={() => void runInference()}
+          >
+            {probing ? t("Requesting…", "요청 중…") : t("Run inference", "추론 실행")}
+          </Button>
+          {!inferenceRateEnabled && probeId && (
+            <Notice tone="warning">
+              {t(
+                "Inference is disabled for this profile until both stored rate limits are positive.",
+                "저장된 두 요청 속도 제한이 모두 양수가 될 때까지 이 프로필의 추론은 비활성화됩니다.",
+              )}
+            </Notice>
+          )}
+          {(inferenceResult || inferenceFailure) && (
+            <div
+              className="probe-result"
+              role="group"
+              aria-label={t("Inference result", "추론 결과")}
+            >
+              {inferenceFailure ? (
+                <code>{inferenceFailure}</code>
+              ) : (
+                <>
+                  <p>{inferenceResult!.text}</p>
+                  <p className="probe-line">
+                    <span>{t("Source", "출처")}</span>
+                    <code>{inferenceResult!.source}</code>
+                  </p>
+                  <p className="probe-line">
+                    <span>{t("Model", "모델")}</span>
+                    <code>{inferenceResult!.model}</code>
+                  </p>
+                  <p className="muted">{inferenceResult!.authority_note}</p>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </Panel>
       <Dialog

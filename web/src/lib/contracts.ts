@@ -31,6 +31,32 @@ export type McpServer = {
   tools_count: 0;
   created_at: string;
 };
+export type McpConnectDecision = {
+  schema_version: 1;
+  kind: "MCP_CONNECT";
+  server_id: string;
+  endpoint: string;
+  confirmed_by: string;
+  confirmed_unix_ms: number;
+  discovery_only: true;
+};
+export type McpConnectInput = {
+  server_id: string;
+  decision: McpConnectDecision;
+  confirmed_decision_sha256: string;
+};
+export type McpConnectResult = {
+  status: "CONNECTED";
+  endpoint: string;
+  server_info: { name: string; version: string };
+  tools_discovered: number;
+  tool_names: string[];
+  requests_made: 3;
+  session: string | null;
+  source: "ACTUAL_SERVER_RESPONSE";
+  authority: "OPERATOR_CONFIRMED_CONNECTION";
+  device_control: "NOT_IMPLEMENTED";
+};
 export type TrafficProfile = {
   id: string;
   name: LocalizedText;
@@ -77,8 +103,8 @@ export type AuditEvent = {
 export type WorkspaceSnapshot = {
   meta: {
     version: string;
-    mode: "OFFLINE";
-    live_enabled: false;
+    mode: "OFFLINE" | "OPERATOR_GATED_OUTBOUND";
+    live_enabled: boolean;
     live_limit: 1;
     storage: "local_drafts";
     deployment: "loopback_development";
@@ -96,15 +122,15 @@ export type WorkspaceSnapshot = {
   approvals: never[];
   audit: AuditEvent[];
   capabilities: {
-    draft_editing: true;
-    context_preview: true;
-    live_execution: false;
-    mcp_connect: false;
-    llm_inference: false;
+    draft_editing: boolean;
+    context_preview: boolean;
+    live_execution: boolean;
+    mcp_connect: boolean;
+    llm_inference: boolean;
   };
 };
 export type CompleteDraftSkill = Skill & {
-  version: "1.0.0";
+  version: "1.0.0" | "1.1.0";
   status: "draft";
   allowed_operations: [];
   required_capabilities: [];

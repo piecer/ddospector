@@ -204,10 +204,15 @@ export function CampaignsPage({ data, locale, navigate, refresh }: PageProps) {
         <RefreshWorkspace locale={locale} refresh={refresh} disabled={saving} />
       )}
       <Notice>
-        {t(
-          "Drafts are stored locally. Live execution is disabled on the server.",
-          "초안은 로컬에 저장됩니다. 서버에서 라이브 실행이 비활성화되어 있습니다.",
-        )}
+        {data.capabilities.live_execution
+          ? t(
+              "Campaigns remain drafts. Operator-gated LIVE baseline execution is available from Run history with separate confirmed documents.",
+              "캠페인은 계속 초안입니다. 별도로 확인된 문서를 사용한 운영자 게이트 LIVE 기준선은 실행 이력에서 사용할 수 있습니다.",
+            )
+          : t(
+              "Drafts are stored locally. Live execution is disabled on the server.",
+              "초안은 로컬에 저장됩니다. 서버에서 라이브 실행이 비활성화되어 있습니다.",
+            )}
       </Notice>
       {!ready && (
         <Notice tone="warning">
@@ -314,15 +319,29 @@ export function CampaignsPage({ data, locale, navigate, refresh }: PageProps) {
             </dl>
             <Notice tone="warning">
               <span id="campaign-run-reason">
-                {t(
-                  "This draft grants no execution authority. The server does not allow live runs.",
-                  "이 초안은 실행을 승인하지 않습니다. 서버에서 라이브 실행을 허용하지 않습니다.",
-                )}
+                {data.capabilities.live_execution
+                  ? t(
+                      "This campaign is still a draft and grants no authority. Continue to Run history to supply separate confirmed LIVE documents.",
+                      "이 캠페인은 계속 초안이며 권한을 부여하지 않습니다. 실행 이력에서 별도로 확인된 LIVE 문서를 제공하세요.",
+                    )
+                  : t(
+                      "This draft grants no execution authority. The server does not allow live runs.",
+                      "이 초안은 실행을 승인하지 않습니다. 서버에서 라이브 실행을 허용하지 않습니다.",
+                    )}
               </span>
             </Notice>
             <div className="button-row">
-              <Button disabled aria-describedby="campaign-run-reason">
-                {t("Start run", "실행 시작")}
+              <Button
+                disabled={!data.capabilities.live_execution}
+                aria-describedby="campaign-run-reason"
+                onClick={() => {
+                  setSelectedId(null);
+                  navigate("runs");
+                }}
+              >
+                {data.capabilities.live_execution
+                  ? t("Open LIVE baseline", "LIVE 기준선 열기")
+                  : t("Start run", "실행 시작")}
               </Button>
               <Button onClick={() => setSelectedId(null)}>
                 {t("Close", "닫기")}

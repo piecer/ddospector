@@ -264,7 +264,8 @@ def test_transfer_cap_is_enforced_before_the_body_is_complete(monkeypatch, state
         def __exit__(self, *exc):
             return False
 
-        def stream(self, method, url, headers=None):
+        def stream(self, method, url, headers=None, extensions=None):
+            assert extensions == {}
             return Chunked()
 
     monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")

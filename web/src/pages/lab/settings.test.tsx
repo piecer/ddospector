@@ -62,6 +62,28 @@ describe("SettingsPage", () => {
     },
   );
 
+  it("reports admitted runtime capabilities and their remaining gates", () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, {
+      live_execution: true,
+      mcp_connect: true,
+      llm_inference: true,
+    });
+    data.meta.live_enabled = true;
+    data.meta.mode = "OPERATOR_GATED_OUTBOUND";
+    render(<SettingsPage {...props({ data, locale: "ko" })} />);
+    for (const name of ["실제 실행", "MCP 연결", "LLM 추론"]) {
+      const row = screen.getByRole("row", { name: new RegExp(name) });
+      expect(within(row).getByText("사용 가능")).toBeVisible();
+    }
+    expect(screen.getByText("운영자 게이트 외부 요청")).toBeVisible();
+    expect(screen.queryByText("오프라인")).not.toBeInTheDocument();
+    expect(screen.getByText(/운영자 게이트로 열려 있습니다/)).toBeVisible();
+    expect(screen.getByText(/운영자 게이트 기준선/)).toBeVisible();
+    expect(screen.getByText(/핸드셰이크와 도구 검색/)).toBeVisible();
+    expect(screen.getByText(/실제 모델 응답/)).toBeVisible();
+  });
+
   it("refreshes actual workspace state and reports failures without success claims", async () => {
     const refresh = vi
       .fn()

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { canonical, utf8Length } from "../scenarios/json";
 import { hash, cid, gid, expiry } from "./chat-tool-test-fixtures";
+import { legacySkillSafety, skillSafety } from "./chat-skill-catalog";
 import { parseDraftSkill } from "./chat-skill-wire";
 import { parseTranscript } from "./chat-tool-wire";
 import {
@@ -11,6 +12,23 @@ import {
 } from "./chat-skill-test-fixtures";
 it("U1 accepts a complete ten-field Skill receipt with literal locales and separate audit", async () => {
   expect((await parseTranscript(skillTranscript)).calls[0]).toEqual(skillSaved);
+});
+
+it("accepts legacy v1 safety rules for an existing draft detail", () => {
+  const legacy = {
+    ...draft,
+    version: "1.0.0",
+    safety_rules: legacySkillSafety,
+  };
+  expect(parseDraftSkill(legacy)).toEqual(legacy);
+});
+
+it("rejects current safety rules paired with the legacy version", () => {
+  expect(() => parseDraftSkill({
+    ...draft,
+    version: "1.0.0",
+    safety_rules: skillSafety,
+  })).toThrow();
 });
 
 it("U1 rejects every missing/additional full record key and forged locale/policy/result/audit/proposal graph", async () => {

@@ -2,15 +2,17 @@
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import BoundedSemaphore
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from aiddos.runs.lifetime import lifespan
 from aiddos.startup import startup_setting
 
-from . import ai_inference, ai_probe, mcp_broker
+from . import ai_inference, ai_probe, live_api, mcp_broker, runtime
 from .boundary import LOCAL_ACCESS, DevelopmentBoundary
 from .chat import chat_router
 from .chat_runtime import ChatRuntime
@@ -40,6 +42,19 @@ from .runs import runs_router
 from .scenario_store import ScenarioStore
 from .scenarios import scenario_router
 from .store import DraftStore
+
+AI_OUTBOUND = BoundedSemaphore(1)
+MCP_OUTBOUND = BoundedSemaphore(1)
+LIVE_OUTBOUND = BoundedSemaphore(1)
+
+
+async def _bounded(semaphore: BoundedSemaphore, code: str, function, *args):
+    if not semaphore.acquire(blocking=False):
+        raise DraftError(code)
+    try:
+        return await run_in_threadpool(function, *args)
+    finally:
+        semaphore.release()
 
 
 def create_app(*, state_path: str | Path | None = None) -> FastAPI:
@@ -93,7 +108,7 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
 
     @application.get("/api/v1/health")
     def health():
-        return {"status": "ok", "version": "0.1.0-ui", "mode": "OFFLINE"}
+        return {"status": "ok", "version": "0.1.0-ui", "mode": runtime.mode()}
 
     @application.get("/api/v1/ai-settings", response_model=AISettingsSnapshot)
     def ai_settings():
@@ -105,7 +120,11 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
 
     @application.get("/api/v1/workspace")
     def workspace():
-        return store.snapshot()
+        snapshot = store.snapshot()
+        snapshot["capabilities"] = runtime.capabilities()
+        snapshot["meta"]["mode"] = runtime.mode()
+        snapshot["meta"]["live_enabled"] = snapshot["capabilities"]["live_execution"]
+        return snapshot
 
     @application.post("/api/v1/targets", status_code=201, response_model=Target)
     def create_target(value: TargetInput):
@@ -133,31 +152,69 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
 
     @application.get("/api/v1/ai-settings/capability")
     def ai_probe_capability():
-        return {"outbound_enabled": ai_probe.authority().outbound_enabled}
+        return {"outbound_enabled": ai_probe.request_authority().outbound_enabled}
 
     @application.post("/api/v1/ai-settings/test")
     async def ai_probe_connection(request: Request):
-        return ai_probe.handle(store, await request.body(), "connection")
+        if not ai_probe.request_authority().outbound_enabled:
+            raise DraftError("AI_CONNECTION_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(AI_OUTBOUND, "AI_OUTBOUND_BUSY", ai_probe.handle,
+                              store, body, "connection")
 
     @application.post("/api/v1/ai-settings/models")
     async def ai_probe_models(request: Request):
-        return ai_probe.handle(store, await request.body(), "models")
+        if not ai_probe.request_authority().outbound_enabled:
+            raise DraftError("AI_CONNECTION_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(AI_OUTBOUND, "AI_OUTBOUND_BUSY", ai_probe.handle,
+                              store, body, "models")
 
     @application.post("/api/v1/ai/inference")
     async def ai_infer(request: Request):
-        return ai_inference.handle(store, await request.body())
+        if not runtime.admitted("DDOSPECTOR_AI_OUTBOUND"):
+            raise DraftError("AI_INFER_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(AI_OUTBOUND, "AI_OUTBOUND_BUSY", ai_inference.handle, store, body)
 
     @application.post("/api/v1/mcp/servers/{server_id}/connect")
     async def mcp_connect(server_id: str, request: Request):
-        return mcp_broker.handle(store, await request.body())
+        if not runtime.admitted("DDOSPECTOR_MCP_OUTBOUND"):
+            raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(MCP_OUTBOUND, "MCP_OUTBOUND_BUSY", mcp_broker.handle,
+                              store, body, server_id)
 
     @application.post("/api/v1/mcp/servers/{server_id}/tools/call")
     def deny_mcp_tool_call(server_id: str):
         return error_response("MCP_TOOL_CALL_NOT_AVAILABLE")
 
+    @application.post("/api/v1/live/preflight")
+    async def live_preflight(request: Request):
+        if not runtime.admitted("DDOSPECTOR_LIVE_OUTBOUND"):
+            raise DraftError("LIVE_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(LIVE_OUTBOUND, "LIVE_BUSY", live_api.preflight, body)
+
+    @application.delete("/api/v1/live/preflight/{state_ref}")
+    async def discard_live_preflight(state_ref: str, request: Request):
+        if not runtime.admitted("DDOSPECTOR_LIVE_OUTBOUND"):
+            raise DraftError("LIVE_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(
+            LIVE_OUTBOUND,
+            "LIVE_BUSY",
+            live_api.discard,
+            body,
+            state_ref,
+        )
+
     @application.post("/api/v1/runs")
-    def deny_run():
-        return error_response("LIVE_NOT_AVAILABLE")
+    async def execute_live_run(request: Request):
+        if not runtime.admitted("DDOSPECTOR_LIVE_OUTBOUND"):
+            raise DraftError("LIVE_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(LIVE_OUTBOUND, "LIVE_BUSY", live_api.execute, body)
 
     @application.post("/api/v1/agent/execute")
     def deny_agent_execution():

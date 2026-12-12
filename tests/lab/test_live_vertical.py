@@ -213,6 +213,15 @@ def test_acceptance_mismatch_and_policy_shape_refusals(fixture_server, tmp_path)
             refuse("INSTRUMENT_ACCEPTANCE_TOO_LARGE",
                    lambda: live.parse_instrument_acceptance(
                        b"x" * (live.MAX_INSTRUMENT_BYTES + 1), accepted_gate=accepted))
+            future_now = accepted["decided_unix_ms"]
+            refuse(
+                "INSTRUMENT_ACCEPTANCE_INVALID",
+                lambda: live.parse_instrument_acceptance(
+                    instrument(accepted_unix_ms=future_now + 1),
+                    accepted_gate=accepted,
+                    now_ms=future_now,
+                ),
+            )
             incomplete = dict(policy())
             del incomplete["protocol"]
             refuse("POLICY_SHAPE_INVALID",

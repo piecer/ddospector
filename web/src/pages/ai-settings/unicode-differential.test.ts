@@ -76,7 +76,7 @@ it(
     };
     const mismatchedHosts = expected.hosts.filter(([host, encoded]) => idnaASCII(host) !== encoded);
     const mismatchedURLs = expected.urls.filter(
-      ([url, accepted]) => validBaseURL(url) !== accepted,
+      ([url, accepted]) => validBaseURL(url, true) !== accepted,
     );
     expect(mismatchedHosts.slice(0, 20)).toEqual([]);
     expect(mismatchedURLs.slice(0, 20)).toEqual([]);

@@ -34,26 +34,41 @@ export function ApprovalsPage({ data, locale, navigate, refresh }: PageProps) {
     {
       name: t("Live execution", "라이브 실행"),
       available: data.capabilities.live_execution,
-      scope: t(
-        "Denied by the server in this stage.",
-        "현재 단계에서 서버가 허용하지 않습니다.",
-      ),
+      scope: data.capabilities.live_execution
+        ? t(
+            "Operator-gated baseline execution; confirmed profile, gate and authority documents are required. No test-load transmitter.",
+            "운영자 게이트 기준선 실행이며 확인된 프로필, 게이트, 권한 문서가 필요합니다. 시험 부하 송신기는 없습니다.",
+          )
+        : t(
+            "Denied by the server in this stage.",
+            "현재 단계에서 서버가 허용하지 않습니다.",
+          ),
     },
     {
       name: t("MCP connection", "MCP 연결"),
       available: data.capabilities.mcp_connect,
-      scope: t(
-        "Registration stores a draft; no handshake.",
-        "등록은 초안 저장이며 연결 협상은 수행하지 않습니다.",
-      ),
+      scope: data.capabilities.mcp_connect
+        ? t(
+            "A confirmed decision may perform initialize and tool discovery; device control remains unavailable.",
+            "확인된 결정문으로 initialize와 도구 검색을 수행할 수 있으며 장치 제어는 계속 사용할 수 없습니다.",
+          )
+        : t(
+            "Registration stores a draft; no handshake.",
+            "등록은 초안 저장이며 연결 협상은 수행하지 않습니다.",
+          ),
     },
     {
       name: t("Model inference", "모델 추론"),
       available: data.capabilities.llm_inference,
-      scope: t(
-        "No model is called in this workspace.",
-        "이 워크스페이스에서는 모델을 호출하지 않습니다.",
-      ),
+      scope: data.capabilities.llm_inference
+        ? t(
+            "One bounded request returns the actual model response; model output has no approval or verdict authority.",
+            "제한된 요청 하나가 실제 모델 응답을 반환하며 모델 출력에는 승인이나 판정 권한이 없습니다.",
+          )
+        : t(
+            "No model is called in this workspace.",
+            "이 워크스페이스에서는 모델을 호출하지 않습니다.",
+          ),
     },
   ];
   return (

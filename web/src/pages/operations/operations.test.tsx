@@ -217,6 +217,30 @@ describe("persisted campaign inspection", () => {
       expect(dialog.querySelector("script")).toBeNull();
     },
   );
+
+  it("routes an admitted campaign to the separate LIVE baseline form", async () => {
+    const data = readyWorkspace();
+    data.capabilities.live_execution = true;
+    data.campaigns = [{
+      id: "campaign-live",
+      name: "LIVE candidate",
+      objective: "bounded baseline",
+      target_id: "target-1",
+      profile_id: "profile-1",
+      status: "draft",
+      created_at: "2026-10-09T00:00:00Z",
+    }];
+    const input = props(data, "en");
+    const CampaignsPage = page("CampaignsPage");
+    render(<CampaignsPage {...input} />);
+    await userEvent.click(screen.getByRole("button", { name: "LIVE candidate" }));
+    const dialog = screen.getByRole("dialog", { name: "Campaign draft details" });
+    const open = within(dialog).getByRole("button", { name: "Open LIVE baseline" });
+    expect(open).toBeEnabled();
+    expect(within(dialog).getByText(/grants no authority/)).toBeVisible();
+    await userEvent.click(open);
+    expect(input.navigate).toHaveBeenCalledWith("runs");
+  });
 });
 
 async function fillCampaign() {
@@ -584,6 +608,25 @@ describe("ApprovalsPage", () => {
       expect(input.navigate).toHaveBeenCalledWith("agent");
     },
   );
+
+  it("shows admitted runtime capabilities without claiming that the page grants permission", () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, {
+      live_execution: true,
+      mcp_connect: true,
+      llm_inference: true,
+    });
+    const ApprovalsPage = page("ApprovalsPage");
+    render(<ApprovalsPage {...props(data, "ko")} />);
+    const table = screen.getByRole("region", { name: "현재 기능 경계" });
+    for (const name of ["라이브 실행", "MCP 연결", "모델 추론"]) {
+      const row = within(table).getByText(name).closest("tr")!;
+      expect(within(row).getByText("사용 가능")).toBeVisible();
+    }
+    expect(within(table).getByText(/운영자 게이트 기준선/)).toBeVisible();
+    expect(within(table).getByText(/도구 검색/)).toBeVisible();
+    expect(within(table).getByText(/실제 모델 응답/)).toBeVisible();
+  });
 });
 
 describe("AuditPage", () => {

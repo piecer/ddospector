@@ -5,6 +5,7 @@ import re
 from typing import Annotated
 from urllib.parse import urlsplit
 
+import idna
 from pydantic import AfterValidator, StringConstraints
 
 from .validation import address_literal, checked_text
@@ -31,6 +32,36 @@ CredentialReference = Annotated[
 ]
 
 
+def credential_transport_safe(value: str) -> bool:
+    """Credentials require HTTPS, except for a literal loopback HTTP address."""
+    url = urlsplit(value)
+    if not value:
+        return True
+    if url.scheme == "https":
+        return True
+    if url.scheme != "http" or not url.hostname:
+        return False
+    try:
+        return ipaddress.ip_address(url.hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def current_base_url_safe(value: str) -> bool:
+    if not value:
+        return True
+    url = urlsplit(value)
+    if url.netloc.startswith("["):
+        return True
+    try:
+        authority = re.fullmatch(r"([^:]+)(?::([0-9]+))?", url.netloc)
+        return authority is not None and bool(
+            idna.encode(authority[1], uts46=True, transitional=False)
+        )
+    except (idna.IDNAError, UnicodeError):
+        return False
+
+
 def base_url_literal(value: str) -> str:
     if not value:
         return value
@@ -55,8 +86,15 @@ def base_url_literal(value: str) -> str:
         authority = re.fullmatch(r"([^:]+)(?::([0-9]+))?", url.netloc)
         if authority is None:
             raise ValueError("Invalid authority")
-        # Syntactic IDNA validation only; retain the operator's literal URL.
-        address_literal(authority[1].encode("idna").decode("ascii"))
+        # Persisted UI-01 bytes used IDNA2003. Accept those for readback while
+        # AISettingsInput separately requires current IDNA2008 for a new PUT.
+        try:
+            ascii_host = idna.encode(
+                authority[1], uts46=True, transitional=False
+            ).decode("ascii")
+        except idna.IDNAError:
+            ascii_host = authority[1].encode("idna").decode("ascii")
+        address_literal(ascii_host)
     if url.port is not None and not 1 <= url.port <= 65535:
         raise ValueError("Invalid port")
     return value

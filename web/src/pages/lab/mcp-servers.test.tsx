@@ -256,6 +256,66 @@ describe("McpServersPage", () => {
     },
   );
 
+  it("connects an admitted server with an operator document and separate confirmation", async () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    const decision = {
+      schema_version: 1,
+      kind: "MCP_CONNECT",
+      server_id: server.id,
+      endpoint: server.endpoint,
+      confirmed_by: "operator-1",
+      confirmed_unix_ms: 1770000000000,
+      discovery_only: true,
+    };
+    const confirmation = "a".repeat(64);
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: "CONNECTED",
+          endpoint: server.endpoint,
+          server_info: { name: "fixture-observer", version: "1.0.0" },
+          tools_discovered: 1,
+          tool_names: ["read_counter"],
+          requests_made: 3,
+          session: "session-fixture",
+          source: "ACTUAL_SERVER_RESPONSE",
+          authority: "OPERATOR_CONFIRMED_CONNECTION",
+          device_control: "NOT_IMPLEMENTED",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    render(<McpServersPage {...props({ data })} />);
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    fireEvent.change(screen.getByLabelText("Operator decision document"), {
+      target: { value: JSON.stringify(decision) },
+    });
+    fireEvent.change(screen.getByLabelText("Confirmed decision SHA-256"), {
+      target: { value: confirmation },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Connected to fixture-observer",
+    );
+    expect(screen.getByText("read_counter")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/v1/mcp/servers/${server.id}/connect`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          server_id: server.id,
+          decision,
+          confirmed_decision_sha256: confirmation,
+        }),
+      }),
+    );
+  });
+
   it("saves usage instructions through the actual wrapper and reads back real workspace data", async () => {
     const initial = workspaceFixture();
     const fetch = vi

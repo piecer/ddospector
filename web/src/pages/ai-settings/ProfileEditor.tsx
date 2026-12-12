@@ -129,7 +129,12 @@ export function ProfileEditor({
                       "Use an absolute HTTP(S) URL with a valid host/port, without credentials, query, fragment, whitespace, backslash or encoded authority.",
                       "올바른 호스트/포트의 절대 HTTP(S) URL을 입력하세요. 자격 증명, 쿼리, 프래그먼트, 공백, 역슬래시, 인코딩된 권한 부분은 사용할 수 없습니다.",
                     )
-                  : error === "credential_env"
+                  : error === "credential_transport"
+                    ? t(
+                        "When a credential reference is set, use HTTPS or a literal loopback HTTP address.",
+                        "자격 증명 참조를 설정한 경우 HTTPS 또는 리터럴 루프백 HTTP 주소를 사용하세요.",
+                      )
+                    : error === "credential_env"
                     ? t(
                         "Use an uppercase environment-variable name, never a key value (A–Z, 0–9, underscore; starts with a letter).",
                         "키 값이 아닌 대문자 환경 변수 이름을 입력하세요 (A~Z, 0~9, 밑줄, 첫 글자는 문자).",
@@ -192,8 +197,8 @@ export function ProfileEditor({
         <Field
           label={t("Base URL", "기본 URL")}
           hint={t(
-            "Optional HTTP(S) endpoint metadata; never contacted.",
-            "선택 사항인 HTTP(S) 엔드포인트 정보이며 연결하지 않습니다.",
+            "Optional endpoint used by admitted probes and inference. A credential reference requires HTTPS or a literal loopback HTTP address.",
+            "승인된 프로브와 추론에서 사용하는 선택 엔드포인트입니다. 자격 증명 참조를 사용하면 HTTPS 또는 리터럴 루프백 HTTP 주소가 필요합니다.",
           )}
         >
           <input
@@ -206,8 +211,8 @@ export function ProfileEditor({
         <Field
           label={t("Credential environment variable", "자격 증명 환경 변수")}
           hint={t(
-            "Optional variable name only, not an API key. No environment values are read.",
-            "API 키가 아닌 변수 이름만 입력하세요 (선택). 환경 변수 값은 읽지 않습니다.",
+            "Optional variable name only, not an API key. Its value is read only for an admitted request and is never stored or reflected.",
+            "API 키가 아닌 변수 이름만 입력하세요 (선택). 값은 승인된 요청에서만 읽고 저장하거나 응답에 반영하지 않습니다.",
           )}
         >
           <input
@@ -229,8 +234,8 @@ export function ProfileEditor({
                 "Requests per second",
                 "초당 요청 수",
                 t(
-                  "0 = no profile-specific limit; otherwise 1–1,000,000.",
-                  "0 = 프로필별 제한 없음, 그 외 1~1,000,000.",
+                  "0 = inference disabled for this profile; otherwise 1–1,000,000.",
+                  "0 = 이 프로필의 추론 비활성화, 그 외 1~1,000,000.",
                 ),
               )}
               {numberField(
@@ -238,8 +243,8 @@ export function ProfileEditor({
                 "Requests per minute",
                 "분당 요청 수",
                 t(
-                  "0 = no profile-specific limit; otherwise 1–1,000,000.",
-                  "0 = 프로필별 제한 없음, 그 외 1~1,000,000.",
+                  "0 = inference disabled for this profile; otherwise 1–1,000,000.",
+                  "0 = 이 프로필의 추론 비활성화, 그 외 1~1,000,000.",
                 ),
               )}
               {numberField(

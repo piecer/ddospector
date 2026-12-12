@@ -45,7 +45,10 @@ def configure(client, **changes):
         ({}, None),
         ({"base_url": "https://localhost:12345/v1"}, "CHAT_UNSUPPORTED_PROFILE"),
         ({"base_url": "http://example.com/v1"}, "CHAT_UNSUPPORTED_PROFILE"),
-        ({"credential_env": "DO_NOT_LOOK_UP"}, "CHAT_UNSUPPORTED_PROFILE"),
+        ({
+            "base_url": "http://127.0.0.1:12345/v1",
+            "credential_env": "DO_NOT_LOOK_UP",
+        }, "CHAT_UNSUPPORTED_PROFILE"),
         ({"format": "anthropic"}, "CHAT_UNSUPPORTED_PROFILE"),
         ({"thinking_type": "disabled"}, "CHAT_UNSUPPORTED_OPTIONS"),
         ({"max_tokens": 4097}, "CHAT_UNSUPPORTED_OPTIONS"),

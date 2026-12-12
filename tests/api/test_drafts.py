@@ -78,7 +78,7 @@ def test_custom_skill_is_durable_versioned_guidance_not_permission(client, state
     response = client.post("/api/v1/skills", json=payload)
     assert response.status_code == 201
     skill = response.json()
-    assert skill["version"] == "1.0.0"
+    assert skill["version"] == "1.1.0"
     assert skill["status"] == "draft"
     assert skill["category"] == "analysis"
     for name in ("name", "description", "instructions"):
@@ -91,6 +91,24 @@ def test_custom_skill_is_durable_versioned_guidance_not_permission(client, state
         assert data["skills"][-1] == skill
         assert len(data["skills"]) == 4
         assert data["audit"][0]["action"] == "skill.created"
+
+
+def test_current_safety_rules_cannot_be_relabelled_as_legacy(client, state_path):
+    payload = {
+        "name": "Version-bound guidance",
+        "description": "Exact version policy",
+        "category": "analysis",
+        "instructions": "Review only.",
+    }
+    response = client.post("/api/v1/skills", json=payload)
+    assert response.status_code == 201
+    persisted = json.loads(state_path.read_text())
+    persisted["skills"][-1]["version"] = "1.0.0"
+    state_path.write_text(json.dumps(persisted, ensure_ascii=False, separators=(",", ":")))
+    with TestClient(create_app(state_path=state_path), base_url="http://localhost") as restarted:
+        refused = restarted.get("/api/v1/workspace")
+    assert refused.status_code == 503
+    assert refused.json()["code"] == "STATE_CORRUPT"
 
 
 def test_campaign_creation_requires_real_target_and_profile_and_survives_restart(

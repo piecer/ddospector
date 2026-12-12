@@ -7,16 +7,30 @@ here alongside the instruction catalog; changes require a catalog version bump.
 from copy import deepcopy
 
 CATALOG_VERSION = "1.0.0"
+SKILL_CATALOG_VERSION = "1.1.0"
 
 
 def localized(en: str, ko: str) -> dict[str, str]:
     return {"en": en, "ko": ko}
 
 
-SAFETY_RULES = [
+LEGACY_SAFETY_RULES = [
     localized(
         "Guidance is not authority. LIVE, MCP connections and inference are disabled in UI-01.",
         "지침은 실행 권한이 아닙니다. UI-01에서는 LIVE, MCP 연결, 추론이 비활성화됩니다.",
+    ),
+    localized(
+        "Require operator scope approval and a future Safety Gate before any device operation; "
+        "never place secrets in drafts or instructions.",
+        "장비 작업 전 운영자의 범위 승인과 향후 Safety Gate 검증이 필요합니다. "
+        "초안이나 지침에 비밀 정보를 넣지 마세요.",
+    ),
+]
+
+SAFETY_RULES = [
+    localized(
+        "Guidance is not authority. LIVE, MCP, and model requests require operator-gated APIs.",
+        "지침은 실행 권한이 아닙니다. LIVE/MCP/모델 요청은 운영자 게이트가 필요합니다.",
     ),
     localized(
         "Require operator scope approval and a future Safety Gate before any device operation; "
@@ -47,7 +61,7 @@ SKILLS_V1 = [
             "기록합니다. 누락된 승인과 기능을 명시합니다. 사람이 검토할 계획만 제안하고 "
             "트래픽 생성, 도구 호출 또는 정책 통과 주장을 하지 않습니다.",
         ),
-        "version": CATALOG_VERSION,
+        "version": SKILL_CATALOG_VERSION,
         "category": "planning",
         "status": "template",
         "allowed_operations": ["draft_plan", "review_prerequisites"],
@@ -76,7 +90,7 @@ SKILLS_V1 = [
             "추측하거나 엔드포인트를 호출하거나 stdio 식별자를 명령으로 실행하지 않습니다. "
             "이 단계에서는 수집 체크리스트만 작성하고 미수집 측정치는 사용할 수 없다고 표시합니다.",
         ),
-        "version": CATALOG_VERSION,
+        "version": SKILL_CATALOG_VERSION,
         "category": "measurement",
         "status": "template",
         "allowed_operations": ["draft_measurement_checklist"],
@@ -105,7 +119,7 @@ SKILLS_V1 = [
             "없다는 뜻이지 테스트 성공이 아닙니다. 이 작업 공간에는 실행 증거가 없으므로 "
             "검토 체크리스트만 준비하고 패킷 수, 탐지 결과 또는 승인을 만들어내지 않습니다.",
         ),
-        "version": CATALOG_VERSION,
+        "version": SKILL_CATALOG_VERSION,
         "category": "analysis",
         "status": "template",
         "allowed_operations": ["draft_evidence_checklist"],

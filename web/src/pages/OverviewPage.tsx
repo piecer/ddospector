@@ -104,7 +104,9 @@ export function OverviewPage({ data, locale, navigate }: PageProps) {
     {
       label: c("Campaign drafts", "캠페인 초안"),
       value: data.campaigns.length,
-      description: c("No live executions", "LIVE 실행 없음"),
+      description: data.capabilities.live_execution
+        ? c("Operator-gated baseline available", "운영자 게이트 기준선 사용 가능")
+        : c("No live executions", "LIVE 실행 없음"),
       icon: Layers3,
     },
   ];
@@ -162,19 +164,33 @@ export function OverviewPage({ data, locale, navigate }: PageProps) {
         </div>
         <div>
           <strong>
-            {c(
-              "Configuration is open. LIVE execution stays locked.",
-              "환경 구성은 열려 있고, LIVE 실행은 잠겨 있습니다.",
-            )}
+            {data.capabilities.live_execution
+              ? c(
+                  "Operator-gated LIVE baseline is available.",
+                  "운영자 게이트 LIVE 기준선을 사용할 수 있습니다.",
+                )
+              : c(
+                  "Configuration is open. LIVE execution stays locked.",
+                  "환경 구성은 열려 있고, LIVE 실행은 잠겨 있습니다.",
+                )}
           </strong>
           <p>
-            {c(
-              "This build saves local drafts and previews agent instructions. It does not connect equipment or generate traffic.",
-              "현재 버전은 로컬 초안 저장과 에이전트 지침 미리보기를 제공합니다. 장비 연결이나 트래픽 송신은 하지 않습니다.",
-            )}
+            {data.capabilities.live_execution
+              ? c(
+                  "Confirmed documents can execute one bounded baseline request. No test-load transmitter or automatic verdict exists; other capabilities are reported separately.",
+                  "확인된 문서로 제한된 기준선 요청 하나를 실행할 수 있습니다. 시험 부하 송신기나 자동 판정은 없으며 다른 기능은 별도로 표시됩니다.",
+                )
+              : c(
+                  "This build saves local drafts and previews agent instructions. It does not connect equipment or generate traffic.",
+                  "현재 버전은 로컬 초안 저장과 에이전트 지침 미리보기를 제공합니다. 장비 연결이나 트래픽 송신은 하지 않습니다.",
+                )}
           </p>
         </div>
-        <Badge tone="warning">{c("SETUP MODE", "구성 모드")}</Badge>
+        <Badge tone={data.capabilities.live_execution ? "success" : "warning"}>
+          {data.capabilities.live_execution
+            ? c("OPERATOR GATED", "운영자 게이트")
+            : c("SETUP MODE", "구성 모드")}
+        </Badge>
       </div>
       <div className="metric-grid">
         {metrics.map((metric) => (
