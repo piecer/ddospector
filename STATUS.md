@@ -172,6 +172,17 @@ promoted fixture sha `a6d04c0988e83f0f1525e5502d95720d5784e3e9ca3c8744f22cb6bf96
 disk mode `0644` = Git index `100644`), pre-promotion recorded value `8e2c405c1207f8d1abca88a67d739749ec349a5e14a7ada6a5bdc64dbdf3be53`.
 UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는 문구이고, pinned producer bundle pin은 genuine recapture 없이는 green이 될 수 없다).
 
+## 2026-12-12 · service에 반영(live instance)과 credential defect
+
+- operator 지시로 live service env(`internal-ingress/systemd/ddospector-api.env`)에 authority flag를 추가했다: `DDOSPECTOR_MCP_OUTBOUND=1`, `DDOSPECTOR_AI_OUTBOUND=1`, credential reference 이름만 `DDOSPECTOR_AI_CRED=`(값 없음). flag는 인증이 아니고 아무 결정도 하지 않는다 — flag 없이 path는 storage·DNS·socket read 전에 refuse한다.
+- service restart 후 live 확인:
+  - MCP connect: confirmation 불일치 → `409 MCP_DECISION_NOT_CONFIRMED`; 일치 → `200 CONNECTED`, answer는 실제 server의 것(`serverInfo version 1.30.0`, `tools ["read_counter"]`, requests 2, session id carry). tools/call → `409 MCP_TOOL_CALL_NOT_AVAILABLE`.
+  - inference: reference가 resolve되지 못하면 `503 AI_CREDENTIAL_UNAVAILABLE` + request 0.
+  - `GET /api/v1/ai-settings/capability`는 이 process의 actual authority를 report한다(`outbound_enabled true`). UI catalog 문구는 pinned 그대로(closed default 설명) — catalog이 live state를 반영하지 않는다는 점은 확인된 한계다.
+- defect 발견 후 root cause fix: empty credential reference가 `INTERNAL_ERROR`로 흘러 request까지 갈 수 있었다(blank `Authorization` header). `resolve_credential`이 empty를 unresolved로 treat → `AI_CREDENTIAL_UNAVAILABLE`(503). regression test 추가(empty + missing 두 case, request 0 assertion).
+- 이 source 변경으로 pin gate가 red → genuine fresh capture로 green: root `/home1/piecer/ddospector-evidence/normal-wire-20261212-credential-refusal`(51 cases, probe_exit 0, PG CLEAN, native clean, recorded == live manifest), promoted sha `662f4797397796cff0f7966d30d6237ace97b8fa9ea27e99a776a70ce8e4d227`(342,941 bytes, mode `0644` = index `100644`), byte-identical, web loader hard-cache promoted 값과 일치(51 passed).
+- operator store 영향(정직 기록): live 확인 과정에서 API를 통해 store를 writing했다. `PUT /api/v1/ai-settings`가 profiles 목록을 replacement해서 **그 전에 있던 profile 값은 복원 불가능하다**(audit는 content를 저장하지 않고, retained snapshot에도 content가 없다; audit entry 27건 중 마지막 2건이 이 write다). 남은 demo artifact: profile `livecheckprofile`, mcp_servers `27b6a7b2…`/`c0efc23e…`/`5bd418df…`(operator의 기존 `he` server는 그대로), `default_profile_id=livecheckprofile`. mcp_servers에는 DELETE route가 없어서 API로 제거할 수 없고, profiles는 PUT으로 비울 수 있다 — operator 결정 필요.
+
 ## BLOCKED (2026-12-11)
 
 - chat bundle live pin(web 3163 중 1 failure): recapture에는 operator admission이 필요하다 — `parent_admitted must be True`, `boot_id` must match current boot, ≤900-second window, current-source fixture browser receipt. agent는 admission을 스스로 발행할 수 없으므로 operator 입력(`--parent-admission`, `--correction-reason`) 대기. fixture browser gate 자체는 위 fix 이후 current source에서 통과한다(3 cases green) — 남은 red는 recorded pin vs current bytes 차이 하나다.
