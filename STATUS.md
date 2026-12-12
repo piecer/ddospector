@@ -120,6 +120,58 @@ point; tool은 confirmation을 mint하지 못하고 이미 confirmed 값을 인�
   capture 직후 source를 edited으므로 promotion 전에 같은 tool로 recapture했다(첫 capture root
   `normal-wire-20261212-live`는 superseded; web loader hard-cache는 promoted capture 값과 일치).
 
+## 2026-12-12 · operator-gated MCP 연결과 LLM 추론
+
+두 path 모두 기본적으로 closed 그대로다: blanket denial 계약과 그 regression test는 그대로 두고, closed path는 storage·DNS·socket read **이전에** refuse하고 admitted path만 실제 요청을 수행하도록 추가했다. authority는 operator 입력이고, code는 authority를 만들지 않고 answer가 policy·budget·verdict를 바꾸지 않는다.
+
+### MCP 연결 (`src/aiddos/api/mcp_broker.py`, `POST /api/v1/mcp/connect`)
+
+```text
+authority gate → registered server read → confirmed decision compare → 실제 request 2회
+```
+
+- `authority().mcp_outbound_enabled` is false unless the operator sets the flag.
+- decision은 closed key로 검증되고 `discovery_only must be True`, `confirmed_unix_ms`는 integer + 창 `0..3600000 ms`.
+- confirmation은 tool이 mint하지 못한다: `sha256(canonical(decision))`을 주어진 값과 비교하고 다르면 `MCP_DECISION_NOT_CONFIRMED`. 다른 endpoint에 confirmed된 decision은 여기 permission이 아니다(`MCP_DECISION_MISMATCH`).
+- `initialize` + `tools/list` 각각 server의 실제 answer(JSON 또는 single SSE event, session id carry), response size/connect/read bound, no proxy/env-netrc/redirect, single attempt.
+- `tools/call`은 보내지 않는다 — device control은 authority 하에서도 unavailable(`MCP_DEVICE_CONTROL_NOT_AVAILABLE`).
+- `McpServer.tools_count`는 closed `Literal[0]` 유지; discovered list는 그 request의 answer로 report되고 pinned snapshot에 기록되지 않는다.
+
+Genuine run(reference SDK의 독립 구현 server, loopback):
+
+```text
+authority (closed by default): {"mcp_outbound_enabled": False}
+unconfirmed decision: MCP_DECISION_NOT_CONFIRMED   (SEEN == [])
+actual connection result: serverInfo {"name": "reference-observer", "version": "1.30.0"}
+                          tools ["read_counter"], requests_made 2, source ACTUAL_SERVER_RESPONSE
+device control: MCP_DEVICE_CONTROL_NOT_AVAILABLE
+```
+
+### LLM 추론 (`src/aiddos/api/ai_inference.py`, `POST /api/v1/inference`)
+
+```text
+authority gate → bounded envelope → credential reference resolve → 실제 request → answer report
+```
+
+- authority closed이면 storage read 전에 `AI_INFER_NOT_AVAILABLE`.
+- credential은 name reference만 저장·report(`credential: "***"`); 값이 resolve되지 못하면 `AI_CREDENTIAL_UNAVAILABLE` + request 0.
+- empty answer/non-conforming answer는 refusal(`AI_INFER_EMPTY`, `AI_INFER_PROTOCOL`)이고 `substituted_text false` — machine이 model의 말을 만들지 않는다.
+- verification은 loopback fixture provider로 했다. 실제 local endpoint(`:1234`)은 credential 없이 **401** → live model request는 operator가 credential reference를 제공할 때까지 BLOCKED(chat으로 credential 값을 받을 수 없다).
+
+### gate 재측정
+
+```text
+tests/api/test_mcp_broker.py + test_ai_inference.py: 12 passed
+tests/tooling: 314 passed(genuine fresh capture, byte-identical promotion)
+ruff check src tests/api tools: passed
+```
+
+retained capture root `/home1/piecer/ddospector-evidence/normal-wire-20261212-mcp-inference`
+(probe_exit 0, PG `state CLEAN`, native `clean True`/`remaining []`, recorded == live `source_manifest(root)`, 51 cases).
+promoted fixture sha `a6d04c0988e83f0f1525e5502d95720d5784e3e9ca3c8744f22cb6bf96b51a10`(343,953 bytes,
+disk mode `0644` = Git index `100644`), pre-promotion recorded value `8e2c405c1207f8d1abca88a67d739749ec349a5e14a7ada6a5bdc64dbdf3be53`.
+UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는 문구이고, pinned producer bundle pin은 genuine recapture 없이는 green이 될 수 없다).
+
 ## BLOCKED (2026-12-11)
 
 - chat bundle live pin(web 3163 중 1 failure): recapture에는 operator admission이 필요하다 — `parent_admitted must be True`, `boot_id` must match current boot, ≤900-second window, current-source fixture browser receipt. agent는 admission을 스스로 발행할 수 없으므로 operator 입력(`--parent-admission`, `--correction-reason`) 대기. fixture browser gate 자체는 위 fix 이후 current source에서 통과한다(3 cases green) — 남은 red는 recorded pin vs current bytes 차이 하나다.
