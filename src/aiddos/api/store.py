@@ -12,7 +12,7 @@ from threading import RLock
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from .catalog import SAFETY_RULES, initial_workspace, localized
+from .catalog import SAFETY_RULES, SKILL_CATALOG_VERSION, initial_workspace, localized
 from .encoding import strict_json
 from .errors import DraftError
 from .models import (
@@ -313,6 +313,7 @@ class DraftStore:
     def _publish_skill_creation(self, state, value, publication_guard=None):
         skill = Skill(
             id=str(uuid4()),
+            version=SKILL_CATALOG_VERSION,
             status="draft",
             category=value.category,
             **{

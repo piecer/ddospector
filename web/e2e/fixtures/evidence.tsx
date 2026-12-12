@@ -15,6 +15,8 @@ function Fixture() {
       route="evidence"
       navigate={() => {}}
       connection="ready"
+      liveEnabled={false}
+      runtimeMode="OFFLINE"
     >
       <EvidencePage
         locale={locale}

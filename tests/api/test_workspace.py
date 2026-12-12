@@ -40,7 +40,7 @@ def test_workspace_has_real_versioned_catalog_and_no_fabricated_activity(tmp_pat
             "evidence-analysis",
         ]
         for skill in data["skills"]:
-            assert skill["version"] == "1.0.0"
+            assert skill["version"] == "1.1.0"
             assert skill["status"] == "template"
             for locale in ("en", "ko"):
                 assert len(skill["instructions"][locale]) > 100
@@ -75,3 +75,47 @@ def test_workspace_has_real_versioned_catalog_and_no_fabricated_activity(tmp_pat
         data["skills"][0]["instructions"]["en"] = "mutated"
         assert client.get("/api/v1/workspace").json()["skills"][0] != data["skills"][0]
     assert not path.exists()
+
+
+def test_workspace_reports_operator_gated_runtime_capabilities(tmp_path, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_LIVE_OUTBOUND", "1")
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    with TestClient(create_app(state_path=tmp_path / "drafts.json"),
+                    base_url="http://localhost") as client:
+        data = client.get("/api/v1/workspace").json()
+    assert data["meta"]["mode"] == "OPERATOR_GATED_OUTBOUND"
+    assert data["meta"]["live_enabled"] is True
+    assert data["capabilities"] == {
+        "draft_editing": True,
+        "context_preview": True,
+        "live_execution": True,
+        "mcp_connect": True,
+        "llm_inference": True,
+    }
+
+
+def test_ai_only_authority_is_not_reported_as_offline(tmp_path, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    with TestClient(create_app(state_path=tmp_path / "drafts.json"),
+                    base_url="http://localhost") as client:
+        health = client.get("/api/v1/health").json()
+        workspace = client.get("/api/v1/workspace").json()
+    assert health["mode"] == "OPERATOR_GATED_OUTBOUND"
+    assert workspace["meta"]["mode"] == "OPERATOR_GATED_OUTBOUND"
+    assert workspace["meta"]["live_enabled"] is False
+    assert workspace["capabilities"]["llm_inference"] is True
+
+
+def test_invalid_runtime_authority_flags_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_LIVE_OUTBOUND", "yes")
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "yes")
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "yes")
+    with TestClient(create_app(state_path=tmp_path / "drafts.json"),
+                    base_url="http://localhost") as client:
+        data = client.get("/api/v1/workspace").json()
+    assert data["meta"]["mode"] == "OFFLINE"
+    assert data["meta"]["live_enabled"] is False
+    assert data["capabilities"]["live_execution"] is False
+    assert data["capabilities"]["mcp_connect"] is False
+    assert data["capabilities"]["llm_inference"] is False

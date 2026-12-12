@@ -9,7 +9,7 @@ from pydantic import AfterValidator, Field, RootModel, TypeAdapter, model_valida
 
 from . import chat_scenario_models as scenario
 from .ai_settings import AIIdentifier
-from .catalog import SAFETY_RULES, SKILLS_V1
+from .catalog import LEGACY_SAFETY_RULES, SAFETY_RULES, SKILL_CATALOG_VERSION, SKILLS_V1
 from .chat_models import ChatID, ChatTime, Counter, TurnInput, encoded, user_text, valid_text
 from .encoding import strict_json
 from .models import AuditEvent, ClosedModel, Skill, SkillInput, Target, TargetInput
@@ -210,7 +210,7 @@ class SkillSummary(ToolModel):
     name: Name
     category: Literal["planning", "measurement", "analysis"]
     status: Literal["template", "draft"]
-    version: Literal["1.0.0"]
+    version: Literal["1.0.0", "1.1.0"]
 
 
 class SkillDetail(SkillSummary):
@@ -316,16 +316,20 @@ class TargetCreatedResult(ToolModel):
 
 class CompleteDraftSkill(Skill):
     # All ten domain fields are required on the wire, including domain defaults.
-    version: Literal["1.0.0"]
+    version: Literal["1.0.0", "1.1.0"]
     status: Literal["draft"]
 
     @model_validator(mode="after")
     def draft_policy(self):
+        versioned_rules = {
+            "1.0.0": [LEGACY_SAFETY_RULES],
+            SKILL_CATALOG_VERSION: [SAFETY_RULES],
+        }
         if (
             self.id in {s["id"] for s in SKILLS_V1}
             or self.allowed_operations != []
             or self.required_capabilities != []
-            or [r.model_dump() for r in self.safety_rules] != SAFETY_RULES
+            or [r.model_dump() for r in self.safety_rules] not in versioned_rules[self.version]
             or any(
                 getattr(self, k).en != getattr(self, k).ko
                 for k in ("name", "description", "instructions")
@@ -342,7 +346,7 @@ class CompleteDraftSkill(Skill):
 
 
 class CompleteTemplateSkill(Skill):
-    version: Literal["1.0.0"]
+    version: Literal["1.0.0", "1.1.0"]
     status: Literal["template"]
 
     @model_validator(mode="after")
@@ -379,7 +383,7 @@ class SkillInspectionSummary(ToolModel):
     name: SkillName
     category: Literal["planning", "measurement", "analysis"]
     status: Literal["template", "draft"]
-    version: Literal["1.0.0"]
+    version: Literal["1.0.0", "1.1.0"]
 
     @model_validator(mode="after")
     def identity(self):

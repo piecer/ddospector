@@ -110,6 +110,9 @@ class AttemptPermit:
 class SessionOwner:
     """Use admit(), then explicitly finish()/close(); no implicit FD finalizer."""
 
+    _lock: threading.Lock
+    _deadline: float
+
     @classmethod
     def admit(cls, raw_profile: bytes, confirmed_profile_sha256: str, state_directory: str,
               *, raw_authority=None, confirmed_authority_sha256=None, site_binding=None):
@@ -300,6 +303,10 @@ class SessionOwner:
                     attempts_completed=self._completed, active=self._active,
                     stop_requested=self._stop, retired=self._retired,
                     cleanup_uncertain=self._uncertain, code=self._code)
+
+    def remaining_seconds(self):
+        with self._lock:
+            return max(0.0, self._deadline - _clock())
 
     def snapshot(self):
         with self._lock:

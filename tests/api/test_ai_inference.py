@@ -4,9 +4,14 @@ fixture; no real model is contacted and the credential value is never reflected.
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx2
 import pytest
+
+from aiddos.api import ai_inference
+from aiddos.api.errors import DraftError
 
 CREDENTIAL = "test-only-reference-value"
 SEEN = []
@@ -44,16 +49,16 @@ def provider():
     server.server_close()
 
 
-def profile_for(base_url):
-    return {
+def profile_for(base_url, **updates):
+    value = {
         "id": "fixtureprofile",
         "name": "Fixture",
         "format": "openai",
         "model": "fixture-model",
         "base_url": base_url,
         "credential_env": "TEST_INFER_CRED",
-        "rate_per_second": 1,
-        "rate_per_minute": 60,
+        "rate_per_second": 100,
+        "rate_per_minute": 100,
         "context_window_k": 32,
         "streaming": False,
         "max_tokens": 1024,
@@ -66,6 +71,8 @@ def profile_for(base_url):
             "stream": {"attempts": 0, "interval_ms": 0},
         },
     }
+    value.update(updates)
+    return value
 
 
 def infer(client, profile_id="fixtureprofile", prompt="count the records"):
@@ -85,6 +92,19 @@ def test_closed_authority_denies_before_storage_or_network(client, state_path, p
     # shows the closed path touched nothing.
     assert state_path.read_bytes() == raw
     assert SEEN == []
+
+
+def test_invalid_authority_flag_is_closed_before_body_grammar(client, state_path, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "yes")
+    raw = state_path.read_bytes() if state_path.exists() else None
+    response = client.post(
+        "/api/v1/ai/inference",
+        content=b"not-json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "AI_INFER_NOT_AVAILABLE"
+    assert (state_path.read_bytes() if state_path.exists() else None) == raw
 
 
 def test_admitted_inference_reports_the_actual_provider_answer(client, provider, monkeypatch):
@@ -109,6 +129,37 @@ def test_admitted_inference_reports_the_actual_provider_answer(client, provider,
     assert SEEN[0]["messages"][0]["content"] == "count the records"
 
 
+def test_full_prompt_character_contract_fits_the_request_envelope(
+        client, provider, monkeypatch):
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+                                            "default_profile_id": "fixtureprofile",
+                                            "agent_profile_id": None})
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    prompt = "한" * ai_inference.MAX_PROMPT_CHARS
+    SEEN.clear()
+    response = infer(client, prompt=prompt)
+    assert response.status_code == 200
+    assert SEEN[0]["messages"][0]["content"] == prompt
+
+
+def test_oversized_inference_transport_has_a_distinct_request_error(client, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    body = json.dumps({
+        "profile_id": "fixtureprofile",
+        "prompt": "x" * ai_inference.REQUEST_BYTES,
+    }).encode()
+    assert ai_inference.REQUEST_BYTES < len(body) < 256 * 1024
+    response = client.post(
+        "/api/v1/ai/inference",
+        content=body,
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
+    assert response.json()["code"] == "AI_INFER_REQUEST_TOO_LARGE"
+
+
 def test_protocol_and_empty_answers_are_refusals_not_substituted_text(
         client, provider, monkeypatch):
     client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
@@ -125,6 +176,13 @@ def test_protocol_and_empty_answers_are_refusals_not_substituted_text(
     assert response.json()["code"] == "AI_INFER_EMPTY"
 
     FixtureProvider.reply = {"not_a_completion": True}
+    response = infer(client)
+    assert response.status_code == 502
+    assert response.json()["code"] == "AI_INFER_PROTOCOL"
+
+    FixtureProvider.reply = {"choices": [{"index": 0,
+                                          "message": {"role": "assistant", "content": "text"},
+                                          "finish_reason": 7}]}
     response = infer(client)
     assert response.status_code == 502
     assert response.json()["code"] == "AI_INFER_PROTOCOL"
@@ -150,6 +208,83 @@ def test_named_reference_that_cannot_be_resolved_makes_no_request(client, provid
     assert response.status_code == 503
     assert response.json()["code"] == "AI_CREDENTIAL_UNAVAILABLE"
     assert SEEN == []
+
+
+def test_server_enforces_the_stored_per_profile_rate_limit(client, provider, monkeypatch):
+    limited = profile_for(provider, rate_per_second=1, rate_per_minute=60)
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [limited],
+                                            "default_profile_id": "fixtureprofile",
+                                            "agent_profile_id": None})
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    SEEN.clear()
+    assert infer(client).status_code == 200
+    response = infer(client)
+    assert response.status_code == 429
+    assert response.json()["code"] == "AI_INFER_RATE_LIMITED"
+    assert len(SEEN) == 1
+
+
+def test_provider_timeout_uses_the_defined_api_error(client, provider, monkeypatch):
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+                                            "default_profile_id": "fixtureprofile",
+                                            "agent_profile_id": None})
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    monkeypatch.setattr(ai_inference, "send", lambda *_args: (_ for _ in ()).throw(
+        httpx2.ReadTimeout("fixture timeout")))
+    response = infer(client)
+    assert response.status_code == 504
+    assert response.json()["code"] == "AI_INFER_TIMEOUT"
+
+
+def test_slow_provider_does_not_block_health_on_the_asgi_event_loop(
+        client, provider, monkeypatch):
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+                                            "default_profile_id": "fixtureprofile",
+                                            "agent_profile_id": None})
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    entered = threading.Event()
+
+    def slow_send(*_args):
+        entered.set()
+        time.sleep(0.35)
+        return httpx2.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=json.dumps(FixtureProvider.reply).encode(),
+        )
+
+    monkeypatch.setattr(ai_inference, "send", slow_send)
+    result = []
+    worker = threading.Thread(target=lambda: result.append(infer(client)), daemon=True)
+    worker.start()
+    assert entered.wait(timeout=2)
+    started = time.monotonic()
+    health = client.get("/api/v1/health")
+    elapsed = time.monotonic() - started
+    worker.join(timeout=2)
+    assert health.status_code == 200
+    assert elapsed < 0.2
+    assert result[0].status_code == 200
+
+
+def test_request_time_guard_never_sends_a_credential_to_remote_http(monkeypatch):
+    profile = profile_for("http://192.0.2.10/v1")
+
+    class Store:
+        def ai_snapshot(self):
+            return {"profiles": [profile]}
+
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    monkeypatch.setattr(ai_inference, "send", lambda *_args: pytest.fail("must not send"))
+    with pytest.raises(DraftError, match="^AI_CREDENTIAL_TRANSPORT_UNSAFE$"):
+        ai_inference.generate(Store(), "fixtureprofile", "hello")
 
 
 def test_unimplemented_response_format_is_refused_before_any_request(client, provider, monkeypatch):

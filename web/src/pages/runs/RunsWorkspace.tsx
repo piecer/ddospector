@@ -23,11 +23,12 @@ import { RunError } from "./errors";
 import { errorText, term } from "./labels";
 import { bindList } from "./checkpoint";
 import type { RunPage, Summary } from "./types";
+import { LiveRunPanel } from "./LiveRunPanel";
 import { RunDetails } from "./RunDetails";
 import "./runs.css";
 import "../scenarios/scenarios.css";
 type ReadState = "loading" | "ready" | "error";
-export function RunsWorkspace({ locale, navigate, refresh }: PageProps) {
+export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
   const t = (en: string, ko: string) => choose(locale, en, ko),
     c = runsController();
   useSyncExternalStore(c.subscribe, c.getSnapshot);
@@ -159,23 +160,38 @@ export function RunsWorkspace({ locale, navigate, refresh }: PageProps) {
           "캡처한 시나리오 선언을 정리합니다. 장비에 접속하지 않고 영속 진행 상태를 확인합니다.",
         )}
         actions={
-          <LockedAction
-            label={t("Start run", "실행 시작")}
-            reason={t(
-              "Live execution is disabled on the server. Campaign drafts do not start runs.",
-              "서버에서 라이브 실행이 비활성화되어 있습니다. 캠페인 초안은 실행되지 않습니다.",
-            )}
-          />
+          data.capabilities.live_execution ? (
+            <Button
+              variant="primary"
+              onClick={() => document.getElementById("live-run")?.scrollIntoView()}
+            >
+              {t("Start LIVE baseline", "LIVE 기준선 시작")}
+            </Button>
+          ) : (
+            <LockedAction
+              label={t("Start run", "실행 시작")}
+              reason={t(
+                "Live execution is disabled on the server. Campaign drafts do not start runs.",
+                "서버에서 라이브 실행이 비활성화되어 있습니다. 캠페인 초안은 실행되지 않습니다.",
+              )}
+            />
+          )
         }
       />
       <RefreshWorkspace locale={locale} refresh={refresh} />
       <Notice>
         <ShieldCheck size={16} aria-hidden="true" />{" "}
-        {t(
-          "OFFLINE only: no traffic, device contact, DNS, model or MCP calls. Declared limits are not measurements or safety approval.",
-          "OFFLINE 전용: 트래픽, 장치 접속, DNS, 모델 또는 MCP 호출이 없습니다. 선언된 제한은 측정값이나 안전 승인이 아닙니다.",
-        )}
+        {data.capabilities.live_execution
+          ? t(
+              "Operator-gated LIVE baseline is available below. OFFLINE preparation remains separate; no test-load transmitter or automatic verdict exists.",
+              "아래에서 운영자 게이트 LIVE 기준선을 사용할 수 있습니다. OFFLINE 준비는 별도이며 시험 부하 송신기나 자동 판정은 없습니다.",
+            )
+          : t(
+              "OFFLINE only: no traffic, device contact, DNS, model or MCP calls. Declared limits are not measurements or safety approval.",
+              "OFFLINE 전용: 트래픽, 장치 접속, DNS, 모델 또는 MCP 호출이 없습니다. 선언된 제한은 측정값이나 안전 승인이 아닙니다.",
+            )}
       </Notice>
+      {data.capabilities.live_execution && <LiveRunPanel locale={locale} />}
       {(pending || c.store.notice || c.error) && (
         <Panel title={t("Submission recovery", "제출 복구")}>
           {pending && (

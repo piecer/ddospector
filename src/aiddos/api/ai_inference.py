@@ -8,29 +8,67 @@ and `POST /api/v1/agent/execute` remains denied.
 """
 
 import time
+from collections import deque
+from threading import Lock
+from weakref import WeakKeyDictionary
 
 import httpx2
 
-from .ai_probe import authority, pinned_origin, resolve_credential
+from .ai_probe import pinned_origin, request_authority, resolve_credential
+from .ai_settings import credential_transport_safe
 from .encoding import strict_json
 from .errors import DraftError
+from .outbound_deadline import outbound_deadline
+from .outbound_target import stream as outbound_stream
 
-REQUEST_BYTES = 8192
+REQUEST_BYTES = 64 * 1024
 RESPONSE_BYTES = 65536
 MAX_PROMPT_CHARS = 4096
 CONNECT_SECONDS = 3
 WRITE_SECONDS = 5
 READ_SECONDS = 10
+OVERALL_SECONDS = 12
 IMPLEMENTED_FORMATS = {"openai"}
 ENVELOPE_KEYS = {"profile_id", "prompt"}
+_LIMIT_LOCK = Lock()
+_LIMITERS = WeakKeyDictionary()
+
+
+def _acquire_limit(store, profile: dict) -> dict:
+    second_limit = profile["rate_per_second"]
+    minute_limit = profile["rate_per_minute"]
+    if second_limit <= 0 or minute_limit <= 0:
+        raise DraftError("AI_INFER_RATE_LIMIT_REQUIRED")
+    now = time.monotonic()
+    with _LIMIT_LOCK:
+        profiles = _LIMITERS.setdefault(store, {})
+        state = profiles.setdefault(profile["id"], {
+            "second": deque(), "minute": deque(), "active": False,
+        })
+        while state["second"] and now - state["second"][0] >= 1:
+            state["second"].popleft()
+        while state["minute"] and now - state["minute"][0] >= 60:
+            state["minute"].popleft()
+        if state["active"] or len(state["second"]) >= second_limit \
+                or len(state["minute"]) >= minute_limit:
+            raise DraftError("AI_INFER_RATE_LIMITED")
+        state["active"] = True
+        state["second"].append(now)
+        state["minute"].append(now)
+        return state
+
+
+def _release_limit(state: dict) -> None:
+    with _LIMIT_LOCK:
+        state["active"] = False
 
 
 def handle(store, raw: bytes) -> dict:
     """The authority check precedes any storage read, so a closed path touches nothing."""
-    if not authority().outbound_enabled:
+    if not request_authority().outbound_enabled:
         raise DraftError("AI_INFER_NOT_AVAILABLE")
     if len(raw) > REQUEST_BYTES:
-        raise DraftError("AI_INFER_TOO_LARGE")
+        raise DraftError("AI_INFER_REQUEST_TOO_LARGE")
     try:
         envelope = strict_json(raw)
     except (ValueError, RecursionError, UnicodeError):
@@ -41,7 +79,7 @@ def handle(store, raw: bytes) -> dict:
 
 
 def generate(store, profile_id: str, prompt: str) -> dict:
-    if not authority().outbound_enabled:
+    if not request_authority().outbound_enabled:
         raise DraftError("AI_INFER_NOT_AVAILABLE")
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= MAX_PROMPT_CHARS:
         raise DraftError("AI_INFER_INVALID")
@@ -61,6 +99,8 @@ def generate(store, profile_id: str, prompt: str) -> dict:
     }
     credential = resolve_credential(profile)
     if credential is not None:
+        if not credential_transport_safe(profile["base_url"]):
+            raise DraftError("AI_CREDENTIAL_TRANSPORT_UNSAFE")
         headers["Authorization"] = f"Bearer {credential}"
     body = {
         "model": profile["model"],
@@ -70,7 +110,16 @@ def generate(store, profile_id: str, prompt: str) -> dict:
     if profile["max_tokens"]:
         body[profile["max_tokens_field"] or "max_tokens"] = min(profile["max_tokens"], 1024)
     started = time.monotonic()
-    response = send(origin, body, headers)
+    limit = _acquire_limit(store, profile)
+    try:
+        try:
+            response = send(origin, body, headers)
+        except httpx2.TimeoutException:
+            raise DraftError("AI_INFER_TIMEOUT") from None
+        except httpx2.HTTPError:
+            raise DraftError("AI_INFER_UNAVAILABLE") from None
+    finally:
+        _release_limit(limit)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     if not 200 <= response.status_code < 300:
         raise DraftError("AI_INFER_UNAVAILABLE")
@@ -108,8 +157,15 @@ def send(origin: str, body: dict, headers: dict) -> httpx2.Response:
     )
     with httpx2.Client(
         transport=transport, trust_env=False, timeout=timeout, follow_redirects=False
-    ) as client, client.stream("POST", f"{origin}/chat/completions", json=body,
-                               headers=headers) as response:
+    ) as client, outbound_deadline(client, OVERALL_SECONDS), outbound_stream(
+        client,
+        "POST",
+        f"{origin}/chat/completions",
+        headers=headers,
+        json=body,
+        timeout_code="AI_INFER_TIMEOUT",
+        unavailable_code="AI_INFER_UNAVAILABLE",
+    ) as response:
         chunks = []
         total = 0
         for chunk in response.iter_bytes():
@@ -140,7 +196,12 @@ def completion(data: object) -> tuple[str, str]:
             raise DraftError("AI_INFER_EMPTY")
         if len(text) > RESPONSE_BYTES:
             raise DraftError("AI_INFER_TOO_LARGE")
-        return text, choice.get("finish_reason")
+        finish_reason = choice.get("finish_reason")
+        if finish_reason is not None and (
+            not isinstance(finish_reason, str) or len(finish_reason) > 64
+        ):
+            raise ValueError
+        return text, finish_reason
     except DraftError:
         raise
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):

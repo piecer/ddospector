@@ -13,7 +13,12 @@ import {
   Panel,
 } from "../../components/ui";
 import { api } from "../../lib/api";
-import type { McpServerInput, PageProps } from "../../lib/contracts";
+import type {
+  McpConnectDecision,
+  McpConnectResult,
+  McpServerInput,
+  PageProps,
+} from "../../lib/contracts";
 import { choose } from "../../lib/i18n";
 import { useDraft } from "./use-draft";
 import { validEndpoint, validName } from "./validation";
@@ -30,6 +35,12 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = data.mcp_servers.find((server) => server.id === selectedId);
+  const [connectId, setConnectId] = useState("");
+  const [decisionText, setDecisionText] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [connectBusy, setConnectBusy] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectResult, setConnectResult] = useState<McpConnectResult | null>(null);
   const [draft, setDraft] = useState<McpServerInput>(emptyDraft);
   const [invalid, setInvalid] = useState<
     "name" | "endpoint" | "instructions" | null
@@ -84,6 +95,41 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
       api.createMcpServer({ ...draft, name: draft.name.trim() }),
     );
   }
+  async function connect() {
+    if (connectBusy || !data.capabilities.mcp_connect || !connectId) return;
+    let decision: McpConnectDecision;
+    try {
+      const parsed: unknown = JSON.parse(decisionText);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+        throw new Error();
+      decision = parsed as McpConnectDecision;
+      if (!/^[0-9a-f]{64}$/.test(confirmation)) throw new Error();
+    } catch {
+      setConnectError(
+        c(
+          "Enter one JSON decision document and its separately recorded 64-character lowercase SHA-256 confirmation.",
+          "JSON 결정 문서 하나와 별도로 기록한 64자 소문자 SHA-256 확인값을 입력하세요.",
+        ),
+      );
+      return;
+    }
+    setConnectBusy(true);
+    setConnectError(null);
+    setConnectResult(null);
+    try {
+      setConnectResult(
+        await api.connectMcpServer(connectId, {
+          server_id: connectId,
+          decision,
+          confirmed_decision_sha256: confirmation,
+        }),
+      );
+    } catch (error) {
+      setConnectError(error instanceof Error ? error.message : c("Connection failed.", "연결 실패."));
+    } finally {
+      setConnectBusy(false);
+    }
+  }
   return (
     <div className="page-stack lab-page">
       <PageHeader
@@ -112,11 +158,16 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
           )}
         </Notice>
       )}
-      <Notice tone="warning">
-        {c(
-          "Saved endpoints are draft data only. No handshake, tool discovery, command execution, or endpoint request is performed.",
-          "저장된 엔드포인트는 초안 데이터일 뿐입니다. 핸드셰이크, 도구 검색, 명령 실행, 엔드포인트 요청은 수행하지 않습니다.",
-        )}
+      <Notice tone={data.capabilities.mcp_connect ? "warning" : undefined}>
+        {data.capabilities.mcp_connect
+          ? c(
+              "Operator-gated connection is available. Registration alone still performs no request; connect only with a separately confirmed decision. Tool invocation remains unavailable.",
+              "운영자 게이트 연결을 사용할 수 있습니다. 등록만으로는 요청하지 않으며, 별도로 확인된 결정문이 있을 때만 연결하세요. 도구 호출은 계속 사용할 수 없습니다.",
+            )
+          : c(
+              "Saved endpoints are draft data only. No handshake, tool discovery, command execution, or endpoint request is performed.",
+              "저장된 엔드포인트는 초안 데이터일 뿐입니다. 핸드셰이크, 도구 검색, 명령 실행, 엔드포인트 요청은 수행하지 않습니다.",
+            )}
       </Notice>
       <Panel
         title={c("Server registry drafts", "서버 등록 초안")}
@@ -186,16 +237,84 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
       </Panel>
       <div className="grid-two">
         <Panel title={c("Connection boundary", "연결 제한")}>
-          <p id="mcp-connect-reason" className="muted">
-            {c(
-              "MCP connections are unavailable in this local draft workspace.",
-              "이 로컬 초안 워크스페이스에서는 MCP 연결을 사용할 수 없습니다.",
-            )}
-          </p>
-          <Button disabled aria-describedby="mcp-connect-reason">
-            <Unplug size={16} aria-hidden="true" />
-            {c("Connect", "연결")}
-          </Button>
+          {data.capabilities.mcp_connect ? (
+            <div className="form-stack">
+              <p className="muted">
+                {c(
+                  "The server performs initialize, notifications/initialized and tools/list only after the stored server, operator decision and separate confirmation all match. This form never calculates the confirmation.",
+                  "저장된 서버, 운영자 결정문, 별도 확인값이 모두 일치할 때만 서버가 initialize, notifications/initialized, tools/list를 수행합니다. 이 양식은 확인값을 계산하지 않습니다.",
+                )}
+              </p>
+              <Field label={c("Server to connect", "연결할 서버")}>
+                <select value={connectId} onChange={(event) => setConnectId(event.target.value)}>
+                  <option value="">{c("Not selected", "선택 안 됨")}</option>
+                  {data.mcp_servers
+                    .filter((server) => server.transport === "streamable_http")
+                    .map((server) => (
+                      <option key={server.id} value={server.id}>
+                        {server.name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              <Field label={c("Operator decision document", "운영자 결정 문서")}>
+                <textarea
+                  rows={7}
+                  spellCheck={false}
+                  value={decisionText}
+                  onChange={(event) => setDecisionText(event.target.value)}
+                />
+              </Field>
+              <Field label={c("Confirmed decision SHA-256", "확인된 결정 SHA-256")}>
+                <input
+                  className="mono"
+                  maxLength={64}
+                  spellCheck={false}
+                  value={confirmation}
+                  onChange={(event) => setConfirmation(event.target.value)}
+                />
+              </Field>
+              {connectError && <Notice tone="danger">{connectError}</Notice>}
+              {connectResult && (
+                <div role="status" className="form-stack">
+                  <strong>
+                    {c("Connected to ", "연결됨: ") + connectResult.server_info.name}
+                  </strong>
+                  <span className="muted">
+                    {connectResult.source} · {connectResult.requests_made} requests · {c(
+                      "device control unavailable",
+                      "장치 제어 사용 불가",
+                    )}
+                  </span>
+                  <ul>
+                    {connectResult.tool_names.map((name) => (
+                      <li key={name} className="mono">{name}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <Button
+                disabled={connectBusy || !connectId || !decisionText || !confirmation}
+                onClick={() => void connect()}
+              >
+                <Unplug size={16} aria-hidden="true" />
+                {connectBusy ? c("Connecting…", "연결 중…") : c("Connect", "연결")}
+              </Button>
+            </div>
+          ) : (
+            <>
+              <p id="mcp-connect-reason" className="muted">
+                {c(
+                  "MCP connections are unavailable in this local draft workspace.",
+                  "이 로컬 초안 워크스페이스에서는 MCP 연결을 사용할 수 없습니다.",
+                )}
+              </p>
+              <Button disabled aria-describedby="mcp-connect-reason">
+                <Unplug size={16} aria-hidden="true" />
+                {c("Connect", "연결")}
+              </Button>
+            </>
+          )}
         </Panel>
         <Panel
           title={c(

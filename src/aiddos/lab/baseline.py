@@ -6,10 +6,10 @@ redirect, build an unverified TLS context, retry, or produce a defense verdict.
 """
 
 import hashlib
+import re
 import socket
 import ssl
 import time
-from contextlib import suppress
 
 from aiddos.lab import profile, session
 
@@ -19,7 +19,7 @@ MAX_DIAGNOSTIC_BYTES = 4096
 
 _CODES = frozenset({
     'BASELINE_NOT_ADMITTED', 'BASELINE_ALREADY_EXECUTED', 'BASELINE_ATTEMPTS_REQUEST_INVALID',
-    'BASELINE_CA_UNAVAILABLE',
+    'BASELINE_CA_UNAVAILABLE', 'BASELINE_SOURCE_BIND_FAILED',
     'BASELINE_TLS_VERIFICATION_FAILED', 'BASELINE_HEADER_LIMIT', 'BASELINE_BODY_LIMIT',
     'BASELINE_UNSUPPORTED_TRANSFER', 'BASELINE_REDIRECT_NOT_ACCEPTABLE',
     'BASELINE_STATUS_MISMATCH', 'BASELINE_BODY_DIGEST_MISMATCH',
@@ -34,7 +34,8 @@ _RESULT_LEAF = 'baseline-result.json'
 _TERMINAL_OUTCOMES = frozenset({
     'BASELINE_HEADER_LIMIT', 'BASELINE_BODY_LIMIT', 'BASELINE_UNSUPPORTED_TRANSFER',
     'BASELINE_REDIRECT_NOT_ACCEPTABLE', 'BASELINE_TLS_VERIFICATION_FAILED',
-    'BASELINE_CA_UNAVAILABLE', 'BASELINE_TRANSPORT_FAILED', 'EXPIRED',
+    'BASELINE_CA_UNAVAILABLE', 'BASELINE_SOURCE_BIND_FAILED',
+    'BASELINE_TRANSPORT_FAILED', 'EXPIRED',
 })
 
 
@@ -56,6 +57,13 @@ def tls_context(ca_file):
     return context
 
 
+def _arm(sock, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    sock.settimeout(remaining)
+
+
 def _read_headers(sock, cap, deadline):
     """Header block is scanned while reading; the terminator boundary is preserved."""
     received = bytearray()
@@ -65,6 +73,7 @@ def _read_headers(sock, cap, deadline):
         want = min(4096, cap + 1 - len(received))
         if want <= 0:
             return bytes(received), b'', 'OVER_CAP'
+        _arm(sock, deadline)
         part = sock.recv(want)
         if not part:
             return bytes(received), b'', 'EOF'
@@ -77,9 +86,21 @@ def _read_headers(sock, cap, deadline):
             return bytes(received[:end]), bytes(received[end:]), 'STOP'
 
 
-def _read_body(sock, cap, deadline, carried):
-    """Read at most cap + 1 body bytes; an breach is refused, never silently truncated."""
+def _read_body(sock, cap, deadline, carried, content_length=None):
+    """Read a declared body exactly, or EOF-delimited bytes up to cap + 1."""
     received = bytearray(carried)
+    if content_length is not None:
+        if content_length > cap or len(received) > content_length:
+            return bytes(received), 'OVER_CAP'
+        while len(received) < content_length:
+            if deadline - time.monotonic() <= 0:
+                return bytes(received), 'DEADLINE'
+            _arm(sock, deadline)
+            part = sock.recv(min(4096, content_length - len(received)))
+            if not part:
+                return bytes(received), 'EOF'
+            received += part
+        return bytes(received), 'LENGTH'
     while True:
         if len(received) > cap:
             return bytes(received), 'OVER_CAP'
@@ -88,6 +109,7 @@ def _read_body(sock, cap, deadline, carried):
         want = min(4096, cap + 1 - len(received))
         if want <= 0:
             return bytes(received), 'OVER_CAP'
+        _arm(sock, deadline)
         part = sock.recv(want)
         if not part:
             return bytes(received), 'EOF'
@@ -97,16 +119,33 @@ def _read_body(sock, cap, deadline, carried):
 def _headers(block):
     lines = block.split(b'\r\n')
     status_line, fields = lines[0], lines[1:]
-    parts = status_line.split(b' ')
-    if len(parts) < 2 or not parts[1].isdigit():
+    matched = re.fullmatch(rb'HTTP/1\.[01] ([1-5][0-9]{2})(?: [\x20-\x7e]*)?', status_line)
+    if matched is None:
         return None, {}
     headers = {}
     for line in fields:
         if not line:
             continue
-        name, _, value = line.partition(b':')
-        headers[name.decode('ascii').lower()] = value.decode('ascii').strip()
-    return int(parts[1]), headers
+        if b':' not in line:
+            return None, {}
+        name, value = line.split(b':', 1)
+        if re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name) is None:
+            return None, {}
+        try:
+            key = name.decode('ascii').lower()
+            raw_value = value.strip(b' \t')
+            if any(byte < 0x20 and byte != 0x09 or byte == 0x7f for byte in raw_value):
+                return None, {}
+            decoded = raw_value.decode('ascii')
+        except UnicodeError:
+            return None, {}
+        if key in headers:
+            if key in {"content-length", "transfer-encoding"}:
+                return None, {}
+            headers[key] = f"{headers[key]}, {decoded}"
+        else:
+            headers[key] = decoded
+    return int(matched.group(1)), headers
 
 
 def _payload(value):
@@ -123,7 +162,7 @@ def _observation(owner, permit, fields):
 
 def _attempt(owner, permit):
     values = permit.profile
-    target, expected = values['target'], values['expected']
+    target, source, expected = values['target'], values['source'], values['expected']
     entry = time.monotonic()
     deadline = permit.deadline
     fields = dict(outcome=None, target_sha256=hashlib.sha256(profile.canonical(target)).hexdigest(),
@@ -148,13 +187,32 @@ def _attempt(owner, permit):
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(max(0.0, deadline - entry))
+        try:
+            sock.bind((source['bind_ipv4'], 0))
+            if not hasattr(socket, 'SO_BINDTODEVICE'):
+                raise OSError
+            sock.setsockopt(
+                socket.SOL_SOCKET,
+                socket.SO_BINDTODEVICE,
+                source['interface'].encode('ascii') + b'\0',
+            )
+        except OSError:
+            fields['outcome'] = 'BASELINE_SOURCE_BIND_FAILED'
+            return fields
+        _arm(sock, deadline)
         sock.connect((target['connect_ipv4'], target['port']))
         if target['scheme'] == 'https':
             context = tls_context(target['ca_file'])
+            _arm(sock, deadline)
             sock = context.wrap_socket(sock, server_hostname=target['http_host'])
             fields['tls_verified'] = True
-        line = f"GET {target['path']} HTTP/1.1\r\nHost: {target['http_host']}\r\n\r\n"
+        line = (
+            f"GET {target['path']} HTTP/1.1\r\n"
+            f"Host: {target['http_host']}\r\n"
+            "Connection: close\r\n\r\n"
+        )
         request = line.encode('ascii')
+        _arm(sock, deadline)
         sock.sendall(request)
 
         block, carried, status = _read_headers(sock, MAX_HEADER_BYTES, deadline)
@@ -174,24 +232,41 @@ def _attempt(owner, permit):
                 fields['redirect_observed'] = 300 <= code < 400
                 if fields['redirect_observed']:
                     fields['outcome'] = 'BASELINE_REDIRECT_NOT_ACCEPTABLE'
-                elif headers.get('transfer-encoding'):
+                elif 'transfer-encoding' in headers:
                     fields['outcome'] = 'BASELINE_UNSUPPORTED_TRANSFER'
                 else:
-                    body, state = _read_body(sock, MAX_BODY_BYTES, deadline, carried)
-                    fields['response_body_bytes'] = len(body)
-                    if state == 'OVER_CAP':
+                    length = headers.get('content-length')
+                    if length is not None and (
+                        len(length) > len(str(MAX_BODY_BYTES))
+                        or not length.isdigit()
+                        or int(length) > MAX_BODY_BYTES
+                    ):
                         fields['outcome'] = 'BASELINE_BODY_LIMIT'
-                    elif state == 'DEADLINE':
-                        fields['outcome'] = 'EXPIRED'
                     else:
-                        fields['body_sha256'] = hashlib.sha256(body).hexdigest()
-                        if code != expected['http_status']:
-                            fields['outcome'] = 'BASELINE_STATUS_MISMATCH'
-                        elif (expected['body_sha256'] is not None
-                              and fields['body_sha256'] != expected['body_sha256']):
-                            fields['outcome'] = 'BASELINE_BODY_DIGEST_MISMATCH'
+                        body, state = _read_body(
+                            sock,
+                            MAX_BODY_BYTES,
+                            deadline,
+                            carried,
+                            None if length is None else int(length),
+                        )
+                        fields['response_body_bytes'] = len(body)
+                        if state == 'OVER_CAP':
+                            fields['outcome'] = 'BASELINE_BODY_LIMIT'
+                        elif state in {'DEADLINE', 'EOF'} and length is not None:
+                            fields['outcome'] = ('EXPIRED' if state == 'DEADLINE'
+                                                 else 'BASELINE_TRANSPORT_FAILED')
+                        elif state == 'DEADLINE':
+                            fields['outcome'] = 'EXPIRED'
                         else:
-                            fields['outcome'] = 'BASELINE_SUCCEEDED'
+                            fields['body_sha256'] = hashlib.sha256(body).hexdigest()
+                            if code != expected['http_status']:
+                                fields['outcome'] = 'BASELINE_STATUS_MISMATCH'
+                            elif (expected['body_sha256'] is not None
+                                  and fields['body_sha256'] != expected['body_sha256']):
+                                fields['outcome'] = 'BASELINE_BODY_DIGEST_MISMATCH'
+                            else:
+                                fields['outcome'] = 'BASELINE_SUCCEEDED'
     except ssl.SSLCertVerificationError:
         # Verification failure closes the attempt; there is no unverified fallback.
         if fields['outcome'] is None:
@@ -206,9 +281,13 @@ def _attempt(owner, permit):
         fields['elapsed_ms'] = int((time.monotonic() - entry) * 1000)
         if sock is not None:
             retiring, sock = sock, None
-            with suppress(OSError):
+            try:
                 retiring.close()
-            fields['socket_retired'] = True
+            except OSError:
+                fields['outcome'] = 'BASELINE_TRANSPORT_FAILED'
+                fields['socket_retired'] = False
+            else:
+                fields['socket_retired'] = True
     if fields['outcome'] is None:
         fields['outcome'] = 'EXPIRED'
     return fields
@@ -260,6 +339,12 @@ def execute(owner, attempts=1):
         gap = time.monotonic() - entries[-1]
         wait = values['budget']['min_interval_ms'] / 1000 - gap
         if wait > 0:
+            if wait >= owner.remaining_seconds():
+                # No second attempt entered and the deadline has not elapsed.
+                # Preserve the last measured outcome instead of inventing a
+                # terminal session state that the owner did not observe.
+                outcome = last
+                break
             time.sleep(wait)
 
     gate = 0

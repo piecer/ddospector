@@ -12,13 +12,13 @@ const p0a = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wir
 assert.equal(createHash("sha256").update(p0a).digest("hex"),
   "04fa85bd80ea052efb35c1fea781fe8dac01095da36addbc95fc1bca947877d2");
 const bytes = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wire-current.json"));
-// Genuine fresh capture (2026-12-12, retained root
-// /home1/piecer/ddospector-evidence/normal-wire-20261212-credential-refusal) promoted
+// Genuine fresh capture (2026-12-13, retained root
+// /home1/piecer/ddospector-evidence/normal-wire-20261213-capabilities-release-final3) promoted
 // byte-identically; the tooling provenance gate replays this same file.
 // Pre-promotion recorded value (git HEAD blob) was
-// a6d04c0988e83f0f1525e5502d95720d5784e3e9ca3c8744f22cb6bf96b51a10.
+// 57e259d9c9fa70c98b28c6c2fe44b2b693cf30b04b5e3957079d029aaa6eda0c.
 assert.equal(createHash("sha256").update(bytes).digest("hex"),
-  "662f4797397796cff0f7966d30d6237ace97b8fa9ea27e99a776a70ce8e4d227");
+  "b045274abfd515db51cad275bfc1fc4556a3a9e470d0037e535a42bfef73bf91");
 const paths = ["pyproject.toml", "uv.lock", "tests/api/scenario_producer.py",
   "tests/runs/phase1_probe.py", "tools/s02_harness.py", "tools/s02_web_probe.py",
   "tools/normal_wire.py", "tools/normal_wire_observer/sitecustomize.py"];

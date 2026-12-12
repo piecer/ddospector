@@ -173,6 +173,8 @@ export function Application({ pages }: ApplicationProps) {
       setLocale={setLocale}
       navigate={navigate}
       connection={connection}
+      liveEnabled={data?.capabilities.live_execution ?? false}
+      runtimeMode={data?.meta.mode ?? "OFFLINE"}
     >
       {connection === "error" && (
         <section className="connection-error-panel" role="alert">

@@ -36,6 +36,8 @@ export type ShellProps = {
   route: RouteId | null;
   navigate: (route: RouteId) => void;
   connection: "loading" | "ready" | "error";
+  liveEnabled: boolean;
+  runtimeMode: "OFFLINE" | "OPERATOR_GATED_OUTBOUND";
   children: ReactNode;
 };
 const icons: Record<string, LucideIcon> = {
@@ -67,6 +69,8 @@ export function WorkspaceShell({
   route,
   navigate,
   connection,
+  liveEnabled,
+  runtimeMode,
   children,
 }: ShellProps) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -75,6 +79,7 @@ export function WorkspaceShell({
   const menuButton = useRef<HTMLButtonElement>(null);
   const current = navigation.find((item) => item.id === route);
   const c = (en: string, ko: string) => choose(locale, en, ko);
+  const outboundEnabled = runtimeMode === "OPERATOR_GATED_OUTBOUND";
   const openSearch = () => {
     setQuery("");
     setSearchOpen(true);
@@ -213,7 +218,11 @@ export function WorkspaceShell({
           </div>
           <div className="sidebar-safety">
             <LockKeyhole size={13} aria-hidden="true" />
-            {c("LIVE execution locked", "LIVE 실행 잠김")}
+            {liveEnabled
+              ? c("LIVE baseline available", "LIVE 기준선 사용 가능")
+              : outboundEnabled
+                ? c("Operator-gated outbound", "운영자 게이트 외부 요청")
+                : c("LIVE execution locked", "LIVE 실행 잠김")}
             <span className="mono">v0.1</span>
           </div>
         </div>
@@ -282,7 +291,9 @@ export function WorkspaceShell({
                 <option value="ko">한국어</option>
               </select>
             </div>
-            <Badge tone="warning">OFFLINE</Badge>
+            <Badge tone={outboundEnabled ? "success" : "warning"}>
+              {outboundEnabled ? "OPERATOR GATED" : "OFFLINE"}
+            </Badge>
           </div>
         </header>
         <main id="main-content" className="main-content" tabIndex={-1}>
@@ -293,10 +304,15 @@ export function WorkspaceShell({
               {c("Evidence before conclusions.", "결론보다 먼저, 증거.")}
             </span>
             <span>
-              {c(
-                "OFFLINE test traffic · Chat requires consent",
-                "OFFLINE 시험 트래픽 · 대화는 별도 승인 필요",
-              )}
+              {outboundEnabled
+                ? c(
+                    "Operator-gated outbound · Chat requires consent",
+                    "운영자 게이트 외부 요청 · 대화는 별도 승인 필요",
+                  )
+                : c(
+                    "OFFLINE test traffic · Chat requires consent",
+                    "OFFLINE 시험 트래픽 · 대화는 별도 승인 필요",
+                  )}
             </span>
           </footer>
         </main>

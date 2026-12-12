@@ -39,7 +39,8 @@ _CODES = frozenset({
     "INSTRUMENT_ACCEPTANCE_MISMATCH", "INSTRUMENT_NOT_ACCEPTED",
     "TRANSMITTER_NOT_IMPLEMENTED", "ZERO_FOLLOW_ON_LOAD", "NO_INGRESS_RECORDS",
     "CAPTURE_COVERAGE_UNKNOWN", "VERDICT_NOT_AUTHORIZED", "POLICY_SHAPE_INVALID", "RECORD_IO_ERROR",
-    "BUDGET_EXHAUSTED", "BUDGET_FENCED", "LIVE_NOT_CLAIMED", "PERMIT_CONFLICT",
+    "RETIREMENT_UNCERTAIN", "BUDGET_EXHAUSTED", "BUDGET_FENCED", "LIVE_NOT_CLAIMED",
+    "PERMIT_CONFLICT",
     "INVALID_CHARGE", "INVALID_STAGE",
     "GATE_PATH_INVALID", "GATE_PATH_IO_ERROR", "PROFILE_PATH_INVALID", "PROFILE_PATH_IO_ERROR",
     "AUTHORITY_PATH_INVALID", "POLICY_PATH_INVALID", "SITE_BINDING_PATH_INVALID",
@@ -69,7 +70,34 @@ def _digest(value: dict) -> str:
     return hashlib.sha256(_canonical(value)).hexdigest()
 
 
-def parse_instrument_acceptance(raw: bytes, *, accepted_gate: dict) -> dict:
+def validate_policy(value: dict) -> dict:
+    if type(value) is not dict or set(value) != POLICY_KEYS:
+        raise LiveError("POLICY_SHAPE_INVALID")
+    if (
+        type(value["profile_id"]) is not str
+        or not 1 <= len(value["profile_id"]) <= 64
+        or type(value["ip_version"]) is not int
+        or value["ip_version"] not in {4, 6}
+        or type(value["protocol"]) is not str
+        or value["protocol"] not in {"TCP", "UDP"}
+        or type(value["expected_action"]) is not str
+        or value["expected_action"] not in {"ALLOW", "BLOCK"}
+        or type(value["delivery_expectation"]) is not str
+        or value["delivery_expectation"] not in {"ALLOW", "BLOCK"}
+        or type(value["detection_required"]) is not bool
+        or type(value["minimum_delivery_pct"]) is not int
+        or type(value["maximum_delivery_pct"]) is not int
+        or not 0 <= value["minimum_delivery_pct"] <= value["maximum_delivery_pct"] <= 100
+        or type(value["evidence_requirements"]) is not list
+        or not all(type(name) is str for name in value["evidence_requirements"])
+        or len(value["evidence_requirements"]) != len(set(value["evidence_requirements"]))
+        or not set(value["evidence_requirements"]) <= rules.REQUIREMENTS
+    ):
+        raise LiveError("POLICY_SHAPE_INVALID")
+    return value
+
+
+def parse_instrument_acceptance(raw: bytes, *, accepted_gate: dict, now_ms=None) -> dict:
     """Read the operator's instrument acceptance; nothing here can create one."""
     if type(raw) is not bytes:
         raise LiveError("INSTRUMENT_ACCEPTANCE_INVALID")
@@ -93,8 +121,8 @@ def parse_instrument_acceptance(raw: bytes, *, accepted_gate: dict) -> dict:
         raise LiveError("INSTRUMENT_ACCEPTANCE_INVALID")
     if value["site"] != accepted_gate["site"]:
         raise LiveError("INSTRUMENT_ACCEPTANCE_MISMATCH")
-    now = int(time_ns() // 1_000_000)
-    if now - decided > MAX_INSTRUMENT_AGE_MS:
+    now = int(time_ns() // 1_000_000) if now_ms is None else now_ms
+    if decided > now or now - decided > MAX_INSTRUMENT_AGE_MS:
         raise LiveError("INSTRUMENT_ACCEPTANCE_INVALID")
     return dict(schema_version=1, kind="INSTRUMENT_ACCEPTANCE", site=dict(value["site"]),
                 instrument_ref=value["instrument_ref"], accepted_by=value["accepted_by"],
@@ -143,17 +171,20 @@ def run_vertical(owner: session.SessionOwner, *, raw_profile: bytes,
                                       target_ipv4=target["connect_ipv4"], now_ms=now_ms)
     except live_gate.GateError as failure:
         raise LiveError(failure.code) from None
-    if set(policy) != POLICY_KEYS:
-        raise LiveError("POLICY_SHAPE_INVALID")
+    policy = validate_policy(policy)
+    instrument = None
+    if instrument_acceptance is not None:
+        instrument = parse_instrument_acceptance(
+            instrument_acceptance,
+            accepted_gate=accepted,
+            now_ms=now_ms,
+        )
     try:
         budget = live_budget.LiveBudget(owner, accepted).claim()
     except live_budget.BudgetError as failure:
         raise LiveError(failure.code) from None
 
     stages: list = []
-    instrument = None
-    if instrument_acceptance is not None:
-        instrument = parse_instrument_acceptance(instrument_acceptance, accepted_gate=accepted)
     stages.append(_record_stage(
         owner, "SENSOR_PREP",
         "INSTRUMENT_ACCEPTED" if instrument is not None else "INSTRUMENT_NOT_ACCEPTED",

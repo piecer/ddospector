@@ -5,8 +5,22 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from .ai_settings import AIBaseURL, AIIdentifier, AIModel, AIName, CredentialReference
-from .catalog import PROFILES_V1, SAFETY_RULES, SKILLS_V1
+from .ai_settings import (
+    AIBaseURL,
+    AIIdentifier,
+    AIModel,
+    AIName,
+    CredentialReference,
+    credential_transport_safe,
+    current_base_url_safe,
+)
+from .catalog import (
+    LEGACY_SAFETY_RULES,
+    PROFILES_V1,
+    SAFETY_RULES,
+    SKILL_CATALOG_VERSION,
+    SKILLS_V1,
+)
 from .validation import (
     Address,
     Description,
@@ -82,7 +96,7 @@ class Skill(ClosedModel):
     name: LocalizedText
     description: LocalizedText
     instructions: LocalizedText
-    version: Literal["1.0.0"] = "1.0.0"
+    version: Literal["1.0.0", "1.1.0"] = SKILL_CATALOG_VERSION
     category: Literal["planning", "measurement", "analysis"]
     status: Literal["template", "draft"]
     allowed_operations: list[str]
@@ -206,6 +220,12 @@ class AISettingsInput(ClosedModel):
             for selected in (self.default_profile_id, self.agent_profile_id)
         ):
             raise ValueError("Invalid model profile selection")
+        if type(self) is AISettingsInput and any(
+            not current_base_url_safe(profile.base_url)
+            or profile.credential_env and not credential_transport_safe(profile.base_url)
+            for profile in self.profiles
+        ):
+            raise ValueError("Credentials require HTTPS or a literal loopback HTTP address")
         return self
 
 
@@ -278,12 +298,21 @@ class LegacyDraftState(ClosedModel):
         if any(c.target_id not in targets or c.profile_id not in profiles for c in self.campaigns):
             raise ValueError("Invalid campaign reference")
         for skill in self.skills:
+            rules = [rule.model_dump() for rule in skill.safety_rules]
+            if type(self) is LegacyDraftState:
+                versioned_rules = {"1.0.0": [LEGACY_SAFETY_RULES]}
+            else:
+                versioned_rules = {
+                    "1.0.0": [LEGACY_SAFETY_RULES],
+                    SKILL_CATALOG_VERSION: [SAFETY_RULES],
+                }
             if (
-                skill.status != "draft"
+                skill.version not in versioned_rules
+                or skill.status != "draft"
                 or skill.id in {s["id"] for s in SKILLS_V1}
                 or skill.allowed_operations
                 or skill.required_capabilities
-                or [rule.model_dump() for rule in skill.safety_rules] != SAFETY_RULES
+                or rules not in versioned_rules[skill.version]
             ):
                 raise ValueError("Invalid draft skill policy")
             for field in ("name", "description", "instructions"):

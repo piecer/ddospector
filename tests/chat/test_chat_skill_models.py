@@ -7,7 +7,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from aiddos.api import chat_tool_models as m
-from aiddos.api.catalog import SAFETY_RULES, SKILLS_V1
+from aiddos.api.catalog import LEGACY_SAFETY_RULES, SAFETY_RULES, SKILLS_V1
 from aiddos.api.models import SkillInput
 
 STAMP = "2026-01-01T00:00:00+00:00"
@@ -31,7 +31,7 @@ def full_skill(args=None, identifier="custom-skill"):
     return dict(
         id=identifier,
         **{k: dict(en=args[k], ko=args[k]) for k in ("name", "description", "instructions")},
-        version="1.0.0",
+        version="1.1.0",
         category=args["category"],
         status="draft",
         allowed_operations=[],
@@ -136,6 +136,17 @@ def test_closed_v3_and_full_skill_receipt():
         bad["audit"].update(change)
         with pytest.raises(ValueError):
             m.validate_result(bad)
+
+
+def test_draft_skill_version_identifies_exact_safety_rule_bytes():
+    legacy = full_skill()
+    legacy.update(version="1.0.0", safety_rules=deepcopy(LEGACY_SAFETY_RULES))
+    assert m.CompleteDraftSkill.model_validate(legacy).model_dump() == legacy
+
+    mixed = deepcopy(legacy)
+    mixed["safety_rules"] = deepcopy(SAFETY_RULES)
+    with pytest.raises(ValueError):
+        m.CompleteDraftSkill.model_validate(mixed)
 
 
 @pytest.mark.parametrize(

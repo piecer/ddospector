@@ -75,13 +75,15 @@ def test_context_preview_is_deterministic_localized_and_read_only(client, state_
         assert preview["skill_ids"] == profile["skill_ids"]
         assert preview["mcp_server_ids"] == profile["mcp_server_ids"]
         heading, context_json = preview["prompt"].split("\n\n", 1)
-        assert "OFFLINE" in heading and "REVIEW_ONLY" in heading
+        assert "REVIEW_ONLY" in heading and "OFFLINE" not in heading
+        assert ("performs no network request" in heading if locale == "en"
+                else "네트워크 요청" in heading)
         context = json.loads(context_json)
         assert context["goal"] == payload["goal"]
         assert context["agent_name"] == profile["name"]
         assert context["catalog_version"] == "1.0.0"
         assert context["skills"][1]["instructions"] == skill["instructions"][locale]
-        assert context["skills"][0]["version"] == "1.0.0"
+        assert context["skills"][0]["version"] == "1.1.0"
         assert context["mcp_servers"][0]["usage_instructions"] == server["usage_instructions"]
         assert context["mcp_servers"][0]["status"] == "draft"
         assert "evidence-analysis" not in preview["prompt"]

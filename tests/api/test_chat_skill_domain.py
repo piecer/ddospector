@@ -127,7 +127,7 @@ def test_create_receipt_matches_full_persisted_state_and_audit(tmp_path, monkeyp
             for field in ("name", "description", "instructions"):
                 assert skill[field] == {"en": VALUE[field], "ko": VALUE[field]}
             assert skill["category"] == VALUE["category"]
-            assert skill["status"] == "draft" and skill["version"] == "1.0.0"
+            assert skill["status"] == "draft" and skill["version"] == "1.1.0"
             assert skill["allowed_operations"] == skill["required_capabilities"] == []
             assert skill["safety_rules"] == SAFETY_RULES
             assert set(audit) == {"id", "action", "entity_id", "created_at", "origin"}

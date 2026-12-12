@@ -62,7 +62,12 @@ def test_default_preview_always_contains_versioned_workflow(client, state_path, 
     assert set(public) == {"origin", "execution_enabled", "prompt", "skill_ids", "mcp_server_ids"}
     assert public["origin"] == "deterministic_context_preview"
     assert public["execution_enabled"] is False
-    assert "OFFLINE" in heading and "REVIEW_ONLY" in heading
+    assert "REVIEW_ONLY" in heading
+    if locale == "en":
+        assert "performs no network request" in heading
+    else:
+        assert "네트워크 요청" in heading
+    assert "OFFLINE" not in heading
     assert not state_path.exists()
 
 

@@ -34,7 +34,7 @@ export const draft: CompleteDraftSkill = {
   description: { en: skillInput.description, ko: skillInput.description },
   instructions: { en: skillInput.instructions, ko: skillInput.instructions },
   category: skillInput.category,
-  version: "1.0.0",
+  version: "1.1.0",
   status: "draft",
   allowed_operations: [],
   required_capabilities: [],

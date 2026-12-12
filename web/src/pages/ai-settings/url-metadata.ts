@@ -1,4 +1,5 @@
 import { idnaASCII } from "./idna";
+import { idnaASCII2008 } from "./idna-uts46";
 import { URL_DELIMITERS } from "./text-data";
 import { forbiddenText, inRanges, pythonSpace } from "./unicode-text";
 
@@ -24,8 +25,12 @@ function ipv6(host: string): boolean {
   if (!groups.every((part) => /^[a-fA-F0-9]{1,4}$/.test(part))) return false;
   return halves.length === 2 ? groups.length < 8 : groups.length === 8;
 }
-function hostname(raw: string): boolean {
-  const encoded = idnaASCII(raw);
+function hostname(
+  raw: string,
+  encode: (value: string) => string | null,
+): boolean {
+  if (/^[0-9.]+$/.test(raw) && !ipv4(raw)) return false;
+  const encoded = encode(raw);
   if (encoded === null) return false;
   if (ipv4(encoded)) return true;
   const host = encoded.endsWith(".") ? encoded.slice(0, -1) : encoded;
@@ -40,7 +45,7 @@ function hostname(raw: string): boolean {
       )
   );
 }
-export function validBaseURL(value: string): boolean {
+export function validBaseURL(value: string, legacy = false): boolean {
   if (!value) return true;
   const chars = Array.from(value);
   if (
@@ -70,5 +75,12 @@ export function validBaseURL(value: string): boolean {
       !(Number(parts[2]) >= 1 && Number(parts[2]) <= 65535))
   )
     return false;
-  return authority.startsWith("[") ? ipv6(parts[1]) : hostname(parts[1]);
+  return authority.startsWith("[")
+    ? ipv6(parts[1])
+    : hostname(
+        parts[1],
+        legacy
+          ? (value) => idnaASCII2008(value) ?? idnaASCII(value)
+          : idnaASCII2008,
+      );
 }

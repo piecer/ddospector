@@ -7,7 +7,7 @@ from uuid import uuid4
 from pydantic import Field, TypeAdapter
 
 from . import chat_scenario_models as scenario
-from .catalog import SAFETY_RULES
+from .catalog import SAFETY_RULES, SKILL_CATALOG_VERSION
 from .chat_models import SAFE_INT, ChatID, ChatTime, Counter, Session, Turn, TurnInput, encoded, now
 from .chat_scenario_models import GrantInputV4, GrantV4, json_value
 from .chat_scenario_orchestration import SCENARIO_WRITES, projected_receipt
@@ -768,7 +768,7 @@ class ToolLedger:
                         key: dict(en=after[key], ko=after[key])
                         for key in ("name", "description", "instructions")
                     },
-                    version="1.0.0",
+                    version=SKILL_CATALOG_VERSION,
                     category=after["category"],
                     status="draft",
                     allowed_operations=[],

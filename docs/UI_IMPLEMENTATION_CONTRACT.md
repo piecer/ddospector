@@ -43,7 +43,7 @@ Canonical shared types will be in web/src/lib/contracts.ts. All pages export nam
 LocalizedText = { en:string; ko:string }; display via text(value, locale). User-authored names/instructions retain original text in both locale slots; no fabricated translations.
 
 WorkspaceSnapshot:
-- meta: { version:string; mode:'OFFLINE'; live_enabled:false; live_limit:1; storage:'local_drafts'; deployment:'loopback_development' }
+- meta: { version:string; mode:'OFFLINE'|'OPERATOR_GATED_OUTBOUND'; live_enabled:boolean; live_limit:1; storage:'local_drafts'; deployment:'loopback_development' }
 - targets: Target[] { id, name, address, kind:'DUT'|'SINK', status:'draft', created_at }
 - instruments: Instrument[] { id, name, role, status } (initially empty, no create in this slice)
 - mcp_servers: McpServer[] { id, name, endpoint, transport:'streamable_http'|'stdio', usage_instructions, status:'draft', tools_count:0, created_at }
@@ -53,13 +53,13 @@ WorkspaceSnapshot:
 - campaigns: Campaign[] { id, name, objective, target_id, profile_id, status:'draft', created_at }
 - runs: []; findings: []; evidence: []; approvals: []
 - audit: AuditEvent[] { id, action:string, entity_id:string, created_at:string, origin:'local_operator' }
-- capabilities: { draft_editing:true, context_preview:true, live_execution:false, mcp_connect:false, llm_inference:false }
+- capabilities: { draft_editing:boolean, context_preview:boolean, live_execution:boolean, mcp_connect:boolean, llm_inference:boolean }; the three outbound values are exact fail-closed process-authority projections, not per-request approval.
 
 Built-in catalog: three real instruction templates policy-validation, mcp-measurement, evidence-analysis; three profile templates tcpreplay-policy, tcpdump-observer, k6-http. Templates are not executed/approved assets. Do not seed fake history or connections.
 
 ## API (same-origin /api/v1)
 
-GET /health -> {status:'ok',version:'0.1.0-ui',mode:'OFFLINE'}
+GET /health -> {status:'ok',version:'0.1.0-ui',mode:'OFFLINE'|'OPERATOR_GATED_OUTBOUND'}
 GET /workspace -> WorkspaceSnapshot, deep fresh projection
 POST /targets {name,address,kind} -> 201 Target
 POST /mcp-servers {name,endpoint,transport,usage_instructions} -> 201 McpServer
@@ -67,8 +67,11 @@ POST /skills {name,description,instructions,category} -> 201 Skill
 PUT /agent-profile {name,skill_ids,mcp_server_ids} -> 200 AgentProfile
 POST /campaigns {name,objective,target_id,profile_id} -> 201 Campaign
 POST /agent/preview {goal,locale:'en'|'ko'} -> {origin:'deterministic_context_preview',execution_enabled:false,prompt:string,skill_ids:string[],mcp_server_ids:string[]}
-POST /runs -> 409 {code:'LIVE_NOT_AVAILABLE',message:string}; never admits work
-POST /agent/execute -> 409 {code:'AGENT_EXECUTION_NOT_AVAILABLE',message:string}; no inference/network
+POST /live/preflight -> prepares one empty owner-only LIVE state after a separately confirmed profile; no network
+POST /runs -> default 409; under exact LIVE authority requires separately confirmed profile/gate/authority documents and executes the bounded baseline vertical only
+POST /mcp/servers/{id}/connect -> default 409; under exact MCP authority and confirmed decision performs initialize, initialized notification and tools/list; no tools/call
+POST /ai/inference -> default 409; under exact AI authority, safe credential transport and positive stored rate limits returns one actual Chat Completions response
+POST /agent/execute -> 409 {code:'AGENT_EXECUTION_NOT_AVAILABLE',message:string}; no autonomous agent execution
 
 Closed schemas extra=forbid, strings bounded (name <=120, address <=255, endpoint <=512, description <=1000, objective/goal <=2000, instructions <=8000), no blank required strings, finite enums. targets are draft data only; reject control characters/invalid address, accept valid IP or hostname. MCP draft: only http/https endpoint for streamable_http with no userinfo, query string or fragment; stdio endpoint is a local registered identifier (not a command) matching [a-z][a-z0-9-]{0,63}. No network call at registration or preview. Instructions stay data and never grant authority. Body <=256 KiB; unknown fields rejected. At most 100 drafts of each entity; audit bounded to 500 most recent. The API also returns meta.audit_retention {limit, retained, total_recorded, dropped}; the shared UI type lists its consumed metadata subset. Lists themselves have hard admission caps rather than claimed pagination this slice.
 
@@ -108,4 +111,4 @@ Every child: strict behavior RED before GREEN, own focused tests, no Git mutatio
 
 ## Acceptance of UI-01
 
-All 14 routes reachable; coherent responsive layout; complete en/ko controls and warnings; direct deep links/back behavior; working draft creation/persistence; working Skill and MCP assignment/context preview; actual API outage/error display with retry; no fake executions and LIVE remains server-side denied. Real-browser tests against real API at desktop/narrow widths, keyboard/dialog behavior, no console errors or document overflow. Independent review before final completion. Remaining v2 backend/MCP/device/LLM gates stay explicitly unimplemented.
+All 15 routes reachable; coherent responsive layout; complete en/ko controls and warnings; direct deep links/back behavior; working draft creation/persistence; working Skill and MCP assignment/context preview; actual API outage/error display with retry. Outbound capabilities are default-closed and, when process authority is present, expose only the operator-gated LIVE baseline, MCP discovery, and one bounded actual model response described above. Real-browser tests cover the active routes; no automatic verdict, device control or autonomous agent execution is claimed.

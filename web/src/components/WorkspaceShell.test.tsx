@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { WorkspaceShell } from "./WorkspaceShell";
-function mount(locale: "en" | "ko" = "en") {
+function mount(
+  locale: "en" | "ko" = "en",
+  liveEnabled = false,
+  runtimeMode: "OFFLINE" | "OPERATOR_GATED_OUTBOUND" = liveEnabled
+    ? "OPERATOR_GATED_OUTBOUND"
+    : "OFFLINE",
+) {
   const navigate = vi.fn();
   const setLocale = vi.fn();
   render(
@@ -12,6 +18,8 @@ function mount(locale: "en" | "ko" = "en") {
       setLocale={setLocale}
       navigate={navigate}
       connection="ready"
+      liveEnabled={liveEnabled}
+      runtimeMode={runtimeMode}
     >
       <div>Page body</div>
     </WorkspaceShell>,
@@ -33,6 +41,18 @@ describe("workspace shell", () => {
     );
     expect(screen.getAllByText("OFFLINE").length).toBeGreaterThan(0);
     expect(screen.getByText("Page body")).toBeInTheDocument();
+  });
+  it("shows the admitted LIVE baseline state without claiming unrestricted LIVE", () => {
+    mount("en", true);
+    expect(screen.getByText("LIVE baseline available")).toBeVisible();
+    expect(screen.getByText("OPERATOR GATED")).toBeVisible();
+    expect(screen.queryByText("LIVE execution locked")).not.toBeInTheDocument();
+  });
+  it("does not call an AI-only runtime OFFLINE", () => {
+    mount("en", false, "OPERATOR_GATED_OUTBOUND");
+    expect(screen.getByText("Operator-gated outbound")).toBeVisible();
+    expect(screen.getByText("OPERATOR GATED")).toBeVisible();
+    expect(screen.queryByText("OFFLINE")).not.toBeInTheDocument();
   });
   it("changes language explicitly", async () => {
     const { setLocale } = mount();

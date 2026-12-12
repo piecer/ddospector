@@ -24,7 +24,7 @@ it.each([
     const actual = await aiSettingsAPI.read();
     expect(actual).toEqual(expected);
     for (const profile of actual.profiles)
-      expect(profileIssue(profile, actual.profiles)).toBeNull();
+      expect(profileIssue(profile, actual.profiles, true)).toBeNull();
     expect(await aiSettingsAPI.read()).toEqual(expected);
     expect(fetcher.mock.calls.map((call) => call[0])).toEqual([
       "/api/v1/ai-settings",

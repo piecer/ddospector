@@ -209,7 +209,7 @@ def assert_saved(product, before, call):
         },
         "category": SKILL["category"],
         "status": "draft",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "allowed_operations": [],
         "required_capabilities": [],
         "safety_rules": SAFETY_RULES,

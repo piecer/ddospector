@@ -2,13 +2,15 @@ import type {
   AIModelProfile,
   AISettingsInput,
   AISettingsSnapshot,
+  InferenceFailureCode,
+  InferenceResult,
   ProbeCapability,
   ProbeCredential,
   ProbeFailureCode,
   ProbeMode,
   ProbeResult,
 } from "./types";
-import { PROBE_FAILURE_CODES } from "./types";
+import { INFERENCE_FAILURE_CODES, PROBE_FAILURE_CODES } from "./types";
 import { integer, profileIssue } from "./validation";
 import { casefold } from "./casefold";
 function exact(
@@ -46,7 +48,7 @@ const profileKeys = [
   "reasoning_effort",
   "retry",
 ];
-function validProfile(value: unknown): value is AIModelProfile {
+function validProfile(value: unknown, allowLegacyTransport = false): value is AIModelProfile {
   if (!exact(value, profileKeys)) return false;
   for (const key of ["id", "name", "model", "base_url", "credential_env"])
     if (typeof value[key] !== "string") return false;
@@ -77,17 +79,19 @@ function validProfile(value: unknown): value is AIModelProfile {
       !integer(rule.interval_ms, 0, 3_600_000)
     )
       return false;
-  return profileIssue(value as AIModelProfile) === null;
+  const issue = profileIssue(value as AIModelProfile, [], allowLegacyTransport);
+  return issue === null || (allowLegacyTransport && issue === "credential_transport");
 }
 function settings(
   value: Record<string, unknown>,
   maxRevision: number,
+  allowLegacyTransport = false,
 ): boolean {
   if (
     !integer(value.revision, 0, maxRevision) ||
     !Array.isArray(value.profiles) ||
     value.profiles.length > 20 ||
-    !value.profiles.every(validProfile)
+    !value.profiles.every((profile) => validProfile(profile, allowLegacyTransport))
   )
     return false;
   const ids = new Set(value.profiles.map((p) => p.id));
@@ -115,7 +119,7 @@ export function parseSettingsSnapshot(value: unknown): AISettingsSnapshot {
       "execution_enabled",
       "connection_status",
     ]) ||
-    !settings(value, Number.MAX_SAFE_INTEGER) ||
+    !settings(value, Number.MAX_SAFE_INTEGER, true) ||
     value.execution_enabled !== false ||
     value.connection_status !== "not_tested"
   )
@@ -190,4 +194,48 @@ export function parseProbeFailure(value: unknown): ProbeFailureCode {
   if (typeof value.code !== "string" || !PROBE_FAILURE_CODES.includes(value.code as ProbeFailureCode))
     throw new Error("Invalid probe failure response.");
   return value.code as ProbeFailureCode;
+}
+
+export function parseInferenceResult(value: unknown): InferenceResult {
+  const keys = [
+    "status",
+    "profile",
+    "model",
+    "endpoint",
+    "status_code",
+    "elapsed_ms",
+    "credential",
+    "text",
+    "finish_reason",
+    "source",
+    "authority",
+    "authority_note",
+  ];
+  if (!exact(value, keys)) throw new Error("Invalid inference response.");
+  if (
+    value.status !== "GENERATED" ||
+    value.source !== "ACTUAL_MODEL_RESPONSE" ||
+    value.authority !== "NONE" ||
+    !["reference_resolved", "none"].includes(value.credential as string) ||
+    !integer(value.status_code, 100, 599) ||
+    !integer(value.elapsed_ms, 0, Number.MAX_SAFE_INTEGER)
+  )
+    throw new Error("Invalid inference response.");
+  for (const key of ["profile", "model", "endpoint", "text", "authority_note"])
+    if (typeof value[key] !== "string" || !value[key])
+      throw new Error("Invalid inference response.");
+  if (value.finish_reason !== null && typeof value.finish_reason !== "string")
+    throw new Error("Invalid inference response.");
+  return value as InferenceResult;
+}
+
+export function parseInferenceFailure(value: unknown): InferenceFailureCode {
+  if (!exact(value, ["code", "message"]) || typeof value.message !== "string")
+    throw new Error("Invalid inference failure response.");
+  if (
+    typeof value.code !== "string" ||
+    !INFERENCE_FAILURE_CODES.includes(value.code as InferenceFailureCode)
+  )
+    throw new Error("Invalid inference failure response.");
+  return value.code as InferenceFailureCode;
 }
