@@ -10,7 +10,7 @@ from starlette.exceptions import HTTPException
 from aiddos.runs.lifetime import lifespan
 from aiddos.startup import startup_setting
 
-from . import ai_probe
+from . import ai_inference, ai_probe, mcp_broker
 from .boundary import LOCAL_ACCESS, DevelopmentBoundary
 from .chat import chat_router
 from .chat_runtime import ChatRuntime
@@ -142,6 +142,18 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
     @application.post("/api/v1/ai-settings/models")
     async def ai_probe_models(request: Request):
         return ai_probe.handle(store, await request.body(), "models")
+
+    @application.post("/api/v1/ai/inference")
+    async def ai_infer(request: Request):
+        return ai_inference.handle(store, await request.body())
+
+    @application.post("/api/v1/mcp/servers/{server_id}/connect")
+    async def mcp_connect(server_id: str, request: Request):
+        return mcp_broker.handle(store, await request.body())
+
+    @application.post("/api/v1/mcp/servers/{server_id}/tools/call")
+    def deny_mcp_tool_call(server_id: str):
+        return error_response("MCP_TOOL_CALL_NOT_AVAILABLE")
 
     @application.post("/api/v1/runs")
     def deny_run():

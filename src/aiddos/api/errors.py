@@ -122,6 +122,37 @@ ERRORS = {
         "Agent execution is unavailable; preview is not inference.",
     ),
     "INVALID_REFERENCE": (422, "A referenced draft or template does not exist."),
+    "MCP_CONNECTION_NOT_AVAILABLE": (
+        409,
+        "MCP connection is unavailable without the operator authority and a confirmed decision.",
+    ),
+    "MCP_SERVER_NOT_FOUND": (404, "No such MCP server."),
+    "MCP_TRANSPORT_NOT_IMPLEMENTED": (409, "This MCP transport is not implemented."),
+    "MCP_DECISION_INVALID": (422, "Invalid MCP operator decision document."),
+    "MCP_DECISION_TOO_LARGE": (413, "MCP operator decision exceeds the 4096-byte limit."),
+    "MCP_DECISION_EXPIRED": (409, "MCP operator decision is outside its window."),
+    "MCP_DECISION_NOT_CONFIRMED": (409, "MCP decision does not match the operator confirmation."),
+    "MCP_DECISION_MISMATCH": (409, "MCP decision names a different server or endpoint."),
+    "MCP_TOOL_CALL_NOT_AVAILABLE": (
+        409,
+        "MCP tool invocation is not authorized; a tool listing is discovery, not device control.",
+    ),
+    "MCP_PROTOCOL": (502, "The MCP server returned an unsupported response."),
+    "MCP_RESPONSE_TOO_LARGE": (413, "The MCP response exceeds the 65536-byte limit."),
+    "MCP_TIMEOUT": (504, "MCP request exceeded its time limit."),
+    "MCP_UNAVAILABLE": (502, "The MCP connection request failed."),
+    "AI_INFER_NOT_AVAILABLE": (
+        409,
+        "Model inference is unavailable without the operator outbound authority.",
+    ),
+    "AI_INFER_PROFILE_NOT_FOUND": (404, "No such model profile."),
+    "AI_INFER_INVALID": (422, "Invalid inference input."),
+    "AI_INFER_FORMAT_NOT_IMPLEMENTED": (409, "This model response format is not implemented."),
+    "AI_INFER_EMPTY": (502, "The model returned no text."),
+    "AI_INFER_PROTOCOL": (502, "The model returned an unsupported response."),
+    "AI_INFER_TOO_LARGE": (413, "The model response exceeds the 65536-byte limit."),
+    "AI_INFER_TIMEOUT": (504, "The model request exceeded its time limit."),
+    "AI_INFER_UNAVAILABLE": (502, "The model request failed."),
 }
 
 
