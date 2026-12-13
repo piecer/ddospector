@@ -11,8 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from aiddos.api import mcp_broker
+from aiddos.api.errors import DraftError
 
 SEEN = []
+SEEN_PATHS = []
 FRAMING = {"mode": "json"}
 SERVER_INFO: dict[str, object] = {"value": {"name": "fixture-observer", "version": "1.0.0"}}
 CAPABILITIES: dict[str, object] = {"value": {"tools": {"listChanged": False}}}
@@ -22,6 +24,9 @@ TOOLS_RESULT: dict[str, object] = {
         "description": "read only",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     }]}
+}
+TOOL_CALL_RESULT: dict[str, object] = {
+    "value": {"content": [{"type": "text", "text": "counter=0"}], "isError": False}
 }
 INITIALIZED_STATUS = {"value": 202}
 INITIALIZED_BODY = {"value": b""}
@@ -38,6 +43,7 @@ class FixtureServer(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length))
         SEEN.append(body.get("method"))
+        SEEN_PATHS.append(self.path)
         if body.get("method") == "initialize":
             result = {
                 "protocolVersion": "2024-11-05",
@@ -53,8 +59,10 @@ class FixtureServer(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        else:
+        elif body.get("method") == "tools/list":
             result = TOOLS_RESULT["value"]
+        else:
+            result = TOOL_CALL_RESULT["value"]
         response_id = body.get("id") if RESPONSE_ID["value"] is None else RESPONSE_ID["value"]
         payload = json.dumps({"jsonrpc": "2.0", "id": response_id, "result": result}).encode()
         framing = FRAMING["mode"]
@@ -81,11 +89,16 @@ def endpoint():
         "description": "read only",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     }]}
+    TOOL_CALL_RESULT["value"] = {
+        "content": [{"type": "text", "text": "counter=0"}],
+        "isError": False,
+    }
     INITIALIZED_STATUS["value"] = 202
     INITIALIZED_BODY["value"] = b""
     INITIALIZED_CONTENT_TYPE["value"] = None
     SESSION_ID["value"] = None
     RESPONSE_ID["value"] = None
+    SEEN_PATHS.clear()
     server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -121,9 +134,614 @@ def register(client, endpoint_value):
 
 
 def connect(client, server, decision, confirmation):
-    return client.post(f"/api/v1/mcp/servers/{server['id']}/connect",
-                       json={"server_id": server["id"], "decision": decision,
-                             "confirmed_decision_sha256": confirmation})
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        json={"server_id": server["id"], "decision": decision},
+    )
+    if validated.status_code != 200:
+        return validated
+    receipt = client.post(
+        f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-1"},
+    )
+    token = receipt.json().get("confirmation_token", "invalid-token")
+    if confirmation != hashlib.sha256(mcp_broker.canonical(decision)).hexdigest():
+        token = "invalid-token"
+    return client.post(
+        f"/api/v1/mcp/servers/{server['id']}/connect",
+        json={"server_id": server["id"], "decision": decision,
+              "confirmation_token": token},
+    )
+
+
+def validated_connect(client, server, decision, *, confirmed_by="operator-1"):
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        json={"server_id": server["id"], "decision": decision},
+    )
+    assert validated.status_code == 200, validated.json()
+    confirmation = client.post(
+        f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
+        json={"confirmed": True, "confirmed_by": confirmed_by},
+    )
+    assert confirmation.status_code == 200, confirmation.json()
+    return client.post(
+        f"/api/v1/mcp/servers/{server['id']}/connect",
+        json={
+            "server_id": server["id"],
+            "decision": decision,
+            "confirmation_token": confirmation.json()["confirmation_token"],
+        },
+    )
+
+
+def confirmed_tool_call(client, server, endpoint, *, arguments=None):
+    decision = {
+        "schema_version": 1,
+        "kind": "MCP_TOOL_CALL",
+        "server_id": server["id"],
+        "endpoint": endpoint,
+        "tool_name": "read_counter",
+        "arguments": arguments or {},
+        "confirmed_by": "operator-1",
+        "confirmed_unix_ms": int(time.time_ns() // 1_000_000),
+    }
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/validate",
+        json={"server_id": server["id"], "decision": decision},
+    )
+    assert validated.status_code == 200
+    receipt = client.post(
+        f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-1"},
+    ).json()
+    return decision, receipt["confirmation_token"]
+
+
+def test_direct_validation_then_operator_confirmation_replaces_manual_hash(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, _ = document(server["id"], endpoint)
+    SEEN.clear()
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        json={"server_id": server["id"], "decision": decision},
+    )
+    assert validated.status_code == 200
+    assert validated.json()["status"] == "VALIDATED"
+    assert validated.json()["summary"] == {
+        "server_id": server["id"],
+        "endpoint": endpoint,
+        "discovery_only": True,
+        "requests_planned": 3,
+    }
+    assert SEEN == []
+
+    confirmation = client.post(
+        f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-1"},
+    )
+    assert confirmation.status_code == 200
+    response = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/connect",
+        json={
+            "server_id": server["id"],
+            "decision": decision,
+            "confirmation_token": confirmation.json()["confirmation_token"],
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "CONNECTED"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+    replay = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/connect",
+        json={
+            "server_id": server["id"],
+            "decision": decision,
+            "confirmation_token": confirmation.json()["confirmation_token"],
+        },
+    )
+    assert replay.status_code == 409
+    assert replay.json()["code"] == "OPERATOR_CONFIRMATION_INVALID"
+
+
+def test_confirmed_endpoint_path_is_preserved_byte_for_byte(client, endpoint, monkeypatch):
+    endpoint_with_slash = endpoint + "/"
+    server = register(client, endpoint_with_slash)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, confirmation = document(server["id"], endpoint_with_slash)
+    SEEN.clear()
+    SEEN_PATHS.clear()
+
+    response = connect(client, server, decision, confirmation)
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["endpoint"] == endpoint_with_slash
+    assert SEEN_PATHS == ["/mcp/", "/mcp/", "/mcp/"]
+
+
+def test_pre_effect_store_failure_does_not_consume_connection_token(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, _ = document(server["id"], endpoint)
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        json={"server_id": server["id"], "decision": decision},
+    ).json()
+    token = client.post(
+        f"/api/v1/operator-confirmations/{validated['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-1"},
+    ).json()["confirmation_token"]
+    actual = mcp_broker._stored_server
+    failed = {"value": False}
+
+    def unavailable_once(store, server_id):
+        if not failed["value"]:
+            failed["value"] = True
+            raise DraftError("MCP_SERVER_NOT_FOUND")
+        return actual(store, server_id)
+
+    monkeypatch.setattr(mcp_broker, "_stored_server", unavailable_once)
+    body = {"server_id": server["id"], "decision": decision, "confirmation_token": token}
+    refused = client.post(f"/api/v1/mcp/servers/{server['id']}/connect", json=body)
+    assert refused.json()["code"] == "MCP_SERVER_NOT_FOUND"
+    SEEN.clear()
+
+    retried = client.post(f"/api/v1/mcp/servers/{server['id']}/connect", json=body)
+
+    assert retried.status_code == 200, retried.json()
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_pre_effect_resolution_failure_does_not_consume_connection_token(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, _ = document(server["id"], endpoint)
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        json={"server_id": server["id"], "decision": decision},
+    ).json()
+    token = client.post(
+        f"/api/v1/operator-confirmations/{validated['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-1"},
+    ).json()["confirmation_token"]
+    actual = mcp_broker.resolved_target
+    failed = {"value": False}
+
+    def unavailable_once(*args, **kwargs):
+        if not failed["value"]:
+            failed["value"] = True
+            raise DraftError("MCP_UNAVAILABLE")
+        return actual(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_broker, "resolved_target", unavailable_once)
+    body = {"server_id": server["id"], "decision": decision, "confirmation_token": token}
+    SEEN.clear()
+
+    refused = client.post(f"/api/v1/mcp/servers/{server['id']}/connect", json=body)
+
+    assert refused.status_code == 502
+    assert refused.json()["code"] == "MCP_UNAVAILABLE"
+    assert SEEN == []
+
+    retried = client.post(f"/api/v1/mcp/servers/{server['id']}/connect", json=body)
+
+    assert retried.status_code == 200, retried.json()
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_connection_uses_one_pre_effect_decision_time_check(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, _ = document(server["id"], endpoint)
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        json={"server_id": server["id"], "decision": decision},
+    ).json()
+    token = client.post(
+        f"/api/v1/operator-confirmations/{validated['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-1"},
+    ).json()["confirmation_token"]
+    checks = {"count": 0}
+
+    def boundary_clock():
+        checks["count"] += 1
+        age_ms = 3_600_000 if checks["count"] == 1 else 3_600_001
+        return (decision["confirmed_unix_ms"] + age_ms) * 1_000_000
+
+    monkeypatch.setattr(mcp_broker.time, "time_ns", boundary_clock)
+    SEEN.clear()
+    response = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/connect",
+        json={
+            "server_id": server["id"],
+            "decision": decision,
+            "confirmation_token": token,
+        },
+    )
+
+    assert response.status_code == 200, response.json()
+    assert checks["count"] == 1
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_mcp_invalid_unicode_maps_to_context_specific_errors(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    SEEN.clear()
+
+    connect_decision, _ = document(server["id"], endpoint)
+    connect_decision["confirmed_by"] = "\ud800"
+    invalid_connect = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        content=json.dumps({
+            "server_id": server["id"], "decision": connect_decision,
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert invalid_connect.status_code == 422
+    assert invalid_connect.json()["code"] == "MCP_DECISION_INVALID"
+
+    tool_decision = {
+        "schema_version": 1,
+        "kind": "MCP_TOOL_CALL",
+        "server_id": server["id"],
+        "endpoint": endpoint,
+        "tool_name": "read_counter",
+        "arguments": {"value": "\ud800"},
+        "confirmed_by": "operator-1",
+        "confirmed_unix_ms": int(time.time_ns() // 1_000_000),
+    }
+    invalid_tool = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/validate",
+        content=json.dumps({
+            "server_id": server["id"], "decision": tool_decision,
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert invalid_tool.status_code == 422
+    assert invalid_tool.json()["code"] == "MCP_TOOL_CALL_INVALID"
+    assert SEEN == []
+
+
+def test_mcp_discovery_invalid_unicode_is_protocol_error(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, _ = document(server["id"], endpoint)
+
+    SERVER_INFO["value"] = {"name": "\ud800", "version": "1.0.0"}
+    SEEN.clear()
+    invalid_info = validated_connect(client, server, decision)
+    assert invalid_info.status_code == 502
+    assert invalid_info.json()["code"] == "MCP_PROTOCOL"
+    assert SEEN == ["initialize"]
+
+    SERVER_INFO["value"] = {"name": "fixture-observer", "version": "1.0.0"}
+    TOOLS_RESULT["value"] = {"tools": [{
+        "name": "read_counter",
+        "inputSchema": {
+            "type": "object",
+            "title": "\ud800",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    }]}
+    decision["confirmed_unix_ms"] = int(time.time_ns() // 1_000_000)
+    SEEN.clear()
+    invalid_schema = validated_connect(client, server, decision)
+    assert invalid_schema.status_code == 502
+    assert invalid_schema.json()["code"] == "MCP_PROTOCOL"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_operator_confirmed_tool_call_uses_actual_server_result(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision = {
+        "schema_version": 1,
+        "kind": "MCP_TOOL_CALL",
+        "server_id": server["id"],
+        "endpoint": endpoint,
+        "tool_name": "read_counter",
+        "arguments": {},
+        "confirmed_by": "operator-1",
+        "confirmed_unix_ms": int(time.time_ns() // 1_000_000),
+    }
+    SEEN.clear()
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/validate",
+        json={"server_id": server["id"], "decision": decision},
+    )
+    assert validated.status_code == 200, validated.json()
+    assert validated.json()["summary"] == {
+        "server_id": server["id"],
+        "endpoint": endpoint,
+        "tool_name": "read_counter",
+        "arguments": {},
+        "requests_planned": 4,
+    }
+    assert SEEN == []
+    confirmation = client.post(
+        f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-1"},
+    ).json()
+    response = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={
+            "server_id": server["id"],
+            "decision": decision,
+            "confirmation_token": confirmation["confirmation_token"],
+        },
+    )
+    assert response.status_code == 200, response.json()
+    assert response.json() == {
+        "status": "CALLED",
+        "endpoint": endpoint,
+        "tool_name": "read_counter",
+        "result": TOOL_CALL_RESULT["value"],
+        "requests_made": 4,
+        "source": "ACTUAL_SERVER_RESPONSE",
+        "authority": "OPERATOR_CONFIRMED_TOOL_CALL",
+        "device_control": "OPERATOR_CONFIRMED",
+    }
+    assert SEEN == [
+        "initialize", "notifications/initialized", "tools/list", "tools/call"
+    ]
+
+
+def test_tool_validation_preserves_the_full_admitted_argument_boundary(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    arguments = {"value": ""}
+    arguments["value"] = "x" * (16384 - len(mcp_broker.canonical(arguments)))
+    assert len(mcp_broker.canonical(arguments)) == 16384
+    decision = {
+        "schema_version": 1,
+        "kind": "MCP_TOOL_CALL",
+        "server_id": server["id"],
+        "endpoint": endpoint,
+        "tool_name": "read_counter",
+        "arguments": arguments,
+        "confirmed_by": "operator-1",
+        "confirmed_unix_ms": int(time.time_ns() // 1_000_000),
+    }
+
+    accepted = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/validate",
+        json={"server_id": server["id"], "decision": decision},
+    )
+
+    assert accepted.status_code == 200, accepted.json()
+    assert accepted.json()["summary"]["arguments"] == arguments
+
+    decision["arguments"] = {"value": arguments["value"] + "x"}
+    refused = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/validate",
+        json={"server_id": server["id"], "decision": decision},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "MCP_TOOL_CALL_INVALID"
+
+
+def test_tool_call_fails_closed_on_schema_constraints_and_incomplete_result(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    invalid_decision = {
+        "schema_version": 1,
+        "kind": "MCP_TOOL_CALL",
+        "server_id": server["id"],
+        "endpoint": endpoint,
+        "tool_name": "read_counter",
+        "arguments": {},
+        "confirmed_by": "operator-1",
+        "confirmed_unix_ms": int(time.time_ns() // 1_000_000),
+    }
+    SEEN.clear()
+    invalid = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={
+            "server_id": server["id"],
+            "decision": invalid_decision,
+            "confirmation_token": "not-a-confirmation-token",
+        },
+    )
+    assert invalid.status_code == 409
+    assert invalid.json()["code"] == "OPERATOR_CONFIRMATION_INVALID"
+    assert SEEN == []
+
+    TOOLS_RESULT["value"] = {"tools": [{
+        "name": "read_counter",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"mode": {"type": "string", "enum": ["read"]}},
+            "required": ["mode"],
+            "additionalProperties": False,
+        },
+    }]}
+    decision, token = confirmed_tool_call(
+        client, server, endpoint, arguments={"mode": "write"}
+    )
+    SEEN.clear()
+    refused = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "MCP_TOOL_CALL_INVALID"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+    for invalid_unique_items in (0, 1, 0.0, 1.0):
+        TOOLS_RESULT["value"] = {"tools": [{
+            "name": "read_counter",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "values": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "uniqueItems": invalid_unique_items,
+                    },
+                },
+                "required": ["values"],
+                "additionalProperties": False,
+            },
+        }]}
+        malformed_decision, malformed_token = confirmed_tool_call(
+            client, server, endpoint, arguments={"values": [1, 1]}
+        )
+        SEEN.clear()
+        malformed_schema = client.post(
+            f"/api/v1/mcp/servers/{server['id']}/tools/call",
+            json={
+                "server_id": server["id"],
+                "decision": malformed_decision,
+                "confirmation_token": malformed_token,
+            },
+        )
+        assert malformed_schema.status_code == 422
+        assert malformed_schema.json()["code"] == "MCP_TOOL_CALL_INVALID"
+        assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+    TOOLS_RESULT["value"] = {"tools": [{
+        "name": "read_counter",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "values": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "uniqueItems": True,
+                },
+            },
+            "required": ["values"],
+            "additionalProperties": False,
+        },
+    }]}
+    duplicate_decision, duplicate_token = confirmed_tool_call(
+        client, server, endpoint, arguments={"values": [1, 1.0]}
+    )
+    SEEN.clear()
+    duplicate_numbers = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={
+            "server_id": server["id"],
+            "decision": duplicate_decision,
+            "confirmation_token": duplicate_token,
+        },
+    )
+    assert duplicate_numbers.status_code == 422
+    assert duplicate_numbers.json()["code"] == "MCP_TOOL_CALL_INVALID"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+    TOOLS_RESULT["value"] = {"tools": [{
+        "name": "read_counter",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"mode": {"type": "string", "const": "write"}},
+            "required": ["mode"],
+            "additionalProperties": False,
+        },
+    }]}
+    SEEN.clear()
+    retried = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert retried.status_code == 200
+    assert SEEN == [
+        "initialize", "notifications/initialized", "tools/list", "tools/call"
+    ]
+
+    TOOLS_RESULT["value"] = {"tools": [{
+        "name": "read_counter",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"optional": {"type": "string", "pattern": "^x$"}},
+            "additionalProperties": False,
+        },
+    }]}
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    SEEN.clear()
+    unsupported = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert unsupported.status_code == 422
+    assert unsupported.json()["code"] == "MCP_TOOL_CALL_INVALID"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+    TOOLS_RESULT["value"] = {"tools": [{
+        "name": "read_counter",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    }]}
+    TOOL_CALL_RESULT["value"] = {}
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    SEEN.clear()
+    uncertain = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert uncertain.status_code == 503
+    assert uncertain.json()["code"] == "MCP_TOOL_EFFECT_UNKNOWN"
+    assert SEEN == [
+        "initialize", "notifications/initialized", "tools/list", "tools/call"
+    ]
+
+    TOOL_CALL_RESULT["value"] = {
+        "content": [{"type": "text", "text": "\ud800"}],
+        "isError": False,
+    }
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    SEEN.clear()
+    malformed_unicode = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert malformed_unicode.status_code == 503
+    assert malformed_unicode.json()["code"] == "MCP_TOOL_EFFECT_UNKNOWN"
+    assert SEEN == [
+        "initialize", "notifications/initialized", "tools/list", "tools/call"
+    ]
+
+    TOOL_CALL_RESULT["value"] = {
+        "content": [{
+            "type": "text",
+            "text": "ok",
+            "annotations": {"audience": ["\ud800"]},
+        }],
+        "isError": False,
+    }
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    SEEN.clear()
+    malformed_annotation = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert malformed_annotation.status_code == 503
+    assert malformed_annotation.json()["code"] == "MCP_TOOL_EFFECT_UNKNOWN"
+    assert SEEN == [
+        "initialize", "notifications/initialized", "tools/list", "tools/call"
+    ]
 
 
 def test_closed_authority_denies_before_any_storage_or_network_read(client, state_path, endpoint):
@@ -157,14 +775,13 @@ def test_path_server_must_match_the_envelope_before_any_request(client, endpoint
     server = register(client, endpoint)
     monkeypatch.undo()
     monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
-    decision, confirmation = document(server["id"], endpoint)
+    decision, _ = document(server["id"], endpoint)
     SEEN.clear()
     response = client.post(
-        "/api/v1/mcp/servers/different-server/connect",
+        "/api/v1/mcp/servers/different-server/validate",
         json={
             "server_id": server["id"],
             "decision": decision,
-            "confirmed_decision_sha256": confirmation,
         },
     )
     assert response.status_code == 409
@@ -374,7 +991,7 @@ def test_unconfirmed_decision_reaches_no_server_under_authority(client, endpoint
     SEEN.clear()
     response = connect(client, server, decision, "a" * 64)
     assert response.status_code == 409
-    assert response.json()["code"] == "MCP_DECISION_NOT_CONFIRMED"
+    assert response.json()["code"] == "OPERATOR_CONFIRMATION_INVALID"
     assert SEEN == []
 
 
@@ -390,13 +1007,13 @@ def test_decision_for_another_endpoint_is_not_permission(client, endpoint, monke
     assert SEEN == []
 
 
-def test_tool_invocation_stays_denied_under_authority(client, endpoint, monkeypatch):
+def test_unconfirmed_tool_invocation_is_refused_under_authority(client, endpoint, monkeypatch):
     server = register(client, endpoint)
     monkeypatch.undo()
     monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
     SEEN.clear()
     response = client.post(f"/api/v1/mcp/servers/{server['id']}/tools/call",
                            json={"name": "read_counter"})
-    assert response.status_code == 409
-    assert response.json()["code"] == "MCP_TOOL_CALL_NOT_AVAILABLE"
+    assert response.status_code == 422
+    assert response.json()["code"] == "MCP_TOOL_CALL_INVALID"
     assert SEEN == []

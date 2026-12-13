@@ -19,6 +19,7 @@ from .chat_runtime import ChatRuntime
 from .chat_tool_routes import tool_router
 from .construction import serialized
 from .dev_access import development_access
+from .encoding import strict_json
 from .errors import DraftError, error_response
 from .evidence import evidence_router
 from .models import (
@@ -37,6 +38,7 @@ from .models import (
     Target,
     TargetInput,
 )
+from .operator_confirmation import ConfirmationRegistry
 from .preview import preview_context
 from .runs import runs_router
 from .scenario_store import ScenarioStore
@@ -73,6 +75,7 @@ def create_app(*, state_path: str | Path | None = None) -> FastAPI:
 @serialized
 def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
     chat = ChatRuntime(store, scenarios)
+    confirmations = ConfirmationRegistry()
 
     @asynccontextmanager
     async def combined_lifespan(app):
@@ -183,11 +186,57 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
             raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
         body = await request.body()
         return await _bounded(MCP_OUTBOUND, "MCP_OUTBOUND_BUSY", mcp_broker.handle,
-                              store, body, server_id)
+                              store, body, server_id, confirmations)
+
+    @application.post("/api/v1/mcp/servers/{server_id}/validate")
+    async def mcp_validate(server_id: str, request: Request):
+        if not runtime.admitted("DDOSPECTOR_MCP_OUTBOUND"):
+            raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
+        body = await request.body()
+        return await run_in_threadpool(
+            mcp_broker.validate_connect, store, body, server_id, confirmations
+        )
+
+    @application.post("/api/v1/operator-confirmations/{validation_id}")
+    async def operator_confirm(validation_id: str, request: Request):
+        body = await request.body()
+        if len(body) > 1024:
+            raise DraftError("OPERATOR_CONFIRMATION_INVALID")
+        try:
+            value = strict_json(body)
+        except (ValueError, RecursionError, UnicodeError):
+            raise DraftError("OPERATOR_CONFIRMATION_INVALID") from None
+        if not isinstance(value, dict) or set(value) != {"confirmed", "confirmed_by"}:
+            raise DraftError("OPERATOR_CONFIRMATION_INVALID")
+        return confirmations.confirm(
+            validation_id,
+            confirmed=value["confirmed"],
+            confirmed_by=value["confirmed_by"],
+        )
+
+    @application.post("/api/v1/mcp/servers/{server_id}/tools/validate")
+    async def mcp_tool_validate(server_id: str, request: Request):
+        if not runtime.admitted("DDOSPECTOR_MCP_OUTBOUND"):
+            raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
+        body = await request.body()
+        return await run_in_threadpool(
+            mcp_broker.validate_tool_call, store, body, server_id, confirmations
+        )
 
     @application.post("/api/v1/mcp/servers/{server_id}/tools/call")
-    def deny_mcp_tool_call(server_id: str):
-        return error_response("MCP_TOOL_CALL_NOT_AVAILABLE")
+    async def mcp_tool_call(server_id: str, request: Request):
+        if not runtime.admitted("DDOSPECTOR_MCP_OUTBOUND"):
+            raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
+        body = await request.body()
+        return await _bounded(
+            MCP_OUTBOUND,
+            "MCP_OUTBOUND_BUSY",
+            mcp_broker.handle_tool_call,
+            store,
+            body,
+            server_id,
+            confirmations,
+        )
 
     @application.post("/api/v1/live/preflight")
     async def live_preflight(request: Request):
@@ -195,6 +244,13 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
             raise DraftError("LIVE_NOT_AVAILABLE")
         body = await request.body()
         return await _bounded(LIVE_OUTBOUND, "LIVE_BUSY", live_api.preflight, body)
+
+    @application.post("/api/v1/live/validate")
+    async def live_validate(request: Request):
+        if not runtime.admitted("DDOSPECTOR_LIVE_OUTBOUND"):
+            raise DraftError("LIVE_NOT_AVAILABLE")
+        body = await request.body()
+        return await run_in_threadpool(live_api.validate_execution, body, confirmations)
 
     @application.delete("/api/v1/live/preflight/{state_ref}")
     async def discard_live_preflight(state_ref: str, request: Request):
@@ -214,7 +270,7 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
         if not runtime.admitted("DDOSPECTOR_LIVE_OUTBOUND"):
             raise DraftError("LIVE_NOT_AVAILABLE")
         body = await request.body()
-        return await _bounded(LIVE_OUTBOUND, "LIVE_BUSY", live_api.execute, body)
+        return await _bounded(LIVE_OUTBOUND, "LIVE_BUSY", live_api.execute, body, confirmations)
 
     @application.post("/api/v1/agent/execute")
     def deny_agent_execution():

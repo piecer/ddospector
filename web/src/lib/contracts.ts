@@ -43,7 +43,22 @@ export type McpConnectDecision = {
 export type McpConnectInput = {
   server_id: string;
   decision: McpConnectDecision;
-  confirmed_decision_sha256: string;
+  confirmation_token: string;
+};
+export type OperatorValidation = {
+  status: "VALIDATED";
+  validation_id: string;
+  kind: string;
+  summary: Record<string, unknown>;
+  expires_unix_ms: number;
+  confirmation_required: true;
+};
+export type OperatorConfirmation = {
+  status: "CONFIRMED";
+  kind: string;
+  confirmation_token: string;
+  confirmed_by: string;
+  expires_unix_ms: number;
 };
 export type McpConnectResult = {
   status: "CONNECTED";
@@ -56,6 +71,26 @@ export type McpConnectResult = {
   source: "ACTUAL_SERVER_RESPONSE";
   authority: "OPERATOR_CONFIRMED_CONNECTION";
   device_control: "NOT_IMPLEMENTED";
+};
+export type McpToolCallDecision = {
+  schema_version: 1;
+  kind: "MCP_TOOL_CALL";
+  server_id: string;
+  endpoint: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  confirmed_by: string;
+  confirmed_unix_ms: number;
+};
+export type McpToolCallResult = {
+  status: "CALLED";
+  endpoint: string;
+  tool_name: string;
+  result: Record<string, unknown>;
+  requests_made: 4;
+  source: "ACTUAL_SERVER_RESPONSE";
+  authority: "OPERATOR_CONFIRMED_TOOL_CALL";
+  device_control: "OPERATOR_CONFIRMED";
 };
 export type TrafficProfile = {
   id: string;
@@ -125,7 +160,10 @@ export type WorkspaceSnapshot = {
     draft_editing: boolean;
     context_preview: boolean;
     live_execution: boolean;
+    test_load: boolean;
+    deterministic_verdict: boolean;
     mcp_connect: boolean;
+    mcp_tool_call: boolean;
     llm_inference: boolean;
   };
 };

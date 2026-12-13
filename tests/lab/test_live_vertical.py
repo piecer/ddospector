@@ -11,7 +11,7 @@ import pytest
 from authority_support import arguments, document
 from live_support import SITE, canonical, gate, instrument, policy, service_profile
 
-from aiddos.lab import live, live_gate, session
+from aiddos.lab import live, live_gate, session, test_load
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -60,12 +60,15 @@ def refuse(code, call):
     return caught.value
 
 
-def run(owner, raw, confirmation, *, gate_inputs, acceptance=None, policy_value=None):
+def run(owner, raw, confirmation, *, gate_inputs, acceptance=None, policy_value=None,
+        test_load_plan=None, verdict_plan=None):
     raw_gate, digest = gate_inputs
     return live.run_vertical(owner, raw_profile=raw, gate_raw=raw_gate,
                              confirmed_gate_sha256=digest, site_binding=dict(SITE),
                              policy=policy_value or policy(),
-                             instrument_acceptance=acceptance)
+                             instrument_acceptance=acceptance,
+                             test_load_plan=test_load_plan,
+                             verdict_plan=verdict_plan)
 
 
 def leaves(tmp_path):
@@ -190,11 +193,236 @@ def test_acceptance_alone_never_manufactures_traffic(fixture_server, tmp_path):
             owner.close()
         stages = {s["stage"]: s["outcome"] for s in result["stages"]}
         assert stages["SENSOR_PREP"] == "INSTRUMENT_ACCEPTED"
-        assert stages["TEST_LOAD"] == "TRANSMITTER_NOT_IMPLEMENTED"
+        assert stages["TEST_LOAD"] == "TEST_LOAD_NOT_REQUESTED"
         assert result["test_load_generated"] == 0
         assert handler.seen == [("GET", "/baseline", "localhost")]
         # Acceptance is data supplied by the operator; it is not a budget credit.
         assert result["budget"]["spends"] == {"BASELINE": 1}
+
+
+def test_confirmed_test_load_and_deterministic_verdict_use_actual_responses(
+        fixture_server, tmp_path):
+    with fixture_server({"mode": "plain", "status": 200, "body": b"ok"}) as (server, handler):
+        raw, confirmation = service_profile(
+            server.server_address[1], body=b"ok", max_attempts=3,
+            overall_timeout_ms=10000,
+        )
+        owner = session.SessionOwner.admit(raw, confirmation, str(tmp_path),
+                                          **arguments(document(raw, str(tmp_path))))
+        service_policy = dict(policy(), evidence_requirements=["service_probe"])
+        try:
+            result = run(
+                owner,
+                raw,
+                confirmation,
+                gate_inputs=gate(
+                    owned_targets=["127.0.0.1"], approved_total_requests=3
+                ),
+                acceptance=instrument(),
+                policy_value=service_policy,
+                test_load_plan={
+                    "schema_version": 1,
+                    "kind": "TEST_LOAD_PLAN",
+                    "requests": 2,
+                    "interval_ms": 1000,
+                },
+                verdict_plan={
+                    "schema_version": 1,
+                    "kind": "DETERMINISTIC_VERDICT_PLAN",
+                    "enabled": True,
+                    "scope": "SERVICE_PROBE_ONLY",
+                },
+            )
+        finally:
+            owner.close()
+        stages = {s["stage"]: s for s in result["stages"]}
+        assert handler.seen == [
+            ("GET", "/baseline", "localhost"),
+            ("GET", "/baseline", "localhost"),
+            ("GET", "/baseline", "localhost"),
+        ]
+        assert stages["TEST_LOAD"]["outcome"] == "TEST_LOAD_COMPLETED"
+        assert stages["TEST_LOAD"]["load_generated"] == 2
+        assert stages["COLLECTION"]["outcome"] == "SERVICE_PROBE_COLLECTED"
+        assert stages["VERDICT"]["outcome"] == "SATISFIED"
+        assert result["test_load_generated"] == 2
+        assert result["defense_verdict"] == "SERVICE_PROBE_SATISFIED"
+        assert result["verdict_authority"] == "DETERMINISTIC_RULE_ENGINE"
+        assert result["budget"]["spent"] == 3
+        assert result["budget"]["remaining"] == 0
+        assert result["budget"]["spends"] == {"BASELINE": 1, "TEST_LOAD": 2}
+        assert (tmp_path / "test-load-result.json").is_file()
+        retained = json.loads((tmp_path / "test-load-result.json").read_bytes())
+        assert retained["schema_version"] == 2
+        assert stages["TEST_LOAD"]["test_load_result_sha256"] == hashlib.sha256(
+            canonical(retained)
+        ).hexdigest()
+
+
+def test_test_load_never_reports_completed_after_terminal_session_failure(
+        fixture_server, tmp_path, monkeypatch):
+    with fixture_server({"mode": "plain", "status": 200, "body": b"ok"}) as (server, _):
+        raw, confirmation = service_profile(
+            server.server_address[1], body=b"ok", max_attempts=1,
+            overall_timeout_ms=10000,
+        )
+        owner = session.SessionOwner.admit(raw, confirmation, str(tmp_path),
+                                          **arguments(document(raw, str(tmp_path))))
+        original = session.SessionOwner._attempt_check
+        calls = {"value": 0}
+
+        def expire_after_callback(current, permit):
+            calls["value"] += 1
+            if calls["value"] == 2:
+                raise session.SessionError("EXPIRED")
+            return original(current, permit)
+
+        monkeypatch.setattr(session.SessionOwner, "_attempt_check", expire_after_callback)
+        try:
+            result = test_load.execute(owner, requests=1, interval_ms=1000)
+        finally:
+            owner.close()
+        assert result["requests_executed"] == 1
+        assert result["successful_requests"] == 1
+        assert result["outcome"] == "EXPIRED"
+
+
+def test_zero_request_test_load_does_not_mint_a_service_verdict(
+        fixture_server, tmp_path, monkeypatch):
+    with fixture_server({"mode": "plain", "status": 200, "body": b"ok"}) as (server, _):
+        raw, confirmation = service_profile(
+            server.server_address[1], body=b"ok", max_attempts=2,
+            overall_timeout_ms=10000,
+        )
+        owner = session.SessionOwner.admit(raw, confirmation, str(tmp_path),
+                                          **arguments(document(raw, str(tmp_path))))
+        monkeypatch.setattr(test_load, "execute", lambda *_args, **_kwargs: {
+            "schema_version": 2,
+            "kind": "TEST_LOAD_RESULT",
+            "outcome": "TEST_LOAD_WINDOW_EXHAUSTED",
+            "requests_planned": 1,
+            "requests_executed": 0,
+            "successful_requests": 0,
+            "interval_ms": 1000,
+            "measurement_source": "NO_RESPONSE_OBSERVED",
+        })
+        try:
+            result = run(
+                owner,
+                raw,
+                confirmation,
+                gate_inputs=gate(
+                    owned_targets=["127.0.0.1"], approved_total_requests=2
+                ),
+                acceptance=instrument(),
+                policy_value=dict(policy(), evidence_requirements=["service_probe"]),
+                test_load_plan={
+                    "schema_version": 1,
+                    "kind": "TEST_LOAD_PLAN",
+                    "requests": 1,
+                    "interval_ms": 1000,
+                },
+                verdict_plan={
+                    "schema_version": 1,
+                    "kind": "DETERMINISTIC_VERDICT_PLAN",
+                    "enabled": True,
+                    "scope": "SERVICE_PROBE_ONLY",
+                },
+            )
+        finally:
+            owner.close()
+        stages = {item["stage"]: item for item in result["stages"]}
+        assert stages["COLLECTION"]["outcome"] == "NO_INGRESS_RECORDS"
+        assert stages["VERDICT"]["outcome"] == "UNKNOWN"
+        assert result["defense_verdict"] is None
+        assert result["verdict_authority"] == "OPERATOR_APPROVAL_REQUIRED"
+
+
+@pytest.mark.parametrize("terminal_outcome", [
+    "TEST_LOAD_WINDOW_EXHAUSTED",
+    "EXPIRED",
+    "CANCELLED",
+    "SESSION_CLOSED",
+])
+def test_partial_terminal_test_load_does_not_mint_a_service_verdict(
+        fixture_server, tmp_path, monkeypatch, terminal_outcome):
+    with fixture_server({"mode": "plain", "status": 200, "body": b"ok"}) as (server, _):
+        raw, confirmation = service_profile(
+            server.server_address[1], body=b"ok", max_attempts=3,
+            overall_timeout_ms=10000,
+        )
+        owner = session.SessionOwner.admit(raw, confirmation, str(tmp_path),
+                                          **arguments(document(raw, str(tmp_path))))
+        monkeypatch.setattr(test_load, "execute", lambda *_args, **_kwargs: {
+            "schema_version": 2,
+            "kind": "TEST_LOAD_RESULT",
+            "outcome": terminal_outcome,
+            "requests_planned": 2,
+            "requests_executed": 1,
+            "successful_requests": 1,
+            "interval_ms": 1000,
+            "measurement_source": "ACTUAL_SERVICE_RESPONSE",
+        })
+        try:
+            result = run(
+                owner,
+                raw,
+                confirmation,
+                gate_inputs=gate(
+                    owned_targets=["127.0.0.1"], approved_total_requests=3
+                ),
+                acceptance=instrument(),
+                policy_value=dict(policy(), evidence_requirements=["service_probe"]),
+                test_load_plan={
+                    "schema_version": 1,
+                    "kind": "TEST_LOAD_PLAN",
+                    "requests": 2,
+                    "interval_ms": 1000,
+                },
+                verdict_plan={
+                    "schema_version": 1,
+                    "kind": "DETERMINISTIC_VERDICT_PLAN",
+                    "enabled": True,
+                    "scope": "SERVICE_PROBE_ONLY",
+                },
+            )
+        finally:
+            owner.close()
+        stages = {item["stage"]: item for item in result["stages"]}
+        assert stages["COLLECTION"]["coverage"] == "SERVICE_PROBE_PARTIAL"
+        assert stages["VERDICT"]["outcome"] == "UNKNOWN"
+        assert result["defense_verdict"] is None
+        assert result["verdict_authority"] == "OPERATOR_APPROVAL_REQUIRED"
+
+
+@pytest.mark.parametrize("policy_change", [
+    {"profile_id": "k6-http"},
+    {"ip_version": 6},
+    {"protocol": "UDP"},
+])
+def test_service_probe_verdict_rejects_an_inapplicable_policy(policy_change):
+    service_policy = dict(
+        policy(),
+        evidence_requirements=["service_probe"],
+        **policy_change,
+    )
+    with pytest.raises(live.LiveError) as caught:
+        live.validate_verdict_scope(
+            {
+                "schema_version": 1,
+                "kind": "DETERMINISTIC_VERDICT_PLAN",
+                "enabled": True,
+                "scope": "SERVICE_PROBE_ONLY",
+            },
+            {
+                "schema_version": 1,
+                "kind": "TEST_LOAD_PLAN",
+                "requests": 1,
+                "interval_ms": 1000,
+            },
+            service_policy,
+        )
+    assert caught.value.code == "VERDICT_PLAN_INVALID"
 
 
 def test_acceptance_mismatch_and_policy_shape_refusals(fixture_server, tmp_path):
@@ -222,6 +450,14 @@ def test_acceptance_mismatch_and_policy_shape_refusals(fixture_server, tmp_path)
                     now_ms=future_now,
                 ),
             )
+            for invalid_version in (True, 1.0):
+                malformed = dict(json.loads(instrument()), schema_version=invalid_version)
+                refuse(
+                    "INSTRUMENT_ACCEPTANCE_INVALID",
+                    lambda malformed=malformed: live.parse_instrument_acceptance(
+                        canonical(malformed), accepted_gate=accepted
+                    ),
+                )
             incomplete = dict(policy())
             del incomplete["protocol"]
             refuse("POLICY_SHAPE_INVALID",

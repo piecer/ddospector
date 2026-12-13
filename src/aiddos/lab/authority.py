@@ -134,3 +134,12 @@ def bind(grant, confirmation, profile_sha256, budget, directory, site_binding):
             or grant.profile_sha256 != profile_sha256 or dict(grant.budget) != budget
             or grant.directory != directory or grant.site != site):
         raise AuthorityError('AUTHORITY_MISMATCH')
+
+
+def validate_time(grant, now_ms):
+    if type(now_ms) is not int:
+        raise AuthorityError('INVALID_AUTHORITY')
+    if now_ms < grant.not_before_ms:
+        raise AuthorityError('AUTHORITY_NOT_YET_VALID')
+    if now_ms >= grant.expires_ms:
+        raise AuthorityError('EXPIRED')

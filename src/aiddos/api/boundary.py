@@ -12,15 +12,20 @@ import time
 from starlette.responses import Response
 
 from . import runtime
+from .ai_inference import REQUEST_BYTES as AI_INFERENCE_BODY_BYTES
 from .ai_probe import request_authority as probe_authority
 from .dev_access import DevelopmentAccess
 from .encoding import strict_json
 from .errors import DraftError, error_response
+from .live_api import MAX_REQUEST_BYTES as LIVE_BODY_BYTES
+from .mcp_broker import MAX_DECISION_BYTES as MCP_DECISION_BODY_BYTES
 
 LOCAL_ACCESS = DevelopmentAccess()
 MAX_BODY_BYTES = 256 * 1024
 MAX_BODY_FRAMES = 4096
 BODY_TIMEOUT_SECONDS = 5.0
+OPERATOR_CONFIRMATION_BODY_BYTES = 1024
+MCP_TOOL_BODY_BYTES = MCP_DECISION_BODY_BYTES + 16384
 # Shared by all app instances; no queued body readers or per-loop locks.
 _EVIDENCE_UPLOAD = threading.BoundedSemaphore(1)
 ALLOWED_ORIGINS = frozenset(
@@ -44,6 +49,7 @@ SECURITY_HEADERS = frozenset(
 DENIAL_PATHS = frozenset(
     {
         "/api/v1/live/preflight",
+        "/api/v1/live/validate",
         "/api/v1/runs",
         "/api/v1/agent/execute",
         "/api/v1/ai-settings/test",
@@ -53,10 +59,15 @@ DENIAL_PATHS = frozenset(
 AI_PROBE_PATHS = frozenset(
     {"/api/v1/ai-settings/test", "/api/v1/ai-settings/models"}
 )
-LIVE_PATHS = frozenset({"/api/v1/live/preflight", "/api/v1/runs"})
+LIVE_PATHS = frozenset({"/api/v1/live/preflight", "/api/v1/live/validate", "/api/v1/runs"})
 LIVE_DISCARD_PATH = re.compile(r"/api/v1/live/preflight/[^/]+")
 AI_INFERENCE_PATH = "/api/v1/ai/inference"
-MCP_CONNECT_PATH = re.compile(r"/api/v1/mcp/servers/[^/]+/connect")
+OPERATOR_CONFIRMATION_PATH = re.compile(r"/api/v1/operator-confirmations/[^/]+")
+MCP_DECISION_PATH = re.compile(r"/api/v1/mcp/servers/[^/]+/(?:connect|validate)")
+MCP_TOOL_PATH = re.compile(r"/api/v1/mcp/servers/[^/]+/tools/(?:validate|call)")
+MCP_OUTBOUND_PATH = re.compile(
+    r"/api/v1/mcp/servers/[^/]+/(?:connect|validate|tools/(?:validate|call))"
+)
 
 
 def denial_paths() -> frozenset[str]:
@@ -69,16 +80,24 @@ def denial_paths() -> frozenset[str]:
     return denied
 
 
+def denial_code(path: str) -> str | None:
+    if path == "/api/v1/agent/execute":
+        return "AGENT_EXECUTION_NOT_AVAILABLE"
+    if path in AI_PROBE_PATHS and not probe_authority().outbound_enabled:
+        return "AI_CONNECTION_NOT_AVAILABLE"
+    if (path in LIVE_PATHS or LIVE_DISCARD_PATH.fullmatch(path)) and not runtime.admitted(
+        "DDOSPECTOR_LIVE_OUTBOUND"
+    ):
+        return "LIVE_NOT_AVAILABLE"
+    if path == AI_INFERENCE_PATH and not runtime.admitted("DDOSPECTOR_AI_OUTBOUND"):
+        return "AI_INFER_NOT_AVAILABLE"
+    if MCP_OUTBOUND_PATH.fullmatch(path) and not runtime.admitted("DDOSPECTOR_MCP_OUTBOUND"):
+        return "MCP_CONNECTION_NOT_AVAILABLE"
+    return None
+
+
 def denial_precedes_grammar(path: str) -> bool:
-    if path in denial_paths():
-        return True
-    if LIVE_DISCARD_PATH.fullmatch(path):
-        return not runtime.admitted("DDOSPECTOR_LIVE_OUTBOUND")
-    if path == AI_INFERENCE_PATH:
-        return not runtime.admitted("DDOSPECTOR_AI_OUTBOUND")
-    if MCP_CONNECT_PATH.fullmatch(path):
-        return not runtime.admitted("DDOSPECTOR_MCP_OUTBOUND")
-    return False
+    return denial_code(path) is not None
 
 
 def checked_headers(scope: dict, access: DevelopmentAccess = LOCAL_ACCESS) -> dict[str, str]:
@@ -173,6 +192,10 @@ class DevelopmentBoundary:
                     },
                 )(scope, receive, protected_send)
                 return
+            if scope["method"] not in {"GET", "HEAD"}:
+                code = denial_code(scope["path"])
+                if code is not None:
+                    raise DraftError(code)
             downstream_receive = receive
             offline = scope["path"] == "/api/v1/offline-runs" or scope["path"].startswith(
                 "/api/v1/offline-runs/"
@@ -184,6 +207,16 @@ class DevelopmentBoundary:
                 raise DraftError("METHOD_NOT_ALLOWED")
             limit = 1024 if offline else MAX_BODY_BYTES
             excess = "RUN_BODY_TOO_LARGE" if offline else "BODY_TOO_LARGE"
+            if scope["path"] in LIVE_PATHS or LIVE_DISCARD_PATH.fullmatch(scope["path"]):
+                limit, excess = LIVE_BODY_BYTES, "LIVE_REQUEST_TOO_LARGE"
+            if OPERATOR_CONFIRMATION_PATH.fullmatch(scope["path"]):
+                limit, excess = OPERATOR_CONFIRMATION_BODY_BYTES, "OPERATOR_CONFIRMATION_INVALID"
+            if MCP_DECISION_PATH.fullmatch(scope["path"]):
+                limit, excess = MCP_DECISION_BODY_BYTES, "MCP_DECISION_TOO_LARGE"
+            if MCP_TOOL_PATH.fullmatch(scope["path"]):
+                limit, excess = MCP_TOOL_BODY_BYTES, "MCP_DECISION_TOO_LARGE"
+            if scope["path"] == AI_INFERENCE_PATH:
+                limit, excess = AI_INFERENCE_BODY_BYTES, "AI_INFER_REQUEST_TOO_LARGE"
             chat = scope["path"].startswith("/api/v1/chat/")
             if chat:
                 limit, excess = 32768, "CHAT_BODY_TOO_LARGE"

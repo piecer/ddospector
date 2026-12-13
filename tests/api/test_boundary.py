@@ -7,6 +7,62 @@ from aiddos.api.app import create_app
 
 TARGET = {"name": "Lab", "address": "localhost", "kind": "DUT"}
 LIMIT = 256 * 1024
+CAPABILITY_BODY_CASES = [
+    (
+        "/api/v1/operator-confirmations/validation-1",
+        1024,
+        None,
+        "OPERATOR_CONFIRMATION_INVALID",
+        409,
+        "operator_confirm",
+        {"confirmed": True, "confirmed_by": "operator"},
+    ),
+    (
+        "/api/v1/mcp/servers/server-1/connect",
+        4096,
+        "DDOSPECTOR_MCP_OUTBOUND",
+        "MCP_DECISION_TOO_LARGE",
+        413,
+        "mcp_connect",
+        {},
+    ),
+    (
+        "/api/v1/mcp/servers/server-1/validate",
+        4096,
+        "DDOSPECTOR_MCP_OUTBOUND",
+        "MCP_DECISION_TOO_LARGE",
+        413,
+        "mcp_validate",
+        {},
+    ),
+    (
+        "/api/v1/mcp/servers/server-1/tools/validate",
+        20480,
+        "DDOSPECTOR_MCP_OUTBOUND",
+        "MCP_DECISION_TOO_LARGE",
+        413,
+        "mcp_tool_validate",
+        {},
+    ),
+    (
+        "/api/v1/mcp/servers/server-1/tools/call",
+        20480,
+        "DDOSPECTOR_MCP_OUTBOUND",
+        "MCP_DECISION_TOO_LARGE",
+        413,
+        "mcp_tool_call",
+        {},
+    ),
+    (
+        "/api/v1/ai/inference",
+        65536,
+        "DDOSPECTOR_AI_OUTBOUND",
+        "AI_INFER_REQUEST_TOO_LARGE",
+        413,
+        "ai_infer",
+        {},
+    ),
+]
 
 
 @pytest.mark.parametrize(
@@ -125,7 +181,7 @@ def test_body_byte_boundary_is_inclusive(client, state_path):
     assert state_path.read_bytes() == before
 
 
-def asgi_request(app, chunks, headers, delay=0):
+def asgi_request(app, chunks, headers, delay=0, path="/api/v1/targets", method="POST"):
     messages = []
     reads = 0
 
@@ -149,10 +205,10 @@ def asgi_request(app, chunks, headers, delay=0):
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
-        "method": "POST",
+        "method": method,
         "scheme": "http",
-        "path": "/api/v1/targets",
-        "raw_path": b"/api/v1/targets",
+        "path": path,
+        "raw_path": path.encode("ascii"),
         "query_string": b"",
         "root_path": "",
         "headers": [(b"host", b"localhost"), (b"content-type", b"application/json"), *headers],
@@ -161,6 +217,172 @@ def asgi_request(app, chunks, headers, delay=0):
     }
     asyncio.run(app(scope, receive, send))
     return messages, reads
+
+
+@pytest.mark.parametrize(
+    "path,code",
+    [
+        ("/api/v1/live/preflight", "LIVE_NOT_AVAILABLE"),
+        ("/api/v1/live/validate", "LIVE_NOT_AVAILABLE"),
+        ("/api/v1/runs", "LIVE_NOT_AVAILABLE"),
+        ("/api/v1/mcp/servers/server-1/connect", "MCP_CONNECTION_NOT_AVAILABLE"),
+        ("/api/v1/mcp/servers/server-1/validate", "MCP_CONNECTION_NOT_AVAILABLE"),
+        ("/api/v1/mcp/servers/server-1/tools/validate", "MCP_CONNECTION_NOT_AVAILABLE"),
+        ("/api/v1/mcp/servers/server-1/tools/call", "MCP_CONNECTION_NOT_AVAILABLE"),
+    ],
+)
+def test_closed_outbound_authority_refuses_before_receiving_body(state_path, path, code):
+    messages, reads = asgi_request(
+        create_app(state_path=state_path),
+        [b"{" * 1024, b"must-not-be-read"],
+        [],
+        path=path,
+    )
+    body = b"".join(message.get("body", b"") for message in messages)
+    assert messages[0]["status"] == 409
+    assert json.loads(body)["code"] == code
+    assert reads == 0
+    assert not state_path.exists()
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/v1/live/preflight", "/api/v1/live/validate", "/api/v1/runs"],
+)
+def test_open_live_boundary_applies_capability_limit_before_json_grammar(
+        state_path, monkeypatch, path):
+    monkeypatch.setenv("DDOSPECTOR_LIVE_OUTBOUND", "1")
+    body = b"{" * 65537
+    messages, reads = asgi_request(
+        create_app(state_path=state_path),
+        [body, b"must-not-be-read"],
+        [(b"content-length", str(len(body)).encode())],
+        path=path,
+    )
+    payload = b"".join(message.get("body", b"") for message in messages)
+    assert messages[0]["status"] == 413
+    assert json.loads(payload)["code"] == "LIVE_REQUEST_TOO_LARGE"
+    assert reads == 0
+    assert not state_path.exists()
+
+
+def test_open_live_discard_boundary_accepts_exact_capability_limit(
+        client, monkeypatch):
+    from aiddos.api import live_api
+
+    monkeypatch.setenv("DDOSPECTOR_LIVE_OUTBOUND", "1")
+    monkeypatch.setattr(
+        live_api,
+        "discard",
+        lambda raw, state_ref: {"accepted": len(raw), "state_ref": state_ref},
+    )
+    encoded = b'{"state_ref":"state-1","st_dev":1,"st_ino":1}'
+    body = encoded + b" " * (65536 - len(encoded))
+
+    response = client.request(
+        "DELETE",
+        "/api/v1/live/preflight/state-1",
+        content=body,
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"accepted": 65536, "state_ref": "state-1"}
+
+
+@pytest.mark.parametrize(
+    "headers,chunks,expected_reads",
+    [
+        ([(b"content-length", b"65537")], [b"{" * 65537, b"must-not-be-read"], 0),
+        ([(b"transfer-encoding", b"chunked")], [b"{" * 65536, b"{", b"must-not-be-read"], 2),
+    ],
+)
+def test_open_live_discard_boundary_rejects_plus_one_before_handler(
+        state_path, monkeypatch, headers, chunks, expected_reads):
+    from aiddos.api import live_api
+
+    monkeypatch.setenv("DDOSPECTOR_LIVE_OUTBOUND", "1")
+    called = []
+    monkeypatch.setattr(live_api, "discard", lambda *args: called.append(args))
+
+    messages, reads = asgi_request(
+        create_app(state_path=state_path),
+        chunks,
+        headers,
+        path="/api/v1/live/preflight/state-1",
+        method="DELETE",
+    )
+
+    payload = b"".join(message.get("body", b"") for message in messages)
+    assert messages[0]["status"] == 413
+    assert json.loads(payload)["code"] == "LIVE_REQUEST_TOO_LARGE"
+    assert reads == expected_reads
+    assert called == []
+    assert not state_path.exists()
+
+
+def _stub_capability_handler(monkeypatch, name):
+    from aiddos.api import ai_inference, mcp_broker, operator_confirmation
+
+    if name == "operator_confirm":
+        monkeypatch.setattr(
+            operator_confirmation.ConfirmationRegistry,
+            "confirm",
+            lambda *args, **kwargs: {"accepted": True},
+        )
+        return
+    module, attribute = {
+        "mcp_connect": (mcp_broker, "handle"),
+        "mcp_validate": (mcp_broker, "validate_connect"),
+        "mcp_tool_validate": (mcp_broker, "validate_tool_call"),
+        "mcp_tool_call": (mcp_broker, "handle_tool_call"),
+        "ai_infer": (ai_inference, "handle"),
+    }[name]
+    monkeypatch.setattr(module, attribute, lambda *args, **kwargs: {"accepted": True})
+
+
+@pytest.mark.parametrize(
+    "path,limit,authority,excess,status,handler,value",
+    CAPABILITY_BODY_CASES,
+)
+def test_open_capability_boundary_accepts_exact_route_limit(
+        client, monkeypatch, path, limit, authority, excess, status, handler, value):
+    del excess, status
+    if authority is not None:
+        monkeypatch.setenv(authority, "1")
+    _stub_capability_handler(monkeypatch, handler)
+    encoded = json.dumps(value, separators=(",", ":")).encode()
+    body = encoded + b" " * (limit - len(encoded))
+
+    response = client.post(path, content=body, headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 200
+    assert response.json() == {"accepted": True}
+
+
+@pytest.mark.parametrize(
+    "path,limit,authority,excess,status,handler,value",
+    CAPABILITY_BODY_CASES,
+)
+def test_open_capability_boundary_rejects_plus_one_before_read_or_handler(
+        state_path, monkeypatch, path, limit, authority, excess, status, handler, value):
+    del handler, value
+    if authority is not None:
+        monkeypatch.setenv(authority, "1")
+    body = b"{" * (limit + 1)
+
+    messages, reads = asgi_request(
+        create_app(state_path=state_path),
+        [body, b"must-not-be-read"],
+        [(b"content-length", str(len(body)).encode())],
+        path=path,
+    )
+
+    payload = b"".join(message.get("body", b"") for message in messages)
+    assert messages[0]["status"] == status
+    assert json.loads(payload)["code"] == excess
+    assert reads == 0
+    assert not state_path.exists()
 
 
 def test_unexpected_failures_are_fixed_json_without_exception_text(client, state_path, monkeypatch):

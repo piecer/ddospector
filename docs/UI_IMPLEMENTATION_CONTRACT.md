@@ -4,17 +4,17 @@ The default network boundary below now has an explicit unauthenticated developme
 LAN exception, documented in `DEVELOPMENT_ACCESS.md`. No LIVE or approval gate is
 removed; static legacy workspace deployment metadata is not a bind-policy probe.
 
-Status: implementation authorized by the user on 2026-10-09; UI/layout/menu-first slice, not the entire v2 live platform. Preserve PLAN.md and both historical plans. No device access, traffic emission, automatic MCP connection, package execution from a Skill, or operational approval in this slice. No commit/push was explicitly requested; leave verified changes unstaged.
+Status: originally authorized by the user on 2026-10-09 as a UI/layout/menu-first slice and extended by later operator-authorized capability work. Preserve PLAN.md and both historical plans. Skills still grant no authority and autonomous agent execution remains unavailable. Every LIVE request, MCP connection and MCP tool call is default-closed and requires the exact process authority plus the validation/explicit-confirmation boundary below; AI inference is independently process-gated and cannot change policy, budget, measurements or verdicts.
 
 ## Product clarification
 
-AI control includes assigning versioned Skills (instructions, procedures, prerequisites, evidence requirements, safety guidance) and MCP server usage instructions to an agent profile. A Skill is guidance, not execution authority. MCP bindings and the future Safety Gate remain authoritative. This slice implements the Skill/MCP assignment UI, durable local draft configuration, and deterministic context preview. It must NOT simulate model responses or claim an MCP handshake/device test.
+AI control includes assigning versioned Skills (instructions, procedures, prerequisites, evidence requirements, safety guidance) and MCP server usage instructions to an agent profile. A Skill is guidance, not execution authority. Runtime process authority, exact stored bindings and per-action operator confirmation remain authoritative. The UI implements Skill/MCP assignment, durable local draft configuration, deterministic context preview, actual bounded model inference, operator-confirmed MCP discovery/tool calls and operator-confirmed LIVE baseline/TEST_LOAD. It must not simulate responses, mint its own confirmation or promote a service-probe result into an overall defense verdict.
 
 ## Layout and menu
 
 Brand: Aegis Lab / AI defense validation. Dark technical workspace, restrained mint/cyan accent, legible hierarchy, 248px collapsible left navigation, 64px topbar, responsive content, keyboard-visible focus. System font stack with Korean fallback; no runtime CDN dependency.
 
-Topbar: breadcrumb/page title, OFFLINE badge, backend connectivity, English/한국어 selector, context action. Sidebar bottom: LOCAL DEVELOPMENT, LIVE locked, version.
+Topbar: breadcrumb/page title, hydrated runtime mode badge, backend connectivity, English/한국어 selector, context action. Sidebar bottom: LOCAL DEVELOPMENT, exact capability state, version. Initial loading or catalog defaults must not be presented as the hydrated runtime authority.
 
 14 routes, grouped:
 - Workspace: /overview, /campaigns, /runs, /findings, /evidence
@@ -53,7 +53,7 @@ WorkspaceSnapshot:
 - campaigns: Campaign[] { id, name, objective, target_id, profile_id, status:'draft', created_at }
 - runs: []; findings: []; evidence: []; approvals: []
 - audit: AuditEvent[] { id, action:string, entity_id:string, created_at:string, origin:'local_operator' }
-- capabilities: { draft_editing:boolean, context_preview:boolean, live_execution:boolean, mcp_connect:boolean, llm_inference:boolean }; the three outbound values are exact fail-closed process-authority projections, not per-request approval.
+- capabilities: { draft_editing:boolean, context_preview:boolean, live_execution:boolean, test_load:boolean, deterministic_verdict:boolean, mcp_connect:boolean, mcp_tool_call:boolean, llm_inference:boolean }; outbound values are exact fail-closed process-authority projections, not readiness or per-request approval. LIVE sub-actions share the LIVE process authority but retain separate UI scope; MCP discovery and tool calls share the MCP process authority but require distinct confirmations.
 
 Built-in catalog: three real instruction templates policy-validation, mcp-measurement, evidence-analysis; three profile templates tcpreplay-policy, tcpdump-observer, k6-http. Templates are not executed/approved assets. Do not seed fake history or connections.
 
@@ -67,9 +67,14 @@ POST /skills {name,description,instructions,category} -> 201 Skill
 PUT /agent-profile {name,skill_ids,mcp_server_ids} -> 200 AgentProfile
 POST /campaigns {name,objective,target_id,profile_id} -> 201 Campaign
 POST /agent/preview {goal,locale:'en'|'ko'} -> {origin:'deterministic_context_preview',execution_enabled:false,prompt:string,skill_ids:string[],mcp_server_ids:string[]}
-POST /live/preflight -> prepares one empty owner-only LIVE state after a separately confirmed profile; no network
-POST /runs -> default 409; under exact LIVE authority requires separately confirmed profile/gate/authority documents and executes the bounded baseline vertical only
-POST /mcp/servers/{id}/connect -> default 409; under exact MCP authority and confirmed decision performs initialize, initialized notification and tools/list; no tools/call
+POST /live/preflight -> validates a profile and prepares one empty owner-only LIVE state; no network
+POST /live/validate -> validates the exact state/profile/gate/authority/site/policy/instrument/load/verdict bundle and returns a bounded confirmation request; no network
+POST /operator-confirmations/{validation_id} -> explicit operator confirm; returns a short-lived single-use token, never a self-minted approval
+POST /runs -> default 409; under exact LIVE authority and a matching token executes one baseline plus at most two sequential requests to the same owned target; SERVICE_PROBE_ONLY may return a deterministic scoped result
+POST /mcp/servers/{id}/validate -> validates the exact connection decision and returns a confirmation request; no MCP request
+POST /mcp/servers/{id}/connect -> after explicit confirmation performs initialize, initialized notification and tools/list
+POST /mcp/servers/{id}/tools/validate -> validates one exact tool decision and arguments envelope; no MCP request
+POST /mcp/servers/{id}/tools/call -> after explicit confirmation rediscovers the tool/schema and performs exactly one no-retry tools/call; incomplete post-effect response is EFFECT_UNKNOWN
 POST /ai/inference -> default 409; under exact AI authority, safe credential transport and positive stored rate limits returns one actual Chat Completions response
 POST /agent/execute -> 409 {code:'AGENT_EXECUTION_NOT_AVAILABLE',message:string}; no autonomous agent execution
 
@@ -93,7 +98,7 @@ web/src/components/ui.tsx exports:
 Utilities: web/src/lib/i18n.ts exports text(value,locale), choose(locale,en,ko), formatDate(value,locale).
 
 Loading or stale workspace snapshots disable page mutations. After a committed target/MCP save, only its read-only retry/dismissal dialog may escape that disabled fieldset. Failed GET recovery never repeats the POST. The original dialog invoker survives the recovery portal transition; successful readback restores focus to it when available. Dismissal consumes that focus obligation, so later settlement cannot steal focus from newer work. Unsaved and sibling dialogs retain the mutation boundary.
-web/src/lib/api.ts exports api.getWorkspace(), createTarget(input), createMcpServer(input), createSkill(input), saveAgentProfile(input), createCampaign(input), previewContext(input). All methods return typed promises and throw a sanitized Error. Do not add new global dependencies without parent agreement.
+web/src/lib/api.ts exports api.getWorkspace(), createTarget(input), createMcpServer(input), validateMcpConnection(serverId,decision), connectMcpServer(serverId,input), validateMcpToolCall(serverId,decision), callMcpTool(serverId,decision,token), confirmOperatorAction(validationId,confirmedBy), createSkill(input), saveAgentProfile(input), createCampaign(input), previewContext(input). LIVE uses its dedicated strict client/parser. All methods return typed promises, bind peer responses to the confirmed endpoint/tool/request and throw a sanitized Error. Do not add new global dependencies without parent agreement.
 
 CSS shared classes: .page-stack, .grid-two, .grid-three, .metric-grid, .metric-card, .metric-value, .muted, .mono, .button-row, .form-stack, .form-grid, .section-label, .table, .table-actions, .text-link, .detail-list, .item-card, .chips, .split-layout. Page-specific CSS files allowed only in owned directories and imported by those pages. Use var(--bg), --panel, --panel-raised, --border, --text, --muted, --accent, --danger, --warning.
 
@@ -103,12 +108,12 @@ No authorized Git commits and no HEAD yet: parent creates isolated owned source 
 
 A backend owner: src/aiddos/**, tests/api/**, pyproject.toml, uv.lock, .python-version. Own tests and real API/store; no frontend/Makefile edits.
 B operations owner: web/src/pages/operations/** and web/src/pages/operations/operations.test.tsx. Exports CampaignsPage, RunsPage, FindingsPage, EvidencePage, ApprovalsPage, AuditPage. Campaign draft creation functional; other execution data honestly empty.
-C lab owner: web/src/pages/lab/** and its tests. Exports TargetsPage, InstrumentsPage, McpServersPage, ProfilesPage, SettingsPage. Target/MCP draft creation functional; server connects/instrument controls disabled; profiles template detail functional.
-D AI owner: web/src/pages/ai/** and its tests. Exports AgentPage, SkillsPage. Create/inspect Skill, assign Skills/MCP, save profile, preview compiled instructions through real API; no simulated LLM reply.
+C lab owner: web/src/pages/lab/** and its tests. Exports TargetsPage, InstrumentsPage, McpServersPage, ProfilesPage, SettingsPage. Target/MCP draft creation is functional; MCP connect and one-shot tool call require separate operator confirmations; profiles template detail remains functional.
+D AI owner: web/src/pages/ai/** and its tests. Exports AgentPage, SkillsPage. Create/inspect Skill, assign Skills/MCP, save profile, preview compiled instructions and request actual bounded inference through the real API; no simulated LLM reply and no autonomous execution.
 Parent: shared types/api/primitives/styles, App/sidebar/navigation/Overview, configs/Makefile/docs, integration, browser E2E and final review.
 
-Every child: strict behavior RED before GREEN, own focused tests, no Git mutations, no external device calls, final changed-path manifest + source hashes + tests and limitations. Return complete source files in own allowed paths, no abandoned stubs. Parent validates absent/preimage hashes then integrates only owned paths and runs fresh canonical verification.
+The original parallel implementation children used strict behavior RED before GREEN, made no Git mutations or external device calls, and returned changed-path manifests, source hashes, tests and limitations. Current outbound acceptance is governed by the runtime routes and explicit action boundaries above, not by that historical integration restriction.
 
 ## Acceptance of UI-01
 
-All 15 routes reachable; coherent responsive layout; complete en/ko controls and warnings; direct deep links/back behavior; working draft creation/persistence; working Skill and MCP assignment/context preview; actual API outage/error display with retry. Outbound capabilities are default-closed and, when process authority is present, expose only the operator-gated LIVE baseline, MCP discovery, and one bounded actual model response described above. Real-browser tests cover the active routes; no automatic verdict, device control or autonomous agent execution is claimed.
+All 15 routes reachable; coherent responsive layout; complete en/ko controls and warnings; direct deep links/back behavior; working draft creation/persistence; working Skill and MCP assignment/context preview; actual API outage/error display with retry. Outbound capabilities are default-closed. With exact process authority, LIVE exposes only independently validated and operator-confirmed baseline/TEST_LOAD plus a deterministic `SERVICE_PROBE_ONLY` result bound to actual load measurements; MCP exposes separately confirmed discovery and one no-retry scoped tool call; AI exposes one bounded actual model response. Real-browser tests cover the active routes. No autonomous agent execution, AI-authored approval or overall automatic defense verdict is claimed.

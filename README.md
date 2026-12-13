@@ -6,7 +6,7 @@ Find the gaps before attackers do.
 
 AI-powered open-source framework for automated DDoS defense testing, mitigation gap discovery, and security validation.
 
-UI-first implementation of the project in `PLAN.md`. The historical plan is preserved. The initial delivery focuses on the complete layout/menu and real local draft workflows, **not the live test platform**. The description above states the project direction, not completed LIVE capabilities. Naming and compatibility are documented in `docs/NAMING.md`.
+The project began as the UI-first implementation described in `PLAN.md`; that historical plan is preserved. The current runtime keeps every outbound path default-closed, but can expose bounded LIVE baseline/TEST_LOAD, MCP discovery and one scoped tool call, and actual model inference when the exact process authority and action-specific operator confirmation requirements are satisfied. Naming and compatibility are documented in `docs/NAMING.md`.
 
 ## Current status
 
@@ -40,8 +40,8 @@ not `create`; never delete data or use the legacy daemon to force progress.
 
 Preserved record, moved to `docs/history/README.md`. It does not certify the current goal:
 the current scope is `docs/PHASE1_SUPERVISED_OFFLINE.md`, and `docs/S02_REVIEW_CHECKPOINT.md`
-holds the verified scope, known gaps and review steps. No LIVE traffic, device control or
-defense evaluation is enabled.
+holds the verified scope, known gaps and review steps. At that preserved checkpoint, no
+LIVE traffic, device control or defense evaluation was enabled.
 
 ## Run locally
 
@@ -66,7 +66,7 @@ the option does not unlock LIVE execution or bypass tool approvals.
 - AI & governance: AI agent, AI settings, Skill library, Approvals
 - System: Audit log, Settings
 
-The persistent shell has local API status, OFFLINE mode, a saved English/한국어 preference, responsive navigation, and a Ctrl/Cmd+K page search. The overview is a setup workspace; its component diagram is a planned topology, not live telemetry.
+The persistent shell has local API status, a hydrated runtime mode (`OFFLINE` or `OPERATOR_GATED_OUTBOUND`), a saved English/한국어 preference, responsive navigation, and a Ctrl/Cmd+K page search. The overview is a setup workspace; its component diagram is a planned topology, not live telemetry.
 
 ## Draft workflows in this slice
 
@@ -81,7 +81,7 @@ The persistent shell has local API status, OFFLINE mode, a saved English/한국�
 
 A Skill explains how an agent should work. It cannot grant approval, override safety policy or enable execution. User-authored content retains its original language; the UI does not invent translations.
 
-AI settings manage multiple model configuration drafts without activating a provider. Profiles remain `not_tested`; API-key values, model discovery, connection tests and failover execution are unavailable. Existing version-1 draft files are validated and migrated in memory on read, then persisted as version 2 on the next authorized mutation. The previous drafts and audit history are preserved; corrupt files are not repaired silently.
+AI settings manage multiple model configuration drafts. Saving a profile never activates a provider, and credential values are not stored. Under the exact AI process authority, an explicit connection test or model-discovery probe can make one bounded request, and a separately requested inference can resolve the stored credential reference and return one bounded actual provider response. Automatic probing, provider activation and failover execution remain unavailable. Existing version-1 draft files are validated and migrated in memory on read, then persisted as version 2 on the next authorized mutation. The previous drafts and audit history are preserved; corrupt files are not repaired silently.
 
 ## Local callback execution authority
 
@@ -91,8 +91,10 @@ scenario registration. It binds the exact profile/budget, declared site context,
 private state-directory identity and a finite validity window. The former
 three-argument call is refused; local records/snapshots are schema 2.
 See `docs/P0B1_EXECUTION_AUTHORITY.md` and `docs/PHASE3_SESSION_OWNER.md`.
-This does not add HTTP/capture, an independent Guardian, physical-stop proof,
-an execution API/CLI, or authenticated remote approval. LIVE stays unavailable.
+That callback primitive alone does not add HTTP/capture, an independent Guardian,
+physical-stop proof or authenticated remote approval. The separate current LIVE HTTP
+vertical remains default-closed and requires the process authority plus exact validation,
+explicit operator confirmation, an owner-only session and a single cumulative budget.
 
 ## Deliberate boundaries
 
@@ -145,15 +147,15 @@ historical corpus and adds a separate actual PG/worker capture with source and
 cleanup receipts. Current verification scope and the remaining model/deployment
 gates are recorded in `docs/NORMAL_WIRE_VERIFICATION.md`.
 
-LIVE run admission, MCP connection/handshake, traffic generation, instrument control, operational approvals, full defense verdicts and live evidence capture remain unavailable. The legacy LIVE execution endpoint remains denied. The OFFLINE Runs route reads actual run storage; it shows an unavailable state when storage is absent, not fabricated empty history. The supervised Phase-1 path is accepted; full original S02 integration remains unaccepted.
+Outbound capabilities remain default-closed. With the exact process authority and a separate operator validation/confirmation, LIVE can execute one bounded baseline plus at most two sequential TEST_LOAD requests to the same owned target, MCP can perform discovery and one separately confirmed no-retry scoped tool call, and AI can return one bounded actual provider response. The only automatic LIVE result is the scoped `SERVICE_PROBE_ONLY` result from complete measured TEST_LOAD evidence; instrument/device control, autonomous approvals, full defense verdicts and general live-evidence capture remain unavailable. The OFFLINE Runs route reads actual run storage; it shows an unavailable state when storage is absent, not fabricated empty history. The supervised Phase-1 path is accepted; full original S02 integration remains unaccepted.
 
-The ordinary API stores drafts in `.local/ui-drafts.json` (override `DDOSPECTOR_UI_STATE_PATH`; legacy `AIDDOS_UI_STATE_PATH` remains supported). This single-process JSON store is separate from PostgreSQL OFFLINE run storage. Ordinary API startup does not provision a database or migrate drafts. Explicit Phase-1 `create` provisions its own database and keeps drafts inside the new private workspace; it does not copy existing drafts. Keep drafts private and back them up before experimenting. Never put credentials into target addresses, MCP URLs or Skill instructions; no secrets workflow is implemented. Corrupt existing state must be surfaced, not reset silently.
+The ordinary API stores drafts in `.local/ui-drafts.json` (override `DDOSPECTOR_UI_STATE_PATH`; legacy `AIDDOS_UI_STATE_PATH` remains supported). This single-process JSON store is separate from PostgreSQL OFFLINE run storage. Ordinary API startup does not provision a database or migrate drafts. Explicit Phase-1 `create` provisions its own database and keeps drafts inside the new private workspace; it does not copy existing drafts. Keep drafts private and back them up before experimenting. Never put credential values into target addresses, MCP URLs, Skill instructions or draft state. AI profiles store only a credential reference; the value is resolved for the single owned request from operator-managed process environment and is never returned or logged. Corrupt existing state must be surfaced, not reset silently.
 
 S01 scenario histories use a separate file beside the effective draft path, with `.scenarios.json` appended to its filename. The registry holds at most 100 scenario identities and 10 immutable versions per identity. Target/profile snapshots and SHA256 bind each definition; the hash is consistency checking, not authenticated provenance. PCAP fields are declared metadata only. Stale or unacknowledged saves preserve a read-only draft with explicit GET retry, close and discard/reopen controls; no write is automatically replayed.
 
 Scenario storage failures retain at most one 16 MiB managed candidate plus a fixed 4 KiB recovery receipt and deny further saves. Valid history stays readable; GET retry and closing/discarding an editor do not clear storage quarantine. A fresh process may resume a fully verified CLEAN registry with an empty holding directory without a ticket. Other failures require explicit offline inspection and bounded no-overwrite archival, with `--accept-current` available for reviewed incomplete material. See `docs/SCENARIO_STORAGE_RECOVERY.md` for English/Korean commands, one-use startup handoff, interruption handling and the separate per-invocation archive bound. This is not automatic replay, deletion or a power-loss guarantee.
 
-This build is for loopback development. It has no production login, RBAC or approved shared/remote deployment. The draft registry supports one API process; Phase 1 supports one explicitly selected worker. Do not bind it to a public interface or expose it through a tunnel. MCP endpoints are metadata only and are never fetched by draft registration/context preview.
+This build is for loopback development. It has no production login, RBAC or approved shared/remote deployment. The draft registry and process-local confirmation registry support one API process; Phase 1 supports one explicitly selected worker. Do not bind it to a public interface or expose it through a tunnel. Draft registration and context preview never fetch MCP endpoints; only the exact authority-gated, operator-confirmed MCP actions may contact them.
 
 ## Verification
 

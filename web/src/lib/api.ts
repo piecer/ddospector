@@ -1,4 +1,5 @@
-import { parseMcpConnectResult } from "../pages/lab/mcp-wire";
+import { parseMcpConnectResult, parseMcpToolCallResult } from "../pages/lab/mcp-wire";
+import { parseOperatorConfirmation, parseOperatorValidation } from "./operator-wire";
 import type {
   WorkspaceSnapshot,
   Target,
@@ -6,6 +7,10 @@ import type {
   McpServer,
   McpServerInput,
   McpConnectInput,
+  McpConnectDecision,
+  McpToolCallDecision,
+
+
   Skill,
   SkillInput,
   AgentProfile,
@@ -83,7 +88,34 @@ export const api = {
       `/mcp/servers/${encodeURIComponent(serverId)}/connect`,
       "POST",
       input,
-    ).then(parseMcpConnectResult),
+    ).then((value) => parseMcpConnectResult(value, input.decision.endpoint)),
+  validateMcpConnection: (serverId: string, decision: McpConnectDecision) =>
+    request<unknown>(
+      `/mcp/servers/${encodeURIComponent(serverId)}/validate`,
+      "POST",
+      { server_id: serverId, decision },
+    ).then(parseOperatorValidation),
+  validateMcpToolCall: (serverId: string, decision: McpToolCallDecision) =>
+    request<unknown>(
+      `/mcp/servers/${encodeURIComponent(serverId)}/tools/validate`,
+      "POST",
+      { server_id: serverId, decision },
+    ).then(parseOperatorValidation),
+  callMcpTool: (
+    serverId: string,
+    decision: McpToolCallDecision,
+    confirmationToken: string,
+  ) => request<unknown>(
+    `/mcp/servers/${encodeURIComponent(serverId)}/tools/call`,
+    "POST",
+    { server_id: serverId, decision, confirmation_token: confirmationToken },
+  ).then((value) => parseMcpToolCallResult(value, decision.endpoint, decision.tool_name)),
+  confirmOperatorAction: (validationId: string, confirmedBy: string) =>
+    request<unknown>(
+      `/operator-confirmations/${encodeURIComponent(validationId)}`,
+      "POST",
+      { confirmed: true, confirmed_by: confirmedBy },
+    ).then(parseOperatorConfirmation),
   createSkill: (input: SkillInput) => request<Skill>("/skills", "POST", input),
   saveAgentProfile: (input: AgentProfileInput) =>
     request<AgentProfile>("/agent-profile", "PUT", input),

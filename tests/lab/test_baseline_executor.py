@@ -360,7 +360,7 @@ def test_retry_interval_never_waits_past_the_session_deadline(tmp_path, fixture_
         started = time.monotonic()
         result = baseline.execute(owner, attempts=2)
         elapsed = time.monotonic() - started
-    settlement = owner.finish()
+        settlement = owner.finish()
     assert result["outcome"] == "BASELINE_STATUS_MISMATCH"
     assert result["attempts_executed"] == 1
     assert len(observed(handler)) == 1

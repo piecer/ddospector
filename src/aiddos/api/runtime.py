@@ -13,11 +13,16 @@ def admitted(name: str) -> bool:
 
 
 def capabilities() -> dict[str, bool]:
+    live = admitted("DDOSPECTOR_LIVE_OUTBOUND")
+    mcp = admitted("DDOSPECTOR_MCP_OUTBOUND")
     return {
         "draft_editing": True,
         "context_preview": True,
-        "live_execution": admitted("DDOSPECTOR_LIVE_OUTBOUND"),
-        "mcp_connect": admitted("DDOSPECTOR_MCP_OUTBOUND"),
+        "live_execution": live,
+        "test_load": live,
+        "deterministic_verdict": live,
+        "mcp_connect": mcp,
+        "mcp_tool_call": mcp,
         "llm_inference": admitted("DDOSPECTOR_AI_OUTBOUND"),
     }
 

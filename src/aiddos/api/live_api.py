@@ -6,6 +6,7 @@ profile, gate and authority documents plus three separately supplied confirmatio
 never constructs an approval, an authority or a verdict.
 """
 
+import hashlib
 import os
 import re
 import stat
@@ -16,6 +17,7 @@ from uuid import uuid4
 
 from starlette.responses import JSONResponse
 
+from aiddos.lab import authority as live_authority
 from aiddos.lab import live, live_gate, profile, session
 
 from . import runtime
@@ -30,7 +32,8 @@ _LEGACY_STATE_REF = re.compile(_UUID_REF)
 _STATE_REF = re.compile(
     rf"({_UUID_REF})-([0-9a-f]{{64}})"
 )
-PREFLIGHT_KEYS = {"profile", "confirmed_profile_sha256"}
+PREFLIGHT_KEYS = {"profile"}
+LEGACY_PREFLIGHT_KEYS = {"profile", "confirmed_profile_sha256"}
 DISCARD_KEYS = {"state_ref", "st_dev", "st_ino"}
 RUN_KEYS = {
     "state_ref",
@@ -44,6 +47,11 @@ RUN_KEYS = {
     "policy",
     "instrument_acceptance",
 }
+VALIDATE_KEYS = {
+    "state_ref", "profile", "gate", "authority", "site_binding", "policy",
+    "instrument_acceptance", "test_load_plan", "verdict_plan",
+}
+TOKEN_RUN_KEYS = {*VALIDATE_KEYS, "confirmation_token"}
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -164,13 +172,23 @@ def _prepared_count(root_fd: int) -> int:
 def preflight(raw: bytes) -> dict:
     if not request_authority():
         raise DraftError("LIVE_NOT_AVAILABLE")
-    value = _parse(raw, PREFLIGHT_KEYS)
+    if len(raw) > MAX_REQUEST_BYTES:
+        raise DraftError("LIVE_REQUEST_TOO_LARGE")
+    try:
+        value = strict_json(raw)
+    except (ValueError, RecursionError, UnicodeError):
+        raise DraftError("LIVE_REQUEST_INVALID") from None
+    if not isinstance(value, dict) or frozenset(value) not in {
+        frozenset(PREFLIGHT_KEYS), frozenset(LEGACY_PREFLIGHT_KEYS)
+    }:
+        raise DraftError("LIVE_REQUEST_INVALID")
     raw_profile = _document(value["profile"])
-    confirmation = _confirmation(value["confirmed_profile_sha256"])
     evaluated = profile.evaluate(raw_profile)
     if evaluated["status"] != "CONFIG_VALID_NO_NETWORK":
         raise DraftError("LIVE_REQUEST_INVALID")
-    if confirmation != evaluated["profile_sha256"]:
+    if "confirmed_profile_sha256" in value and (
+        _confirmation(value["confirmed_profile_sha256"]) != evaluated["profile_sha256"]
+    ):
         raise DraftError("LIVE_PROFILE_NOT_CONFIRMED")
 
     fd, root = _open_root()
@@ -298,6 +316,8 @@ def _status(code: str) -> int:
         "POLICY_SHAPE_INVALID",
         "INSTRUMENT_ACCEPTANCE_INVALID",
         "INSTRUMENT_ACCEPTANCE_TOO_LARGE",
+        "TEST_LOAD_PLAN_INVALID",
+        "VERDICT_PLAN_INVALID",
     }:
         return 422
     return 409
@@ -308,16 +328,117 @@ def _refusal(failure) -> JSONResponse:
     return JSONResponse(status_code=_status(code), content={"status": "REFUSED", "code": code})
 
 
-def execute(raw: bytes):
+def _bundle_binding(value: dict) -> str:
+    try:
+        return hashlib.sha256(profile.canonical(value)).hexdigest()
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise DraftError("LIVE_REQUEST_INVALID") from None
+
+
+def validate_execution(raw: bytes, confirmations) -> dict:
     if not request_authority():
         raise DraftError("LIVE_NOT_AVAILABLE")
-    value = _parse(raw, RUN_KEYS)
+    value = _parse(raw, VALIDATE_KEYS)
     raw_profile = _document(value["profile"])
     raw_gate = _document(value["gate"])
     raw_authority = _document(value["authority"])
-    confirmed_profile = _confirmation(value["confirmed_profile_sha256"])
-    confirmed_gate = _confirmation(value["confirmed_gate_sha256"])
-    confirmed_authority = _confirmation(value["confirmed_authority_sha256"])
+    state_profile = _state_profile(value["state_ref"])
+    state_directory = _state_directory(value["state_ref"])
+    evaluated = profile.evaluate(raw_profile)
+    if evaluated["status"] != "CONFIG_VALID_NO_NETWORK":
+        raise DraftError("LIVE_REQUEST_INVALID")
+    if evaluated["profile_sha256"] != state_profile:
+        raise DraftError("LIVE_STATE_MISMATCH")
+    if not isinstance(value["site_binding"], dict) or not isinstance(value["policy"], dict):
+        raise DraftError("LIVE_REQUEST_INVALID")
+    now_ms = int(time_ns() // 1_000_000)
+    try:
+        accepted = live_gate.evaluate(
+            raw_gate,
+            confirmed_gate_sha256=hashlib.sha256(raw_gate).hexdigest(),
+            profile_sha256=state_profile,
+            site_binding=value["site_binding"],
+            target_ipv4=value["profile"]["target"]["connect_ipv4"],
+            now_ms=now_ms,
+        )
+        live.validate_policy(value["policy"])
+        request_plan = live.build_request_plan(
+            profile_budget=value["profile"]["budget"],
+            approved_total=accepted["approved_total_requests"],
+            test_load_plan=value["test_load_plan"],
+        )
+        load_plan = request_plan["test_load_plan"]
+        verdict_plan = live.validate_verdict_plan(value["verdict_plan"])
+        live.validate_verdict_scope(verdict_plan, load_plan, value["policy"])
+        acceptance = value["instrument_acceptance"]
+        if acceptance is not None:
+            live.parse_instrument_acceptance(
+                _document(acceptance), accepted_gate=accepted, now_ms=now_ms
+            )
+        if load_plan is not None and acceptance is None:
+            raise live.LiveError("INSTRUMENT_NOT_ACCEPTED")
+        grant = live_authority.parse(raw_authority)
+        live_authority.bind(
+            grant,
+            hashlib.sha256(raw_authority).hexdigest(),
+            state_profile,
+            value["profile"]["budget"],
+            state_directory,
+            value["site_binding"],
+        )
+        live_authority.validate_time(grant, now_ms)
+    except (KeyError, TypeError):
+        raise DraftError("LIVE_REQUEST_INVALID") from None
+    except (live_gate.GateError, live.LiveError, live_authority.AuthorityError) as failure:
+        raise DraftError(failure.code) from None
+    return confirmations.validate(
+        kind="LIVE_EXECUTE",
+        binding=_bundle_binding(value),
+        summary={
+            "target": value["profile"]["target"]["connect_ipv4"],
+            "baseline_attempts_reserved": request_plan["baseline_attempts_reserved"],
+            "test_load_requests": request_plan["test_load_requests"],
+            "approved_total_requests": accepted["approved_total_requests"],
+            "deterministic_verdict": verdict_plan is not None,
+        },
+    )
+
+
+def execute(raw: bytes, confirmations=None):
+    if not request_authority():
+        raise DraftError("LIVE_NOT_AVAILABLE")
+    if len(raw) > MAX_REQUEST_BYTES:
+        raise DraftError("LIVE_REQUEST_TOO_LARGE")
+    try:
+        parsed = strict_json(raw)
+    except (ValueError, RecursionError, UnicodeError):
+        raise DraftError("LIVE_REQUEST_INVALID") from None
+    permitted = (
+        {frozenset(TOKEN_RUN_KEYS)}
+        if confirmations is not None
+        else {frozenset(RUN_KEYS)}
+    )
+    if not isinstance(parsed, dict) or frozenset(parsed) not in permitted:
+        raise DraftError("LIVE_REQUEST_INVALID")
+    value = parsed
+    raw_profile = _document(value["profile"])
+    raw_gate = _document(value["gate"])
+    raw_authority = _document(value["authority"])
+    confirmation_token = None
+    confirmation_binding = None
+    if "confirmation_token" in value:
+        if confirmations is None or not isinstance(value["confirmation_token"], str):
+            raise DraftError("OPERATOR_CONFIRMATION_INVALID")
+        bundle = {key: value[key] for key in VALIDATE_KEYS}
+        confirmation_token = value["confirmation_token"]
+        confirmation_binding = _bundle_binding(bundle)
+        confirmed_profile = hashlib.sha256(raw_profile).hexdigest()
+        confirmed_gate = hashlib.sha256(raw_gate).hexdigest()
+        confirmed_authority = hashlib.sha256(raw_authority).hexdigest()
+    else:
+        confirmed_profile = _confirmation(value["confirmed_profile_sha256"])
+        confirmed_gate = _confirmation(value["confirmed_gate_sha256"])
+        confirmed_authority = _confirmation(value["confirmed_authority_sha256"])
     if not isinstance(value["site_binding"], dict) or not isinstance(value["policy"], dict):
         raise DraftError("LIVE_REQUEST_INVALID")
     acceptance = value["instrument_acceptance"]
@@ -350,10 +471,39 @@ def execute(raw: bytes):
                 accepted_gate=accepted,
                 now_ms=accepted_unix_ms,
             )
+        grant = live_authority.parse(raw_authority)
+        live_authority.bind(
+            grant,
+            confirmed_authority,
+            state_profile,
+            value["profile"]["budget"],
+            state_directory,
+            value["site_binding"],
+        )
+        live_authority.validate_time(grant, accepted_unix_ms)
     except (KeyError, TypeError):
         raise DraftError("LIVE_REQUEST_INVALID") from None
-    except (live_gate.GateError, live.LiveError) as failure:
+    except (live_gate.GateError, live.LiveError, live_authority.AuthorityError) as failure:
         return _refusal(failure)
+
+    if confirmation_token is not None:
+        if confirmations is None or confirmation_binding is None:
+            raise DraftError("OPERATOR_CONFIRMATION_INVALID")
+        confirmations.verify(
+            confirmation_token,
+            kind="LIVE_EXECUTE",
+            binding=confirmation_binding,
+        )
+
+    def consume_confirmation():
+        if confirmation_token is not None:
+            if confirmations is None or confirmation_binding is None:
+                raise DraftError("OPERATOR_CONFIRMATION_INVALID")
+            confirmations.consume(
+                confirmation_token,
+                kind="LIVE_EXECUTE",
+                binding=confirmation_binding,
+            )
 
     owner = None
     finished = False
@@ -367,6 +517,7 @@ def execute(raw: bytes):
             raw_authority=raw_authority,
             confirmed_authority_sha256=confirmed_authority,
             site_binding=value["site_binding"],
+            before_claim=consume_confirmation if confirmation_token is not None else None,
         )
         result = live.run_vertical(
             owner,
@@ -376,14 +527,26 @@ def execute(raw: bytes):
             site_binding=value["site_binding"],
             policy=value["policy"],
             instrument_acceptance=acceptance,
+            test_load_plan=value.get("test_load_plan"),
+            verdict_plan=value.get("verdict_plan"),
             now_ms=accepted_unix_ms,
         )
         settlement = owner.finish()
+        terminal_code = result.get("baseline_outcome")
+        if terminal_code not in {"EXPIRED", "CANCELLED", "SESSION_CLOSED"}:
+            terminal_code = next(
+                (
+                    stage["outcome"] for stage in result.get("stages", [])
+                    if stage.get("stage") == "TEST_LOAD"
+                    and stage.get("outcome") in {"EXPIRED", "CANCELLED", "SESSION_CLOSED"}
+                ),
+                None,
+            )
         terminal_state = {
             "EXPIRED": "EXPIRED",
             "CANCELLED": "CANCELLED",
             "SESSION_CLOSED": "FAILED",
-        }.get(result.get("baseline_outcome"))
+        }.get(terminal_code)
         ordinary = (
             terminal_state is None
             and
@@ -393,7 +556,7 @@ def execute(raw: bytes):
         terminal = (
             terminal_state is not None
             and settlement["state"] == terminal_state
-            and settlement["code"] == result.get("baseline_outcome")
+            and settlement["code"] == terminal_code
         )
         if (
             not settlement["retired"]

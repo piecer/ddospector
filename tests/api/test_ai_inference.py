@@ -187,6 +187,19 @@ def test_protocol_and_empty_answers_are_refusals_not_substituted_text(
     assert response.status_code == 502
     assert response.json()["code"] == "AI_INFER_PROTOCOL"
 
+    for field in ("content", "finish_reason"):
+        FixtureProvider.reply = {"choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "text" if field == "finish_reason" else "\ud800",
+            },
+            "finish_reason": "\ud800" if field == "finish_reason" else "stop",
+        }]}
+        response = infer(client)
+        assert response.status_code == 502
+        assert response.json()["code"] == "AI_INFER_PROTOCOL"
+
 
 def test_named_reference_that_cannot_be_resolved_makes_no_request(client, provider, monkeypatch):
     client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],

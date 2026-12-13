@@ -31,7 +31,10 @@ def test_workspace_has_real_versioned_catalog_and_no_fabricated_activity(tmp_pat
             "draft_editing": True,
             "context_preview": True,
             "live_execution": False,
+            "test_load": False,
+            "deterministic_verdict": False,
             "mcp_connect": False,
+            "mcp_tool_call": False,
             "llm_inference": False,
         }
         assert [s["id"] for s in data["skills"]] == [
@@ -90,7 +93,10 @@ def test_workspace_reports_operator_gated_runtime_capabilities(tmp_path, monkeyp
         "draft_editing": True,
         "context_preview": True,
         "live_execution": True,
+        "test_load": True,
+        "deterministic_verdict": True,
         "mcp_connect": True,
+        "mcp_tool_call": True,
         "llm_inference": True,
     }
 

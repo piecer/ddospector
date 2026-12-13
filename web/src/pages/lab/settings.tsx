@@ -52,8 +52,8 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
       available: data.capabilities.live_execution,
       detail: data.capabilities.live_execution
         ? c(
-            "Operator-gated baseline execution is available; every run still requires confirmed profile, gate and authority documents. No test-load transmitter is implemented.",
-            "운영자 게이트 기준선 실행을 사용할 수 있습니다. 각 실행에는 확인된 프로필, 게이트, 권한 문서가 필요하며 시험 부하 송신기는 구현되지 않았습니다.",
+            "Validated LIVE plans can execute a baseline, up to two sequential test-load requests, and a deterministic service-probe verdict after explicit operator confirmation.",
+            "검증된 LIVE 계획은 명시적 운영자 확인 후 기준선, 최대 2개의 순차 시험 부하 요청, 결정적 서비스 프로브 판정을 실행할 수 있습니다.",
           )
         : c(
             "The API does not admit live runs.",
@@ -65,13 +65,37 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
       available: data.capabilities.mcp_connect,
       detail: data.capabilities.mcp_connect
         ? c(
-            "Confirmed decisions may perform a real server handshake and tool discovery; device control remains unavailable.",
-            "확인된 결정문으로 실제 서버 핸드셰이크와 도구 검색을 수행할 수 있으며 장치 제어는 계속 사용할 수 없습니다.",
+            "Validated and explicitly confirmed actions may perform a real handshake, tool discovery, and a scoped MCP tool call.",
+            "검증 후 명시적으로 확인한 작업은 실제 핸드셰이크, 도구 검색, 범위가 지정된 MCP 도구 호출을 수행할 수 있습니다.",
           )
         : c(
             "No server handshake, tool discovery, or device control.",
             "서버 핸드셰이크, 도구 검색, 장치 제어를 수행하지 않습니다.",
           ),
+    },
+    {
+      name: "TEST_LOAD",
+      available: data.capabilities.test_load,
+      detail: c(
+        "Up to two sequential requests to the same validated owned target, within the single LIVE budget.",
+        "단일 LIVE 예산 안에서 동일한 검증된 소유 대상에 최대 2개의 순차 요청을 전송합니다.",
+      ),
+    },
+    {
+      name: c("Deterministic verdict", "결정적 판정"),
+      available: data.capabilities.deterministic_verdict,
+      detail: c(
+        "Only a complete, successful TEST_LOAD under the confirmed service-probe rule can mint SERVICE_PROBE_SATISFIED; partial or terminal loads keep the result unset. It is not an overall defense verdict and AI output is not used.",
+        "확인된 서비스 프로브 규칙에서 TEST_LOAD가 완전히 성공한 경우에만 SERVICE_PROBE_SATISFIED를 생성합니다. 부분·종료 결과는 판정을 비워 두며, 전체 방어 판정이 아니고 AI 출력은 사용하지 않습니다.",
+      ),
+    },
+    {
+      name: c("MCP tool call", "MCP 도구 호출"),
+      available: data.capabilities.mcp_tool_call,
+      detail: c(
+        "One validated and explicitly confirmed tool call, checked against the server-advertised input schema.",
+        "서버가 광고한 입력 스키마와 대조한 뒤 검증·명시 확인된 도구 호출 1회를 수행합니다.",
+      ),
     },
     {
       name: c("LLM inference", "LLM 추론"),

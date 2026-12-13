@@ -7,6 +7,7 @@ reported as what the model actually returned; it changes no policy, budget, meas
 and `POST /api/v1/agent/execute` remains denied.
 """
 
+import json
 import time
 from collections import deque
 from threading import Lock
@@ -132,7 +133,7 @@ def generate(store, profile_id: str, prompt: str) -> dict:
     except (ValueError, RecursionError, UnicodeError):
         raise DraftError("AI_INFER_PROTOCOL") from None
     text, finish_reason = completion(data)
-    return {
+    result = {
         "status": "GENERATED",
         "profile": profile["id"],
         "model": profile["model"],
@@ -146,6 +147,11 @@ def generate(store, profile_id: str, prompt: str) -> dict:
         "authority": "NONE",
         "authority_note": "Model output is not an approval, a measurement or a verdict.",
     }
+    try:
+        json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise DraftError("AI_INFER_PROTOCOL") from None
+    return result
 
 
 def send(origin: str, body: dict, headers: dict) -> httpx2.Response:
@@ -196,13 +202,18 @@ def completion(data: object) -> tuple[str, str]:
             raise DraftError("AI_INFER_EMPTY")
         if len(text) > RESPONSE_BYTES:
             raise DraftError("AI_INFER_TOO_LARGE")
+        text.encode("utf-8")
         finish_reason = choice.get("finish_reason")
         if finish_reason is not None and (
             not isinstance(finish_reason, str) or len(finish_reason) > 64
         ):
             raise ValueError
+        if finish_reason is not None:
+            finish_reason.encode("utf-8")
         return text, finish_reason
     except DraftError:
         raise
-    except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+    except (
+        ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, UnicodeError
+    ):
         raise DraftError("AI_INFER_PROTOCOL") from None
