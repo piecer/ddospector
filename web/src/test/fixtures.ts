@@ -31,7 +31,10 @@ export function workspaceFixture(): WorkspaceSnapshot {
       draft_editing: true,
       context_preview: true,
       live_execution: false,
+      test_load: false,
+      deterministic_verdict: false,
       mcp_connect: false,
+      mcp_tool_call: false,
       llm_inference: false,
     },
   };

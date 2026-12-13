@@ -15,21 +15,26 @@ it("accepts the retained actual capture graph and preserves both input corpora",
   expect(JSON.stringify([current, legacy])).toBe(before);
 });
 
+it("rejects a scope-only mutation", () => {
+  const changed = structuredClone(current);
+  changed.scope = "FULL_DUT_W2_ACCEPTED";
+  expect(() => validateNormalWire(changed, legacy, current.producer_source_sha256)).toThrow();
+});
+
 const faults: [string, string[], unknown][] = [
-  ["failed probe", ["proof", "probe_exit"], 1],
+  ["failed probe", ["proof", "projection", "probe", "exit"], 1],
   ["SQL readback incomplete", ["proof", "report", "stored_result_matches_http"], false],
   ["foreign report", ["proof", "report", "run_id"], "foreign"],
-  ["failed selected worker", ["proof", "workers", "selected", "code"], 69],
-  ["succeeded refusal", ["proof", "workers", "repeat", "code"], 0],
-  ["live worker", ["proof", "workers", "selected", "absent"], false],
-  ["timed out worker", ["proof", "workers", "selected", "timed_out"], true],
-  ["foreign pid", ["proof", "origins", "selected", "pid"], -1],
-  ["foreign start", ["proof", "origins", "selected", "identity", "start_ticks"], "foreign"],
-  ["foreign checkout", ["proof", "origins", "selected", "root"], "/foreign"],
-  ["missing origin", ["proof", "origins", "probe"], null],
-  ["unretired children", ["proof", "native", "clean"], false],
-  ["unretired PostgreSQL", ["proof", "pg", "state"], "OWNED"],
-  ["missing cleanup journal", ["proof", "pg", "journal"], []],
+  ["failed selected worker", ["proof", "projection", "workers", "selected", "code"], 69],
+  ["succeeded refusal", ["proof", "projection", "workers", "repeat", "code"], 0],
+  ["live worker", ["proof", "projection", "workers", "selected", "absent"], false],
+  ["timed out worker", ["proof", "projection", "workers", "selected", "timed_out"], true],
+  ["non-distinct processes", ["proof", "projection", "native", "distinct_processes"], 4],
+  ["foreign checkout", ["proof", "projection", "probe", "command", "1"], "/home1/foreign"],
+  ["missing origin", ["proof", "projection", "probe", "modules"], null],
+  ["unretired children", ["proof", "projection", "native", "clean"], false],
+  ["unretired PostgreSQL", ["proof", "projection", "postgres", "state"], "OWNED"],
+  ["missing cleanup", ["proof", "projection", "postgres", "container_absent"], false],
   ["synthetic origin", ["origin", "transport"], "SIMULATED"],
   ["missing proof", ["proof"], null],
 ];
@@ -71,28 +76,30 @@ it("rejects modified raw response bytes", () => {
   changed.cases[0].raw += " ";
   expect(() => validateNormalWire(changed, legacy, current.producer_source_sha256)).toThrow();
 });
+it.each(["missing", "different"])("rejects %s PostgreSQL image identity", mutation => {
+  const changed = structuredClone(current), proof = object(changed.proof);
+  const postgres = object(object(proof.projection).postgres);
+  if (mutation === "missing") delete postgres.image_id;
+  else postgres.image_id = `sha256:${"0".repeat(64)}`;
+  expect(() => validateNormalWire(changed, legacy, current.producer_source_sha256)).toThrow();
+});
 
 const object = (value: unknown) => value as Record<string, unknown>;
-it.each(["missing native origins", "foreign run argv", "wrong module path", "native errors",
+it.each(["missing worker", "foreign run binding", "wrong module path", "native errors",
   "false volume absence", "missing raw hashes"])("rejects review reproduction: %s", fault => {
   validateNormalWire(current, legacy, current.producer_source_sha256);
   const changed = structuredClone(current), proof = object(changed.proof);
-  const native = object(proof.native), origins = object(proof.origins);
-  if (fault === "missing native origins") delete native.origins;
-  else if (fault === "foreign run argv") {
-    const selected = object(object(proof.workers).selected);
-    const pid = String(object(selected.identity).pid);
-    const argv = object(object(native.origins)[pid]).argv as string[];
-    argv[argv.length - 1] = "foreign-run";
+  const projection = object(proof.projection);
+  const native = object(projection.native), workers = object(projection.workers);
+  if (fault === "missing worker") delete workers.selected;
+  else if (fault === "foreign run binding") {
+    object(workers.selected).run_binding = "OTHER_RUN";
   } else if (fault === "wrong module path") {
-    object(object(origins.selected).modules)["aiddos.runs.worker"] = {
+    object(object(workers.selected).modules)["aiddos.runs.worker"] = {
       path: "tools/normal_wire.py", sha256: current.producer_source_sha256["tools/normal_wire.py"],
     };
   } else if (fault === "native errors") (native.errors as unknown[]).push("retirement unconfirmed");
-  else if (fault === "false volume absence") {
-    const entry = (object(proof.pg).journal as Record<string, unknown>[])
-      .find(e => e.event === "volume_absence_readback")!;
-    entry.stderr = "Cannot connect to the Docker daemon";
-  } else delete proof.artifacts;
+  else if (fault === "false volume absence") object(projection.postgres).volume_absent = false;
+  else delete proof.artifacts;
   expect(() => validateNormalWire(changed, legacy, current.producer_source_sha256)).toThrow();
 });

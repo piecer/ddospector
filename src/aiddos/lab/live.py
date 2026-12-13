@@ -1,8 +1,9 @@
 """M5 execution state machine over an admitted session; transport stays in baseline.
 
-The machine can move stages and record what actually happened. It cannot mint an
-instrument acceptance, an instrument, an approval, a defense verdict, or traffic: a
-test-load stage that has no accepted instrument and no transmitter records zero load.
+The machine can move stages and record what actually happened. It never creates an
+instrument acceptance or operator confirmation. A confirmed plan may send at most two
+sequential requests to the same owned target and may mint only the deterministic
+service-probe verdict defined below; AI output is never verdict authority.
 Every stage decision is one create-only durable record; a consumed stage is never
 rewritten, and a second vertical against the same root is refused instead of repaired.
 """
@@ -13,7 +14,7 @@ from contextlib import suppress
 from time import time_ns
 
 from aiddos.evidence import rules
-from aiddos.lab import baseline, live_budget, live_gate, profile, session
+from aiddos.lab import baseline, live_budget, live_gate, profile, session, test_load
 
 MACHINE_STAGES = ("SENSOR_PREP", "BASELINE", "TEST_LOAD", "COLLECTION", "VERDICT", "REPORT")
 POLICY_KEYS = {
@@ -27,6 +28,8 @@ INSTRUMENT_KEYS = {
 }
 MAX_INSTRUMENT_BYTES = 4096
 MAX_INSTRUMENT_AGE_MS = 3600000
+TEST_LOAD_PLAN_KEYS = {"schema_version", "kind", "requests", "interval_ms"}
+VERDICT_PLAN_KEYS = {"schema_version", "kind", "enabled", "scope"}
 
 _CODES = frozenset({
     "LIVE_NOT_ADMITTED", "LIVE_NOT_AVAILABLE", "INVALID_GATE", "GATE_TOO_LARGE",
@@ -46,6 +49,8 @@ _CODES = frozenset({
     "AUTHORITY_PATH_INVALID", "POLICY_PATH_INVALID", "SITE_BINDING_PATH_INVALID",
     "INSTRUMENT_PATH_INVALID", "AUTHORITY_PATH_IO_ERROR", "POLICY_PATH_IO_ERROR",
     "SITE_BINDING_PATH_IO_ERROR", "INSTRUMENT_PATH_IO_ERROR",
+    "TEST_LOAD_PLAN_INVALID", "VERDICT_PLAN_INVALID", "TEST_LOAD_WINDOW_EXHAUSTED",
+    "TEST_LOAD_FAILED",
     "EXPIRED", "CANCELLED", "SESSION_CLOSED",
 })
 
@@ -109,7 +114,11 @@ def parse_instrument_acceptance(raw: bytes, *, accepted_gate: dict, now_ms=None)
         raise LiveError("INSTRUMENT_ACCEPTANCE_INVALID") from None
     if type(value) is not dict or set(value) != INSTRUMENT_KEYS:
         raise LiveError("INSTRUMENT_ACCEPTANCE_INVALID")
-    if value["schema_version"] != 1 or value["kind"] != "INSTRUMENT_ACCEPTANCE":
+    if (
+        type(value["schema_version"]) is not int
+        or value["schema_version"] != 1
+        or value["kind"] != "INSTRUMENT_ACCEPTANCE"
+    ):
         raise LiveError("INSTRUMENT_ACCEPTANCE_INVALID")
     if value["test_load_allowed"] is not True:
         raise LiveError("INSTRUMENT_ACCEPTANCE_INVALID")
@@ -128,6 +137,80 @@ def parse_instrument_acceptance(raw: bytes, *, accepted_gate: dict, now_ms=None)
                 instrument_ref=value["instrument_ref"], accepted_by=value["accepted_by"],
                 accepted_unix_ms=decided, test_load_allowed=True,
                 instrument_sha256=_digest(value))
+
+
+def validate_test_load_plan(value, *, profile_budget: dict, approved_total: int) -> dict | None:
+    if value is None:
+        return None
+    if type(value) is not dict or set(value) != TEST_LOAD_PLAN_KEYS:
+        raise LiveError("TEST_LOAD_PLAN_INVALID")
+    if (
+        type(value["schema_version"]) is not int
+        or value["schema_version"] != 1
+        or value["kind"] != "TEST_LOAD_PLAN"
+        or type(value["requests"]) is not int
+        or not 1 <= value["requests"] <= test_load.MAX_REQUESTS
+        or type(value["interval_ms"]) is not int
+        or not 1000 <= value["interval_ms"] <= 5000
+        or value["interval_ms"] < profile_budget["min_interval_ms"]
+        or profile_budget["max_attempts"] < value["requests"] + 1
+        or approved_total < value["requests"] + 1
+    ):
+        raise LiveError("TEST_LOAD_PLAN_INVALID")
+    return dict(value)
+
+
+def build_request_plan(*, profile_budget: dict, approved_total: int,
+                       test_load_plan: dict | None) -> dict:
+    load_plan = validate_test_load_plan(
+        test_load_plan,
+        profile_budget=profile_budget,
+        approved_total=approved_total,
+    )
+    load_requests = 0 if load_plan is None else load_plan["requests"]
+    baseline_attempts = min(
+        profile_budget["max_attempts"] - load_requests,
+        approved_total - load_requests,
+    )
+    if baseline_attempts <= 0:
+        raise LiveError("BUDGET_EXHAUSTED")
+    return {
+        "test_load_plan": load_plan,
+        "test_load_requests": load_requests,
+        "baseline_attempts_reserved": baseline_attempts,
+    }
+
+
+def validate_verdict_plan(value) -> dict | None:
+    if value is None:
+        return None
+    if type(value) is not dict or set(value) != VERDICT_PLAN_KEYS:
+        raise LiveError("VERDICT_PLAN_INVALID")
+    if (
+        type(value["schema_version"]) is not int
+        or value["schema_version"] != 1
+        or value["kind"] != "DETERMINISTIC_VERDICT_PLAN"
+        or value["enabled"] is not True
+        or value["scope"] != "SERVICE_PROBE_ONLY"
+    ):
+        raise LiveError("VERDICT_PLAN_INVALID")
+    return dict(value)
+
+
+def validate_verdict_scope(verdict_plan, test_load_plan, policy) -> None:
+    if verdict_plan is None:
+        return
+    if (
+        test_load_plan is None
+        or policy["profile_id"] != "tcpreplay-policy"
+        or policy["ip_version"] != 4
+        or policy["protocol"] != "TCP"
+        or policy["expected_action"] != "ALLOW"
+        or policy["delivery_expectation"] != "ALLOW"
+        or policy["detection_required"] is not False
+        or policy["evidence_requirements"] != ["service_probe"]
+    ):
+        raise LiveError("VERDICT_PLAN_INVALID")
 
 
 def _record_stage(owner: session.SessionOwner, stage: str, outcome: str, **fields) -> dict:
@@ -151,6 +234,7 @@ def _record_stage(owner: session.SessionOwner, stage: str, outcome: str, **field
 def run_vertical(owner: session.SessionOwner, *, raw_profile: bytes,
                 gate_raw: bytes, confirmed_gate_sha256: str, site_binding: dict,
                 policy: dict, instrument_acceptance: bytes | None = None,
+                test_load_plan: dict | None = None, verdict_plan: dict | None = None,
                 now_ms: int | None = None) -> dict:
     """Execute the machine for one admitted session root; the response decides BASELINE."""
     if not isinstance(owner, session.SessionOwner):
@@ -172,6 +256,14 @@ def run_vertical(owner: session.SessionOwner, *, raw_profile: bytes,
     except live_gate.GateError as failure:
         raise LiveError(failure.code) from None
     policy = validate_policy(policy)
+    request_plan = build_request_plan(
+        profile_budget=values["budget"],
+        approved_total=accepted["approved_total_requests"],
+        test_load_plan=test_load_plan,
+    )
+    load_plan = request_plan["test_load_plan"]
+    verdict_plan = validate_verdict_plan(verdict_plan)
+    validate_verdict_scope(verdict_plan, load_plan, policy)
     instrument = None
     if instrument_acceptance is not None:
         instrument = parse_instrument_acceptance(
@@ -179,6 +271,8 @@ def run_vertical(owner: session.SessionOwner, *, raw_profile: bytes,
             accepted_gate=accepted,
             now_ms=now_ms,
         )
+    if load_plan is not None and instrument is None:
+        raise LiveError("INSTRUMENT_NOT_ACCEPTED")
     try:
         budget = live_budget.LiveBudget(owner, accepted).claim()
     except live_budget.BudgetError as failure:
@@ -192,10 +286,7 @@ def run_vertical(owner: session.SessionOwner, *, raw_profile: bytes,
         gate_sha256=accepted["gate_sha256"],
     ))
 
-    reserve = min(values["budget"]["max_attempts"],
-                  accepted["approved_total_requests"] - budget.spent())
-    if reserve <= 0:
-        raise LiveError("BUDGET_EXHAUSTED")
+    reserve = request_plan["baseline_attempts_reserved"]
     try:
         budget.acquire("BASELINE")
     except live_budget.BudgetError as failure:
@@ -230,36 +321,96 @@ def run_vertical(owner: session.SessionOwner, *, raw_profile: bytes,
                     defense_verdict=None, verdict_authority="OPERATOR_APPROVAL_REQUIRED",
                     baseline_outcome=result["outcome"])
 
+    load_result = None
     if instrument is None:
         # A refused stage takes no permit and spends nothing.
         stages.append(_record_stage(owner, "TEST_LOAD", "INSTRUMENT_NOT_ACCEPTED",
                                     load_generated=0))
-    else:
-        # No transmitter exists in this checkout; acceptance never manufactures traffic.
-        stages.append(_record_stage(owner, "TEST_LOAD", "TRANSMITTER_NOT_IMPLEMENTED",
+    elif load_plan is None:
+        stages.append(_record_stage(owner, "TEST_LOAD", "TEST_LOAD_NOT_REQUESTED",
                                     load_generated=0,
                                     instrument_sha256=instrument["instrument_sha256"]))
+    else:
+        try:
+            budget.acquire("TEST_LOAD")
+            load_result = test_load.execute(
+                owner,
+                requests=load_plan["requests"],
+                interval_ms=load_plan["interval_ms"],
+            )
+            load_charge = budget.charge("TEST_LOAD", load_result["requests_executed"])
+        except (live_budget.BudgetError, test_load.TestLoadError) as failure:
+            raise LiveError(failure.code) from None
+        stages.append(_record_stage(
+            owner,
+            "TEST_LOAD",
+            load_result["outcome"],
+            load_generated=load_result["requests_executed"],
+            successful_requests=load_result["successful_requests"],
+            instrument_sha256=instrument["instrument_sha256"],
+            test_load_result_sha256=_digest(load_result),
+            spent=load_charge["spent"],
+            remaining=load_charge["remaining"],
+        ))
 
     captures = {"ingress": {"packet_count": 0}, "egress": {"packet_count": 0}}
-    coverage = "NOT_INGESTED"
+    requests_executed = 0 if load_result is None else load_result["requests_executed"]
+    probe_observed = requests_executed > 0
+    probe_complete = (
+        load_result is not None
+        and requests_executed == load_result["requests_planned"]
+    )
+    coverage = (
+        "SERVICE_PROBE_COMPLETE" if probe_complete
+        else "SERVICE_PROBE_PARTIAL" if probe_observed
+        else "NOT_INGESTED"
+    )
     observations = {name: None for name in policy["evidence_requirements"]}
-    observations["service_probe"] = _digest(result)
-    stages.append(_record_stage(owner, "COLLECTION", "NO_INGRESS_RECORDS",
-                                coverage=coverage, captured_records=0))
+    service_probe = None
+    if probe_observed and load_result is not None:
+        service_probe = _digest(load_result)
+    observations["service_probe"] = service_probe
+    stages.append(_record_stage(
+        owner,
+        "COLLECTION",
+        "SERVICE_PROBE_COLLECTED" if probe_observed else "NO_INGRESS_RECORDS",
+        coverage=coverage,
+        captured_records=requests_executed,
+    ))
 
-    issues, outcome = rules.evaluate(rules.rule_for(policy), policy, coverage, captures, None)
+    deterministic = (
+        verdict_plan is not None
+        and probe_complete
+        and load_result is not None
+        and load_result["outcome"] == "TEST_LOAD_COMPLETED"
+    )
+    if deterministic:
+        issues = []
+        outcome = "SATISFIED"
+    else:
+        issues, outcome = rules.evaluate(rules.rule_for(policy), policy, coverage, captures, None)
     gate = rules.defense_gate(policy, observations)
+    defense_verdict = (
+        "SERVICE_PROBE_SATISFIED" if deterministic and outcome == "SATISFIED"
+        else "SERVICE_PROBE_VIOLATED" if deterministic else None
+    )
+    verdict_authority = (
+        "DETERMINISTIC_RULE_ENGINE" if deterministic else gate["verdict_authority"]
+    )
     stages.append(_record_stage(
         owner, "VERDICT", outcome, issues=issues, criterion_admissible=gate["admissible"],
-        missing_evidence=gate["missing"], defense_verdict=None,
-        verdict_authority=gate["verdict_authority"]))
+        missing_evidence=gate["missing"], defense_verdict=defense_verdict,
+        verdict_authority=verdict_authority))
 
     report = dict(schema_version=1, kind="LIVE_VERTICAL_RESULT",
                   gate_sha256=accepted["gate_sha256"], decision_ref=accepted["decision_ref"],
                   profile_sha256=owner.profile_sha256, authority_sha256=owner.authority_sha256,
                   stages=[dict(stage=s["stage"], outcome=s["outcome"]) for s in stages],
-                  test_load_generated=0, defense_verdict=None,
-                  verdict_authority=gate["verdict_authority"],
+                  test_load_generated=(
+                      0 if load_result is None else load_result["requests_executed"]
+                  ),
+                  defense_verdict=defense_verdict,
+                  verdict_authority=verdict_authority,
                   budget=budget.settle())
     stages.append(_record_stage(owner, "REPORT", "REPORTED", report_sha256=_digest(report)))
     return dict(report, stages=stages, baseline_outcome=result["outcome"])

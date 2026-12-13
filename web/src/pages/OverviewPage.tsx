@@ -177,8 +177,8 @@ export function OverviewPage({ data, locale, navigate }: PageProps) {
           <p>
             {data.capabilities.live_execution
               ? c(
-                  "Confirmed documents can execute one bounded baseline request. No test-load transmitter or automatic verdict exists; other capabilities are reported separately.",
-                  "확인된 문서로 제한된 기준선 요청 하나를 실행할 수 있습니다. 시험 부하 송신기나 자동 판정은 없으며 다른 기능은 별도로 표시됩니다.",
+                  "A validated plan can run a bounded baseline, up to two sequential owned-target test requests, and an evidence-limited deterministic verdict after explicit confirmation.",
+                  "검증된 계획은 명시적 확인 후 제한된 기준선, 최대 2개의 순차 소유 대상 시험 요청, 증거 범위가 제한된 결정적 판정을 수행할 수 있습니다.",
                 )
               : c(
                   "This build saves local drafts and previews agent instructions. It does not connect equipment or generate traffic.",

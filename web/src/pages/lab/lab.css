@@ -52,7 +52,78 @@
   margin-top: 0.5rem;
 }
 
+.mcp-result {
+  display: grid;
+  gap: 1rem;
+}
+
+.mcp-result-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.mcp-result-grid > div,
+.mcp-structured-list > div {
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--panel-raised);
+}
+
+.mcp-result-grid dt,
+.mcp-structured-list dt {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.mcp-result-grid dd,
+.mcp-structured-list dd {
+  margin: 0.35rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.mcp-result-section h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+}
+
+.mcp-result-section p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.mcp-structured-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.mcp-result-raw {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+}
+
+.mcp-result-raw summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.mcp-result-raw pre {
+  overflow: auto;
+  max-height: 20rem;
+  margin-bottom: 0;
+}
+
 @media (max-width: 600px) {
+  .mcp-result-grid,
+  .mcp-structured-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .lab-page .dialog .button-row > .button {
     flex: 1 1 10rem;
     justify-content: center;

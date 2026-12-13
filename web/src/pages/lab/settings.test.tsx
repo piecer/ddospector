@@ -66,7 +66,10 @@ describe("SettingsPage", () => {
     const data = workspaceFixture();
     Object.assign(data.capabilities, {
       live_execution: true,
+      test_load: true,
+      deterministic_verdict: true,
       mcp_connect: true,
+      mcp_tool_call: true,
       llm_inference: true,
     });
     data.meta.live_enabled = true;
@@ -79,8 +82,8 @@ describe("SettingsPage", () => {
     expect(screen.getByText("운영자 게이트 외부 요청")).toBeVisible();
     expect(screen.queryByText("오프라인")).not.toBeInTheDocument();
     expect(screen.getByText(/운영자 게이트로 열려 있습니다/)).toBeVisible();
-    expect(screen.getByText(/운영자 게이트 기준선/)).toBeVisible();
-    expect(screen.getByText(/핸드셰이크와 도구 검색/)).toBeVisible();
+    expect(screen.getByText(/최대 2개의 순차 시험 부하 요청/)).toBeVisible();
+    expect(screen.getByText(/범위가 지정된 MCP 도구 호출/)).toBeVisible();
     expect(screen.getByText(/실제 모델 응답/)).toBeVisible();
   });
 

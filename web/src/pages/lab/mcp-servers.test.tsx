@@ -256,7 +256,7 @@ describe("McpServersPage", () => {
     },
   );
 
-  it("connects an admitted server with an operator document and separate confirmation", async () => {
+  it("validates, requests operator confirmation, then connects", async () => {
     const data = workspaceFixture();
     Object.assign(data.capabilities, { mcp_connect: true });
     data.mcp_servers = [server];
@@ -269,9 +269,28 @@ describe("McpServersPage", () => {
       confirmed_unix_ms: 1770000000000,
       discovery_only: true,
     };
-    const confirmation = "a".repeat(64);
-    const fetch = vi.fn().mockResolvedValue(
-      new Response(
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "VALIDATED",
+        validation_id: "00000000-0000-4000-8000-000000000001",
+        kind: "MCP_CONNECT",
+        summary: {
+          server_id: server.id,
+          endpoint: server.endpoint,
+          discovery_only: true,
+          requests_planned: 3,
+        },
+        expires_unix_ms: 1770000300000,
+        confirmation_required: true,
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "CONFIRMED",
+        kind: "MCP_CONNECT",
+        confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
+        confirmed_by: "operator",
+        expires_unix_ms: 1770000300000,
+      })))
+      .mockResolvedValueOnce(new Response(
         JSON.stringify({
           status: "CONNECTED",
           endpoint: server.endpoint,
@@ -285,8 +304,38 @@ describe("McpServersPage", () => {
           device_control: "NOT_IMPLEMENTED",
         }),
         { status: 200 },
-      ),
-    );
+      ))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "VALIDATED",
+        validation_id: "00000000-0000-4000-8000-000000000002",
+        kind: "MCP_TOOL_CALL",
+        summary: {
+          server_id: server.id,
+          endpoint: server.endpoint,
+          tool_name: "read_counter",
+          arguments: {},
+          requests_planned: 4,
+        },
+        expires_unix_ms: 1770000300000,
+        confirmation_required: true,
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "CONFIRMED",
+        kind: "MCP_TOOL_CALL",
+        confirmation_token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+        confirmed_by: "operator",
+        expires_unix_ms: 1770000300000,
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "CALLED",
+        endpoint: server.endpoint,
+        tool_name: "read_counter",
+        result: { content: [{ type: "text", text: "counter=0" }], isError: false },
+        requests_made: 4,
+        source: "ACTUAL_SERVER_RESPONSE",
+        authority: "OPERATOR_CONFIRMED_TOOL_CALL",
+        device_control: "OPERATOR_CONFIRMED",
+      })));
     vi.stubGlobal("fetch", fetch);
     render(<McpServersPage {...props({ data })} />);
     fireEvent.change(screen.getByLabelText("Server to connect"), {
@@ -295,25 +344,45 @@ describe("McpServersPage", () => {
     fireEvent.change(screen.getByLabelText("Operator decision document"), {
       target: { value: JSON.stringify(decision) },
     });
-    fireEvent.change(screen.getByLabelText("Confirmed decision SHA-256"), {
-      target: { value: confirmation },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
+    expect(await screen.findByText("Validation passed · confirmation required")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and connect" }));
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Connected to fixture-observer",
     );
-    expect(screen.getByText("read_counter")).toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith(
+    expect(screen.getAllByText("read_counter")).toHaveLength(2);
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      `/api/v1/mcp/servers/${server.id}/validate`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(fetch).toHaveBeenNthCalledWith(
+      3,
       `/api/v1/mcp/servers/${server.id}/connect`,
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
           server_id: server.id,
           decision,
-          confirmed_decision_sha256: confirmation,
+          confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
         }),
       }),
     );
+    fireEvent.change(screen.getByLabelText("Tool"), {
+      target: { value: "read_counter" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Validate tool call" }));
+    expect(await screen.findByText("Tool call validated · confirmation required")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and call tool" }));
+    expect(await screen.findByText("Actual tool result")).toBeVisible();
+    const result = screen.getByRole("group", { name: "Actual tool result" });
+    expect(within(result).getByText("Endpoint")).toBeVisible();
+    expect(within(result).getByText(server.endpoint)).toBeVisible();
+    expect(within(result).getByText("Tool")).toBeVisible();
+    expect(within(result).getByText("Requests")).toBeVisible();
+    expect(within(result).getByText("counter=0")).toBeVisible();
+    const raw = within(result).getByText("Complete tool result (JSON)").closest("details");
+    expect(raw).not.toHaveAttribute("open");
   });
 
   it("saves usage instructions through the actual wrapper and reads back real workspace data", async () => {

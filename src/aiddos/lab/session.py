@@ -115,7 +115,8 @@ class SessionOwner:
 
     @classmethod
     def admit(cls, raw_profile: bytes, confirmed_profile_sha256: str, state_directory: str,
-              *, raw_authority=None, confirmed_authority_sha256=None, site_binding=None):
+              *, raw_authority=None, confirmed_authority_sha256=None, site_binding=None,
+              before_claim=None):
         start = _clock()
         wall_start = _wall_ms()
         if type(raw_profile) is not bytes:
@@ -173,6 +174,8 @@ class SessionOwner:
                 raise SessionError('AUTHORITY_MISMATCH')
             if _clock() >= owner._deadline or _wall_ms() >= grant.expires_ms:
                 raise SessionError('EXPIRED')
+            if before_claim is not None:
+                before_claim()
             owner._record('baseline-claim.json', 'BASELINE_SESSION_CLAIM',
                           budget=owner._budget)
             owner._identity_check()
@@ -182,6 +185,9 @@ class SessionOwner:
             owner._retire_root()
             raise SessionError(failure.code,
                                failure.cleanup_uncertain or owner._uncertain) from None
+        except Exception:
+            owner._retire_root()
+            raise
         return owner
 
     def _acquire_root(self):

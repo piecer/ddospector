@@ -23,27 +23,66 @@ const object = (value: unknown): Record<string, unknown> => {
   assert(value !== null && typeof value === "object" && !Array.isArray(value));
   return value as Record<string, unknown>;
 };
-const array = (value: unknown): unknown[] => {
-  assert(Array.isArray(value));
-  return value;
-};
 const keys = (value: object, expected: string[]) =>
   assert.deepEqual(Object.keys(value).sort(), [...expected].sort());
 const workerExits: Record<string, number> = {
   selected: 0, repeat: 69, "previous-attempt": 69, "unresolved-lease": 69,
 };
+const normalWireScope = "Current real private PostgreSQL/separate-worker ASGI HTTP capture; " +
+  "portable logical proof projection and 39 unchanged historical synthetic negatives. " +
+  "Not TCP/DUT/W2 acceptance.";
+const forbiddenPortableKeys = new Set([
+  "at_ns", "boot_id", "cid", "cwd", "daemon_root", "directory", "environment",
+  "exe", "inode", "owner_process", "pid", "socket", "start_ticks",
+]);
+const forbiddenPortableText = [
+  "/home/", "/home1/", "/Users/", "/tmp/", "/usr/bin/", "/var/run/",
+  ".hermes/", "ddospector-evidence",
+];
+
+function validatePortable(value: unknown) {
+  if (Array.isArray(value)) {
+    for (const item of value) validatePortable(item);
+  } else if (value !== null && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      assert(!forbiddenPortableKeys.has(key));
+      validatePortable(item);
+    }
+  } else if (typeof value === "string") {
+    assert(!forbiddenPortableText.some(fragment => value.includes(fragment)));
+  }
+}
+
+function validateModules(
+  raw: unknown,
+  sources: Record<string, string>,
+  required: string[],
+) {
+  const modules = object(raw);
+  for (const name of required) assert(Object.hasOwn(modules, name));
+  for (const [name, rawModule] of Object.entries(modules)) {
+    const module = object(rawModule);
+    keys(module, ["path", "sha256"]);
+    assert.equal(typeof module.path, "string");
+    assert.equal(module.sha256, sources[module.path as string]);
+    const stem = `src/${name.replaceAll(".", "/")}`;
+    assert((name === "scenario_producer" ? ["tests/api/scenario_producer.py"] :
+      [`${stem}.py`, `${stem}/__init__.py`]).includes(module.path as string));
+  }
+}
 
 function validateProof(value: NormalWireFixture, sources: Record<string, string>) {
   const origin = object(value.origin);
-  keys(origin, ["transport", "legacy_sha256", "probe"]);
+  keys(origin, ["transport", "legacy_sha256", "probe", "proof"]);
   assert.equal(origin.transport, "IN_PROCESS_ASGI_HTTP");
   assert.equal(origin.legacy_sha256,
     "e3ee5b76d6a180d3a6d61462174c695989c444adc2f4bdb9c11a94d0aca47922");
   assert.equal(origin.probe, "tests/runs/phase1_probe.py");
+  assert.equal(origin.proof, "PORTABLE_LOGICAL_PROJECTION");
   const proof = object(value.proof);
-  keys(proof, ["probe_exit", "probe_process", "report", "workers", "worker_starts",
-    "origins", "native", "pg", "artifacts"]);
-  assert.equal(proof.probe_exit, 0);
+  keys(proof, ["projection", "raw_capture_sha256", "report", "artifacts"]);
+  assert(typeof proof.raw_capture_sha256 === "string" &&
+    /^[0-9a-f]{64}$/.test(proof.raw_capture_sha256));
   const report = object(proof.report), terminal = JSON.parse(value.cases[10].raw);
   const artifacts = object(proof.artifacts);
   keys(artifacts, ["captured-wire.json", "result.json"]);
@@ -67,99 +106,56 @@ function validateProof(value: NormalWireFixture, sources: Record<string, string>
   assert.equal(report.unresolved_lease_refused, "REAL_CLAIM_WITHOUT_COMPUTATION");
   assert.deepEqual(report.source, Object.fromEntries(Object.entries(sources)
     .filter(([path]) => path.startsWith("src/") && path.endsWith(".py"))));
-  const workers = object(proof.workers), origins = object(proof.origins);
-  const starts = object(proof.worker_starts), process = object(proof.probe_process);
+  const projection = object(proof.projection);
+  keys(projection, ["probe", "workers", "native", "postgres", "report_run_binding"]);
+  const probe = object(projection.probe);
+  keys(probe, ["command", "exit", "retired", "modules"]);
+  assert.deepEqual(probe.command,
+    ["python", "tests/runs/phase1_probe.py", "capture/handoff.json"]);
+  assert.equal(probe.exit, 0);
+  assert.equal(probe.retired, true);
+  validateModules(probe.modules, sources, ["aiddos.api.app", "scenario_producer"]);
+  const workers = object(projection.workers);
   keys(workers, Object.keys(workerExits));
-  keys(starts, Object.keys(workerExits));
-  keys(origins, ["probe", ...Object.keys(workerExits)]);
-  const native = object(proof.native), identities = array(native.identities);
-  keys(native, ["clean", "remaining", "identities", "origins", "signals",
-    "reaped_descendants", "remaining_direct_children", "errors", "pidfds_closed"]);
-  assert.equal(native.clean, true);
-  assert.deepEqual(native.remaining, []);
-  for (const key of ["errors", "remaining_direct_children", "signals"])
-    assert.deepEqual(native[key], []);
-  assert.equal(native.pidfds_closed, true);
-  const executions = object(native.origins);
-  const root = object(origins.probe).root;
-  assert(typeof root === "string");
-  const probeIdentity = object(object(origins.probe).identity);
-  assert.equal(process.actual_exit, proof.probe_exit);
-  assert.equal(process.forced, false);
-  for (const key of ["log_pipes_closed", "reaped", "absent", "stdout_closed", "stderr_closed"])
-    assert.equal(process[key], true);
-  for (const key of ["pid", "start_ticks", "boot_id"])
-    assert.equal(process[key], probeIdentity[key]);
-  assert.equal(process.cwd, root);
-  const probeArgv = array(process.argv);
-  assert.equal(probeArgv.length, 3);
-  assert.equal(probeArgv[1], `${root}/tests/runs/phase1_probe.py`);
-  const pids = new Set<unknown>();
-  for (const [role, raw] of Object.entries(origins)) {
-    const observation = object(raw), identity = object(observation.identity);
-    assert.equal(observation.root, root);
-    assert.equal(observation.pid, identity.pid);
-    assert(identities.some(item => {
-      const actual = object(item);
-      return actual.pid === identity.pid && actual.start_ticks === identity.start_ticks &&
-        actual.boot_id === identity.boot_id;
-    }));
-    pids.add(identity.pid);
-    const execution = object(executions[String(identity.pid)]);
-    assert.equal(execution.cwd, root);
-    assert.deepEqual(execution.argv, role === "probe" ? probeArgv : object(starts[role]).argv);
-    const modules = object(observation.modules);
-    const required = role === "probe" ? ["aiddos.api.app", "scenario_producer"] :
-      ["aiddos.runs.worker", "aiddos.runs.offline"];
-    for (const name of required) assert(Object.hasOwn(modules, name));
-    for (const [name, rawModule] of Object.entries(modules)) {
-      const module = object(rawModule);
-      assert.equal(typeof module.path, "string");
-      assert(Object.hasOwn(sources, module.path as string));
-      assert.equal(module.sha256, sources[module.path as string]);
-      const stem = `src/${name.replaceAll(".", "/")}`;
-      assert((name === "scenario_producer" ? ["tests/api/scenario_producer.py"] :
-        [`${stem}.py`, `${stem}/__init__.py`]).includes(module.path as string));
-    }
-    if (role !== "probe") {
-      const worker = object(workers[role]);
-      assert.equal(worker.code, workerExits[role]);
-      assert.equal(worker.absent, true);
-      assert.equal(worker.timed_out, false);
-      assert.deepEqual(worker.identity, identity);
-      const start = object(starts[role]);
-      keys(start, ["identity", "argv"]);
-      assert.deepEqual(start.identity, identity);
-      const argv = array(start.argv);
-      assert.equal(argv.length, 5);
-      assert.deepEqual(argv.slice(0, 4), [probeArgv[0], "-m", "ddospector.runs.worker", "--run-id"]);
-      assert(typeof argv[4] === "string" &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(argv[4]));
-      assert.equal(argv[4] === report.run_id, role === "selected" || role === "repeat");
-    }
+  for (const [role, code] of Object.entries(workerExits)) {
+    const worker = object(workers[role]);
+    keys(worker, ["command", "run_binding", "code", "timed_out", "absent", "modules"]);
+    const reportRun = role === "selected" || role === "repeat";
+    assert.deepEqual(worker.command,
+      ["python", "-m", "ddospector.runs.worker", "--run-id",
+        reportRun ? "report-run" : "independent-run"]);
+    assert.equal(worker.run_binding, reportRun ? "REPORT_RUN" : "OTHER_RUN");
+    assert.equal(worker.code, code);
+    assert.equal(worker.timed_out, false);
+    assert.equal(worker.absent, true);
+    validateModules(worker.modules, sources, ["aiddos.runs.worker", "aiddos.runs.offline"]);
   }
-  assert.equal(pids.size, 5);
-  const pg = object(proof.pg), journal = array(pg.journal).map(object);
-  assert.equal(pg.state, "CLEAN");
-  assert.equal(journal[0].backend_kind, "docker");
-  const registrations = journal.filter(e => e.event === "registered");
-  assert.equal(registrations.length, 1);
-  const registered = registrations[0], clean = journal.at(-1)!;
-  assert.equal(clean.event, "clean");
-  assert.equal(clean.cid, registered.cid);
-  assert.deepEqual(clean.volume, registered.volume);
-  assert.equal(object(registered.metadata).NetworkMode, "none");
-  assert.deepEqual(object(registered.metadata).PortBindings, {});
-  assert(journal.some(e => e.event === "container_absent" && e.cid === clean.cid));
-  const volumeReads = journal.filter(e => e.event === "volume_absence_readback");
-  assert.equal(volumeReads.length, 1);
-  assert.equal(volumeReads[0].code, 1);
-  assert.equal(volumeReads[0].timed_out, false);
-  assert.deepEqual(volumeReads[0].volume, clean.volume);
-  assert(typeof volumeReads[0].stdout === "string" && volumeReads[0].stdout.trim() === "");
-  assert(typeof volumeReads[0].stderr === "string");
-  assert.equal(volumeReads[0].stderr.trim(),
-    `Error response from daemon: get ${object(clean.volume).Name}: no such volume`);
+  assert.deepEqual(projection.native, {
+    clean: true,
+    processes: ["probe", "selected", "repeat", "previous-attempt", "unresolved-lease"],
+    distinct_processes: 5,
+    remaining: [],
+    remaining_direct_children: [],
+    signals: [],
+    errors: [],
+    pidfds_closed: true,
+  });
+  assert.deepEqual(projection.postgres, {
+    state: "CLEAN",
+    backend: "docker",
+    image: "postgres:16.6-alpine3.21",
+    image_id: "sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef",
+    container: "postgres",
+    volume: "postgres-data",
+    network_mode: "none",
+    port_bindings: {},
+    container_absent: true,
+    volume_absent: true,
+  });
+  const binding = object(projection.report_run_binding);
+  keys(binding, ["report_run_id", "terminal_run_id"]);
+  assert.equal(binding.report_run_id, report.run_id);
+  assert.equal(binding.terminal_run_id, report.run_id);
 }
 
 export function validateNormalWire(
@@ -168,7 +164,8 @@ export function validateNormalWire(
   sources: Record<string, string>,
 ): NormalWireRow[] {
   keys(value, ["schema_version", "scope", "producer_source_sha256", "origin", "proof", "cases"]);
-  assert.equal(value.schema_version, 2);
+  assert.equal(value.schema_version, 3);
+  assert.equal(value.scope, normalWireScope);
   assert.deepEqual(value.producer_source_sha256, sources, "Producer source inventory changed");
   assert.equal(value.cases.length, 51);
   assert.equal(value.cases.filter(r => r.provenance === "RECORDED_ASGI_HTTP").length, 12);
@@ -188,5 +185,6 @@ export function validateNormalWire(
     assert.equal(row.provenance, "RECORDED_ASGI_HTTP");
   }
   validateProof(value, sources);
+  validatePortable(value);
   return value.cases;
 }

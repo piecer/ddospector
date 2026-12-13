@@ -1,4 +1,6 @@
 import { digest as canonicalDigest } from "../scenarios/json";
+import type { OperatorConfirmation, OperatorValidation } from "../../lib/contracts";
+import { parseOperatorConfirmation, parseOperatorValidation } from "../../lib/operator-wire";
 
 export type LivePrepared = {
   status: "PREPARED";
@@ -29,9 +31,9 @@ export type LiveResult = {
   };
   kind: "LIVE_VERTICAL_RESULT";
   baseline_outcome: string;
-  test_load_generated: 0;
-  defense_verdict: null;
-  verdict_authority: "OPERATOR_APPROVAL_REQUIRED";
+  test_load_generated: number;
+  defense_verdict: null | "SERVICE_PROBE_SATISFIED";
+  verdict_authority: "OPERATOR_APPROVAL_REQUIRED" | "DETERMINISTIC_RULE_ENGINE";
   stages: Array<{ stage: string; outcome: string }>;
 };
 
@@ -51,7 +53,55 @@ function digest(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
-function parsePrepared(value: unknown, confirmedProfileSha256: string): LivePrepared {
+function policySupported(value: unknown): boolean {
+  if (!record(value)) return false;
+  const requirements = value.evidence_requirements;
+  if (!Array.isArray(requirements)) return false;
+  const base = value.profile_id === "tcpreplay-policy" && value.ip_version === 4 &&
+    value.protocol === "TCP";
+  const allow = base && value.expected_action === "ALLOW" &&
+    value.delivery_expectation === "ALLOW" && value.detection_required === false;
+  const block = base && value.expected_action === "BLOCK" &&
+    value.delivery_expectation === "BLOCK" && value.detection_required === false &&
+    value.minimum_delivery_pct === 0 && value.maximum_delivery_pct === 0 &&
+    !requirements.includes("dut_events");
+  const detection = value.detection_required === true && requirements.includes("dut_events");
+  return allow || block || detection;
+}
+
+function deterministicPolicySupported(value: unknown): boolean {
+  if (!record(value) || !Array.isArray(value.evidence_requirements)) return false;
+  return value.profile_id === "tcpreplay-policy" &&
+    value.ip_version === 4 &&
+    value.protocol === "TCP" &&
+    value.expected_action === "ALLOW" &&
+    value.delivery_expectation === "ALLOW" &&
+    value.detection_required === false &&
+    value.evidence_requirements.length === 1 &&
+    value.evidence_requirements[0] === "service_probe";
+}
+
+function validTestLoadPlan(value: unknown): value is Record<string, unknown> {
+  return record(value) && exact(value, [
+    "schema_version", "kind", "requests", "interval_ms",
+  ]) &&
+    value.schema_version === 1 &&
+    value.kind === "TEST_LOAD_PLAN" &&
+    integer(value.requests) && value.requests >= 1 && value.requests <= 2 &&
+    integer(value.interval_ms) && value.interval_ms >= 1000 && value.interval_ms <= 5000;
+}
+
+function validVerdictPlan(value: unknown): boolean {
+  return record(value) && exact(value, [
+    "schema_version", "kind", "enabled", "scope",
+  ]) &&
+    value.schema_version === 1 &&
+    value.kind === "DETERMINISTIC_VERDICT_PLAN" &&
+    value.enabled === true &&
+    value.scope === "SERVICE_PROBE_ONLY";
+}
+
+function parsePrepared(value: unknown): LivePrepared {
   if (!record(value)) throw new Error("Invalid LIVE preflight response.");
   const keys = [
     "status", "state_ref", "state_directory", "st_dev", "st_ino",
@@ -69,7 +119,7 @@ function parsePrepared(value: unknown, confirmedProfileSha256: string): LivePrep
     !integer(value.st_dev) ||
     !integer(value.st_ino) ||
     !digest(value.profile_sha256) ||
-    value.profile_sha256 !== confirmedProfileSha256 ||
+    !value.state_ref.endsWith(`-${value.profile_sha256}`) ||
     value.authority_scope !== "LOCAL_BASELINE_CALLBACK_ONLY" ||
     value.network_io_performed !== false
   ) throw new Error("Invalid LIVE preflight response.");
@@ -97,8 +147,9 @@ function validBudget(value: unknown, gateSha256: unknown): boolean {
   const spendKeys = Object.keys(value.spends);
   const spends = Object.values(value.spends);
   if (
-    spendKeys.length !== 1 ||
+    ![1, 2].includes(spendKeys.length) ||
     spendKeys[0] !== "BASELINE" ||
+    (spendKeys.length === 2 && spendKeys[1] !== "TEST_LOAD") ||
     !spendKeys.every((key) => allowed.has(key)) ||
     !spends.every(integer) ||
     spends.reduce<number>((sum, item) => sum + (item as number), 0) !== value.spent
@@ -184,14 +235,32 @@ function validStage(
   if (index === 2) {
     if (stage.outcome === "INSTRUMENT_NOT_ACCEPTED")
       return exact(stage, [...base, "load_generated"]) && stage.load_generated === 0;
-    return stage.outcome === "TRANSMITTER_NOT_IMPLEMENTED" &&
-      exact(stage, [...base, "load_generated", "instrument_sha256"]) &&
-      stage.load_generated === 0 && digest(stage.instrument_sha256);
+    if (stage.outcome === "TEST_LOAD_NOT_REQUESTED")
+      return exact(stage, [...base, "load_generated", "instrument_sha256"]) &&
+        stage.load_generated === 0 && digest(stage.instrument_sha256);
+    if ([
+      "TEST_LOAD_COMPLETED", "TEST_LOAD_FAILED", "TEST_LOAD_WINDOW_EXHAUSTED",
+      "EXPIRED", "CANCELLED", "SESSION_CLOSED",
+    ].includes(
+      stage.outcome as string,
+    )) return exact(stage, [
+      ...base, "load_generated", "successful_requests", "instrument_sha256",
+      "test_load_result_sha256", "spent", "remaining",
+    ]) &&
+      integer(stage.load_generated) && stage.load_generated <= 2 &&
+      integer(stage.successful_requests) && stage.successful_requests <= stage.load_generated &&
+      digest(stage.instrument_sha256) && digest(stage.test_load_result_sha256) &&
+      integer(stage.spent) && integer(stage.remaining);
+    return false;
   }
   if (index === 3)
-    return exact(stage, [...base, "coverage", "captured_records"]) &&
+    return exact(stage, [...base, "coverage", "captured_records"]) && (
       stage.outcome === "NO_INGRESS_RECORDS" && stage.coverage === "NOT_INGESTED" &&
-      stage.captured_records === 0;
+      stage.captured_records === 0 ||
+      stage.outcome === "SERVICE_PROBE_COLLECTED" &&
+      ["SERVICE_PROBE_COMPLETE", "SERVICE_PROBE_PARTIAL"].includes(stage.coverage as string) &&
+      integer(stage.captured_records) && stage.captured_records >= 1 && stage.captured_records <= 2
+    );
   if (index === 4)
     return exact(stage, [
       ...base,
@@ -201,19 +270,19 @@ function validStage(
       "defense_verdict",
       "verdict_authority",
     ]) &&
-      stage.outcome === "UNKNOWN" &&
+      ["UNKNOWN", "SATISFIED", "VIOLATED"].includes(stage.outcome as string) &&
       Array.isArray(stage.issues) &&
-      JSON.stringify(stage.issues) === JSON.stringify(
-        stage.criterion_admissible
-          ? ["CAPTURE_COVERAGE_UNKNOWN", "NO_INGRESS_RECORDS"]
-          : ["UNSUPPORTED_SCENARIO", "CAPTURE_COVERAGE_UNKNOWN", "NO_INGRESS_RECORDS"],
-      ) &&
+      stage.issues.every((item) => typeof item === "string") &&
       typeof stage.criterion_admissible === "boolean" &&
       Array.isArray(stage.missing_evidence) &&
       stage.missing_evidence.every((item) => typeof item === "string") &&
       stage.criterion_admissible === (stage.missing_evidence.length === 0) &&
-      stage.defense_verdict === null &&
-      stage.verdict_authority === "OPERATOR_APPROVAL_REQUIRED";
+      [null, "SERVICE_PROBE_SATISFIED"].includes(
+        stage.defense_verdict as null | string,
+      ) &&
+      ["OPERATOR_APPROVAL_REQUIRED", "DETERMINISTIC_RULE_ENGINE"].includes(
+        stage.verdict_authority as string,
+      );
   return exact(stage, [...base, "report_sha256"]) &&
     stage.outcome === "REPORTED" && digest(stage.report_sha256);
 }
@@ -262,11 +331,21 @@ function parseResult(
     "SESSION_CLOSED",
   ]);
   const baselineSucceeded = value.baseline_outcome === "BASELINE_SUCCEEDED";
-  const terminalState = {
+  const baselineTerminal = {
     EXPIRED: "EXPIRED",
     CANCELLED: "CANCELLED",
     SESSION_CLOSED: "FAILED",
   }[value.baseline_outcome as string];
+  const loadCandidate = Array.isArray(stages) ? stages[2] : undefined;
+  const loadOutcome = record(loadCandidate) ? loadCandidate.outcome : undefined;
+  const loadTerminal = {
+    EXPIRED: "EXPIRED",
+    CANCELLED: "CANCELLED",
+    SESSION_CLOSED: "FAILED",
+  }[loadOutcome as string];
+  const terminalState = baselineTerminal ?? loadTerminal;
+  const terminalCode = baselineTerminal === undefined ? loadOutcome : value.baseline_outcome;
+
   if (
     (baselineSucceeded ? !successShape : !failedShape) ||
     value.status !== "EXECUTED" ||
@@ -293,9 +372,13 @@ function parseResult(
     session.retired !== true ||
     session.cleanup_uncertain !== false ||
     !outcomes.has(value.baseline_outcome as string) ||
-    value.test_load_generated !== 0 ||
-    value.defense_verdict !== null ||
-    value.verdict_authority !== "OPERATOR_APPROVAL_REQUIRED" ||
+    !integer(value.test_load_generated) || value.test_load_generated > 2 ||
+    ![null, "SERVICE_PROBE_SATISFIED"].includes(
+      value.defense_verdict as null | string,
+    ) ||
+    !["OPERATOR_APPROVAL_REQUIRED", "DETERMINISTIC_RULE_ENGINE"].includes(
+      value.verdict_authority as string,
+    ) ||
     !validBudget(value.budget, expectedGate) ||
     !Array.isArray(stages) ||
     stages.length !== stageOrder.length ||
@@ -310,7 +393,7 @@ function parseResult(
   ) throw new Error("Invalid LIVE execution response.");
   const ordinarySettlement = terminalState === undefined && session.code === null &&
     ["COMPLETED", "INCOMPLETE"].includes(session.state as string);
-  const terminalSettlement = session.code === value.baseline_outcome &&
+  const terminalSettlement = session.code === terminalCode &&
     session.state === terminalState;
   if (!ordinarySettlement && !terminalSettlement)
     throw new Error("Invalid LIVE execution response.");
@@ -318,23 +401,70 @@ function parseResult(
   const baseline = stages[1] as Record<string, unknown>;
   const sensor = stages[0] as Record<string, unknown>;
   const load = stages[2] as Record<string, unknown>;
+  const collection = stages[3] as Record<string, unknown>;
   const verdict = stages[4] as Record<string, unknown>;
   const instrumentAccepted = sensor.outcome === "INSTRUMENT_ACCEPTED";
   const terminalOutcome = terminalState !== undefined;
+  const spends = record(budget.spends) ? budget.spends : {};
+  const baselineSpend = spends.BASELINE;
+  const approvedTotal = budget.approved_total_requests as number;
+  const totalSpent = budget.spent as number;
+  const requestedTestLoadPlan = request.test_load_plan;
+  const requestedVerdictPlan = request.verdict_plan;
+  const testLoadRequested = validTestLoadPlan(requestedTestLoadPlan);
+  const deterministicRequested = validVerdictPlan(requestedVerdictPlan);
   if (
-    baseline.spent !== budget.spent ||
-    baseline.remaining !== budget.remaining ||
-    baseline.attempts_executed !== budget.spent ||
-    baseline.attempts_executed !== session.attempts_admitted ||
+    (requestedTestLoadPlan !== null && requestedTestLoadPlan !== undefined && !testLoadRequested) ||
+    (requestedVerdictPlan !== null && requestedVerdictPlan !== undefined && !deterministicRequested) ||
+    (deterministicRequested && (
+      !testLoadRequested || !deterministicPolicySupported(request.policy)
+    ))
+  ) throw new Error("Invalid LIVE execution response.");
+  const plannedLoad = testLoadRequested ? requestedTestLoadPlan.requests as number : 0;
+  const loadSpend = spends.TEST_LOAD === undefined ? 0 : spends.TEST_LOAD;
+  const loadResultOutcomes = new Set([
+    "TEST_LOAD_COMPLETED", "TEST_LOAD_FAILED", "TEST_LOAD_WINDOW_EXHAUSTED",
+    "EXPIRED", "CANCELLED", "SESSION_CLOSED",
+  ]);
+  if (
+    !integer(baselineSpend) ||
+    baseline.spent !== baselineSpend ||
+    baseline.remaining !== approvedTotal - baselineSpend ||
+    baseline.attempts_executed !== baselineSpend ||
+    (!terminalOutcome && session.attempts_admitted !== totalSpent) ||
     (!terminalOutcome && (
-      baseline.attempts_executed !== session.callbacks_started ||
-      baseline.attempts_executed !== session.attempts_completed
+      totalSpent !== session.callbacks_started ||
+      totalSpent !== session.attempts_completed
     )) ||
-    (baselineSucceeded && instrumentAccepted && (
-      load.outcome !== "TRANSMITTER_NOT_IMPLEMENTED" ||
-      load.instrument_sha256 !== sensor.instrument_sha256
+    !integer(loadSpend) ||
+    load.load_generated !== loadSpend ||
+    load.spent !== undefined && load.spent !== totalSpent ||
+    load.remaining !== undefined && load.remaining !== budget.remaining ||
+    (load.outcome === "TEST_LOAD_COMPLETED" && load.load_generated !== plannedLoad) ||
+    (loadResultOutcomes.has(load.outcome as string) && load.load_generated > plannedLoad) ||
+    (!testLoadRequested && (
+      loadResultOutcomes.has(load.outcome as string) ||
+      loadSpend !== 0 ||
+      load.load_generated !== 0 ||
+      value.test_load_generated !== 0
     )) ||
+    (baselineSucceeded && instrumentAccepted && load.instrument_sha256 !== sensor.instrument_sha256) ||
     (baselineSucceeded && !instrumentAccepted && load.outcome !== "INSTRUMENT_NOT_ACCEPTED") ||
+    (baselineSucceeded && load.load_generated !== value.test_load_generated) ||
+    (baselineSucceeded && verdict.defense_verdict !== value.defense_verdict) ||
+    (baselineSucceeded && verdict.verdict_authority !== value.verdict_authority) ||
+    loadSpend !== value.test_load_generated ||
+    (load.outcome === "TEST_LOAD_COMPLETED" &&
+      load.successful_requests !== load.load_generated) ||
+    (baselineSucceeded && collection.captured_records !== load.load_generated) ||
+    (baselineSucceeded && loadResultOutcomes.has(load.outcome as string) &&
+      collection.coverage !== (
+        load.load_generated === plannedLoad
+          ? "SERVICE_PROBE_COMPLETE"
+          : load.load_generated > 0
+            ? "SERVICE_PROBE_PARTIAL"
+            : "NOT_INGESTED"
+      )) ||
     (baselineSucceeded && (
       !Array.isArray(verdict.missing_evidence) ||
       JSON.stringify(verdict.missing_evidence) !== JSON.stringify(
@@ -347,11 +477,30 @@ function parseResult(
     typeof request.gate.decision_ref !== "string" ||
     !request.gate.decision_ref
   ) throw new Error("Invalid LIVE execution response.");
-  if (terminalOutcome && !(
-    baseline.attempts_executed >= session.callbacks_started &&
-    session.callbacks_started >= session.attempts_completed &&
-    session.attempts_completed >= 0
-  )) throw new Error("Invalid LIVE execution response.");
+  if (terminalOutcome && session.callbacks_started !== totalSpent)
+    throw new Error("Invalid LIVE execution response.");
+  const deterministicExpected = deterministicRequested &&
+    load.outcome === "TEST_LOAD_COMPLETED" &&
+    value.test_load_generated === plannedLoad &&
+    collection.coverage === "SERVICE_PROBE_COMPLETE";
+  if (
+    baselineSucceeded && (deterministicExpected
+      ? value.verdict_authority !== "DETERMINISTIC_RULE_ENGINE" ||
+        value.defense_verdict !== "SERVICE_PROBE_SATISFIED" ||
+        verdict.outcome !== "SATISFIED" ||
+        verdict.verdict_authority !== "DETERMINISTIC_RULE_ENGINE" ||
+        verdict.defense_verdict !== value.defense_verdict ||
+        collection.captured_records !== value.test_load_generated
+      : value.verdict_authority !== "OPERATOR_APPROVAL_REQUIRED" ||
+        value.defense_verdict !== null ||
+        verdict.outcome !== "UNKNOWN" ||
+        verdict.verdict_authority !== "OPERATOR_APPROVAL_REQUIRED" ||
+        verdict.defense_verdict !== null) ||
+    !baselineSucceeded && (
+      value.verdict_authority !== "OPERATOR_APPROVAL_REQUIRED" ||
+      value.defense_verdict !== null
+    )
+  ) throw new Error("Invalid LIVE execution response.");
   const acceptance = request.instrument_acceptance;
   if (acceptance === null || acceptance === undefined) {
     if (instrumentAccepted) throw new Error("Invalid LIVE execution response.");
@@ -367,17 +516,34 @@ function parseResult(
     Array.isArray(request.policy.evidence_requirements)
   ) {
     const expectedMissing = (request.policy.evidence_requirements as unknown[])
-      .filter((item): item is string => typeof item === "string" && item !== "service_probe")
+      .filter((item): item is string => typeof item === "string" && !(
+        item === "service_probe" && collection.outcome === "SERVICE_PROBE_COLLECTED"
+      ))
       .sort();
     if (JSON.stringify(verdict.missing_evidence) !== JSON.stringify(expectedMissing))
       throw new Error("Invalid LIVE execution response.");
-    const expectedIssues = [
-      ...(verdict.criterion_admissible === false ? ["UNSUPPORTED_SCENARIO"] : []),
-      "CAPTURE_COVERAGE_UNKNOWN",
-      "NO_INGRESS_RECORDS",
-    ];
-    if (JSON.stringify(verdict.issues) !== JSON.stringify(expectedIssues))
-      throw new Error("Invalid LIVE execution response.");
+    if (value.verdict_authority === "DETERMINISTIC_RULE_ENGINE") {
+      if (
+        JSON.stringify(verdict.issues) !== "[]" ||
+        verdict.criterion_admissible !== true ||
+        JSON.stringify(verdict.missing_evidence) !== "[]" ||
+        !["SATISFIED", "VIOLATED"].includes(verdict.outcome as string)
+      ) throw new Error("Invalid LIVE execution response.");
+      if (
+        (verdict.outcome === "SATISFIED" &&
+          value.defense_verdict !== "SERVICE_PROBE_SATISFIED") ||
+        (verdict.outcome === "VIOLATED" &&
+          value.defense_verdict !== "SERVICE_PROBE_VIOLATED")
+      ) throw new Error("Invalid LIVE execution response.");
+    } else {
+      const expectedIssues = [
+        ...(!policySupported(request.policy) ? ["UNSUPPORTED_SCENARIO"] : []),
+        "CAPTURE_COVERAGE_UNKNOWN",
+        "NO_INGRESS_RECORDS",
+      ];
+      if (JSON.stringify(verdict.issues) !== JSON.stringify(expectedIssues))
+        throw new Error("Invalid LIVE execution response.");
+    }
   }
   if (
     successShape &&
@@ -420,20 +586,31 @@ async function post(path: string, body: unknown, method = "POST"): Promise<unkno
 }
 
 export const liveAPI = {
-  preflight: async (profile: object, confirmedProfileSha256: string) =>
-    parsePrepared(
-      await post("/api/v1/live/preflight", {
-        profile,
-        confirmed_profile_sha256: confirmedProfileSha256,
-      }),
-      confirmedProfileSha256,
-    ),
+  preflight: async (profile: object) => {
+    return parsePrepared(await post("/api/v1/live/preflight", { profile }));
+  },
+  validate: async (body: object): Promise<OperatorValidation> =>
+    parseOperatorValidation(await post("/api/v1/live/validate", body)),
+  confirm: async (validationId: string, confirmedBy: string): Promise<OperatorConfirmation> =>
+    parseOperatorConfirmation(await post(`/api/v1/operator-confirmations/${encodeURIComponent(validationId)}`, {
+      confirmed: true,
+      confirmed_by: confirmedBy,
+    })),
   execute: async (body: object) => {
+    const context = record(body) ? { ...body } : {};
+    if (record(body)) {
+      if (context.confirmed_profile_sha256 === undefined && record(body.profile))
+        context.confirmed_profile_sha256 = await canonicalDigest(body.profile);
+      if (context.confirmed_gate_sha256 === undefined && record(body.gate))
+        context.confirmed_gate_sha256 = await canonicalDigest(body.gate);
+      if (context.confirmed_authority_sha256 === undefined && record(body.authority))
+        context.confirmed_authority_sha256 = await canonicalDigest(body.authority);
+    }
     const acceptance = record(body) ? body.instrument_acceptance : null;
     const expectedInstrument = acceptance === null || acceptance === undefined
       ? null
       : await canonicalDigest(acceptance);
-    return parseResult(await post("/api/v1/runs", body), body, expectedInstrument);
+    return parseResult(await post("/api/v1/runs", body), context, expectedInstrument);
   },
   discard: async (prepared: LivePrepared) => {
     const value = await post(

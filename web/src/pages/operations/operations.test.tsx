@@ -623,8 +623,8 @@ describe("ApprovalsPage", () => {
       const row = within(table).getByText(name).closest("tr")!;
       expect(within(row).getByText("사용 가능")).toBeVisible();
     }
-    expect(within(table).getByText(/운영자 게이트 기준선/)).toBeVisible();
-    expect(within(table).getByText(/도구 검색/)).toBeVisible();
+    expect(within(table).getByText(/TEST_LOAD/)).toBeVisible();
+    expect(within(table).getByText(/MCP 도구 호출 1회/)).toBeVisible();
     expect(within(table).getByText(/실제 모델 응답/)).toBeVisible();
   });
 });

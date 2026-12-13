@@ -16,7 +16,10 @@ import { api } from "../../lib/api";
 import type {
   McpConnectDecision,
   McpConnectResult,
+  McpToolCallDecision,
+  McpToolCallResult,
   McpServerInput,
+  OperatorValidation,
   PageProps,
 } from "../../lib/contracts";
 import { choose } from "../../lib/i18n";
@@ -30,6 +33,26 @@ const emptyDraft: McpServerInput = {
   usage_instructions: "",
 };
 
+function textBlocks(result: Record<string, unknown>): string[] {
+  if (!Array.isArray(result.content)) return [];
+  return result.content.flatMap((block) =>
+    typeof block === "object" && block !== null && !Array.isArray(block) &&
+    block.type === "text" && typeof block.text === "string"
+      ? [block.text]
+      : []);
+}
+
+function structuredRows(result: Record<string, unknown>): [string, string][] {
+  const content = result.structuredContent;
+  if (typeof content !== "object" || content === null || Array.isArray(content)) return [];
+  return Object.entries(content).map(([key, value]) => {
+    if (value === null) return [key, "null"];
+    if (Array.isArray(value)) return [key, `${value.length} items`];
+    if (typeof value === "object") return [key, `${Object.keys(value).length} fields`];
+    return [key, String(value)];
+  });
+}
+
 export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
   const c = (en: string, ko: string) => choose(locale, en, ko);
   const [open, setOpen] = useState(false);
@@ -37,10 +60,17 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
   const selected = data.mcp_servers.find((server) => server.id === selectedId);
   const [connectId, setConnectId] = useState("");
   const [decisionText, setDecisionText] = useState("");
-  const [confirmation, setConfirmation] = useState("");
+  const [operatorName, setOperatorName] = useState("operator");
+  const [connectValidation, setConnectValidation] = useState<OperatorValidation | null>(null);
+  const [validatedDecision, setValidatedDecision] = useState<McpConnectDecision | null>(null);
   const [connectBusy, setConnectBusy] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectResult, setConnectResult] = useState<McpConnectResult | null>(null);
+  const [toolName, setToolName] = useState("");
+  const [toolArguments, setToolArguments] = useState("{}");
+  const [toolValidation, setToolValidation] = useState<OperatorValidation | null>(null);
+  const [validatedToolDecision, setValidatedToolDecision] = useState<McpToolCallDecision | null>(null);
+  const [toolResult, setToolResult] = useState<McpToolCallResult | null>(null);
   const [draft, setDraft] = useState<McpServerInput>(emptyDraft);
   const [invalid, setInvalid] = useState<
     "name" | "endpoint" | "instructions" | null
@@ -95,7 +125,7 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
       api.createMcpServer({ ...draft, name: draft.name.trim() }),
     );
   }
-  async function connect() {
+  async function validateConnection() {
     if (connectBusy || !data.capabilities.mcp_connect || !connectId) return;
     let decision: McpConnectDecision;
     try {
@@ -103,12 +133,11 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
         throw new Error();
       decision = parsed as McpConnectDecision;
-      if (!/^[0-9a-f]{64}$/.test(confirmation)) throw new Error();
     } catch {
       setConnectError(
         c(
-          "Enter one JSON decision document and its separately recorded 64-character lowercase SHA-256 confirmation.",
-          "JSON 결정 문서 하나와 별도로 기록한 64자 소문자 SHA-256 확인값을 입력하세요.",
+          "Enter one valid JSON connection decision document.",
+          "올바른 JSON 연결 결정 문서를 입력하세요.",
         ),
       );
       return;
@@ -117,15 +146,83 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
     setConnectError(null);
     setConnectResult(null);
     try {
-      setConnectResult(
-        await api.connectMcpServer(connectId, {
-          server_id: connectId,
-          decision,
-          confirmed_decision_sha256: confirmation,
-        }),
-      );
+      setValidatedDecision(decision);
+      setConnectValidation(await api.validateMcpConnection(connectId, decision));
     } catch (error) {
       setConnectError(error instanceof Error ? error.message : c("Connection failed.", "연결 실패."));
+    } finally {
+      setConnectBusy(false);
+    }
+  }
+
+  async function confirmConnection() {
+    if (connectBusy || !connectValidation || !validatedDecision || !operatorName.trim()) return;
+    setConnectBusy(true);
+    setConnectError(null);
+    try {
+      const receipt = await api.confirmOperatorAction(
+        connectValidation.validation_id,
+        operatorName.trim(),
+      );
+      setConnectResult(await api.connectMcpServer(connectId, {
+        server_id: connectId,
+        decision: validatedDecision,
+        confirmation_token: receipt.confirmation_token,
+      }));
+      setConnectValidation(null);
+    } catch (error) {
+      setConnectError(error instanceof Error ? error.message : c("Connection failed.", "연결 실패."));
+    } finally {
+      setConnectBusy(false);
+    }
+  }
+
+  async function validateToolCall() {
+    if (connectBusy || !connectResult || !toolName || !operatorName.trim()) return;
+    setConnectBusy(true);
+    setConnectError(null);
+    setToolResult(null);
+    try {
+      const parsed: unknown = JSON.parse(toolArguments);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error();
+      const server = data.mcp_servers.find((item) => item.id === connectId);
+      if (!server) throw new Error();
+      const decision: McpToolCallDecision = {
+        schema_version: 1,
+        kind: "MCP_TOOL_CALL",
+        server_id: connectId,
+        endpoint: server.endpoint,
+        tool_name: toolName,
+        arguments: parsed as Record<string, unknown>,
+        confirmed_by: operatorName.trim(),
+        confirmed_unix_ms: Date.now(),
+      };
+      setValidatedToolDecision(decision);
+      setToolValidation(await api.validateMcpToolCall(connectId, decision));
+    } catch (error) {
+      setConnectError(error instanceof Error ? error.message : "MCP_TOOL_CALL_INVALID");
+    } finally {
+      setConnectBusy(false);
+    }
+  }
+
+  async function confirmToolCall() {
+    if (connectBusy || !toolValidation || !validatedToolDecision) return;
+    setConnectBusy(true);
+    setConnectError(null);
+    try {
+      const receipt = await api.confirmOperatorAction(
+        toolValidation.validation_id,
+        operatorName.trim(),
+      );
+      setToolResult(await api.callMcpTool(
+        connectId,
+        validatedToolDecision,
+        receipt.confirmation_token,
+      ));
+      setToolValidation(null);
+    } catch (error) {
+      setConnectError(error instanceof Error ? error.message : "MCP_TOOL_CALL_FAILED");
     } finally {
       setConnectBusy(false);
     }
@@ -161,8 +258,8 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
       <Notice tone={data.capabilities.mcp_connect ? "warning" : undefined}>
         {data.capabilities.mcp_connect
           ? c(
-              "Operator-gated connection is available. Registration alone still performs no request; connect only with a separately confirmed decision. Tool invocation remains unavailable.",
-              "운영자 게이트 연결을 사용할 수 있습니다. 등록만으로는 요청하지 않으며, 별도로 확인된 결정문이 있을 때만 연결하세요. 도구 호출은 계속 사용할 수 없습니다.",
+              "Operator-gated connection and tool calls are available through validate → review → confirm. Registration alone performs no request.",
+              "검증 → 검토 → 확인 절차로 운영자 게이트 연결과 도구 호출을 사용할 수 있습니다. 등록만으로는 요청하지 않습니다.",
             )
           : c(
               "Saved endpoints are draft data only. No handshake, tool discovery, command execution, or endpoint request is performed.",
@@ -241,12 +338,16 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
             <div className="form-stack">
               <p className="muted">
                 {c(
-                  "The server performs initialize, notifications/initialized and tools/list only after the stored server, operator decision and separate confirmation all match. This form never calculates the confirmation.",
-                  "저장된 서버, 운영자 결정문, 별도 확인값이 모두 일치할 때만 서버가 initialize, notifications/initialized, tools/list를 수행합니다. 이 양식은 확인값을 계산하지 않습니다.",
+                  "Validate first. The server shows the exact endpoint and request scope, then asks for explicit operator confirmation before any MCP network request.",
+                  "먼저 검증하세요. 서버가 정확한 엔드포인트와 요청 범위를 표시한 뒤 MCP 네트워크 요청 전에 운영자 확인을 요청합니다.",
                 )}
               </p>
               <Field label={c("Server to connect", "연결할 서버")}>
-                <select value={connectId} onChange={(event) => setConnectId(event.target.value)}>
+                <select value={connectId} onChange={(event) => {
+                  setConnectId(event.target.value);
+                  setConnectValidation(null);
+                  setConnectResult(null);
+                }}>
                   <option value="">{c("Not selected", "선택 안 됨")}</option>
                   {data.mcp_servers
                     .filter((server) => server.transport === "streamable_http")
@@ -262,18 +363,25 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
                   rows={7}
                   spellCheck={false}
                   value={decisionText}
-                  onChange={(event) => setDecisionText(event.target.value)}
+                  onChange={(event) => {
+                    setDecisionText(event.target.value);
+                    setConnectValidation(null);
+                  }}
                 />
               </Field>
-              <Field label={c("Confirmed decision SHA-256", "확인된 결정 SHA-256")}>
+              <Field label={c("Operator name", "운영자 이름")}>
                 <input
-                  className="mono"
                   maxLength={64}
-                  spellCheck={false}
-                  value={confirmation}
-                  onChange={(event) => setConfirmation(event.target.value)}
+                  value={operatorName}
+                  onChange={(event) => setOperatorName(event.target.value)}
                 />
               </Field>
+              {connectValidation && (
+                <Notice tone="warning">
+                  <strong>{c("Validation passed · confirmation required", "검증 통과 · 확인 필요")}</strong>
+                  <pre className="mono">{JSON.stringify(connectValidation.summary, null, 2)}</pre>
+                </Notice>
+              )}
               {connectError && <Notice tone="danger">{connectError}</Notice>}
               {connectResult && (
                 <div role="status" className="form-stack">
@@ -282,8 +390,8 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
                   </strong>
                   <span className="muted">
                     {connectResult.source} · {connectResult.requests_made} requests · {c(
-                      "device control unavailable",
-                      "장치 제어 사용 불가",
+                      "tool calls require separate confirmation",
+                      "도구 호출은 별도 확인 필요",
                     )}
                   </span>
                   <ul>
@@ -291,14 +399,89 @@ export function McpServersPage({ data, locale, navigate, refresh }: PageProps) {
                       <li key={name} className="mono">{name}</li>
                     ))}
                   </ul>
+                  <Field label={c("Tool", "도구")}>
+                    <select value={toolName} onChange={(event) => {
+                      setToolName(event.target.value);
+                      setToolValidation(null);
+                    }}>
+                      <option value="">{c("Not selected", "선택 안 됨")}</option>
+                      {connectResult.tool_names.map((name) => (
+                        <option key={name} value={name}>{name}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label={c("Tool arguments JSON", "도구 인자 JSON")}>
+                    <textarea rows={5} value={toolArguments} onChange={(event) => {
+                      setToolArguments(event.target.value);
+                      setToolValidation(null);
+                    }} />
+                  </Field>
+                  {toolValidation && (
+                    <Notice tone="warning">
+                      <strong>{c("Tool call validated · confirmation required", "도구 호출 검증 완료 · 확인 필요")}</strong>
+                      <pre className="mono">{JSON.stringify(toolValidation.summary, null, 2)}</pre>
+                    </Notice>
+                  )}
+                  {toolResult && (
+                    <Notice tone="success">
+                      <div
+                        className="mcp-result"
+                        role="group"
+                        aria-label={c("Actual tool result", "실제 도구 결과")}
+                      >
+                      <strong>{c("Actual tool result", "실제 도구 결과")}</strong>
+                        <dl className="mcp-result-grid">
+                          <div><dt>{c("Status", "상태")}</dt><dd>{toolResult.status}</dd></div>
+                          <div><dt>{c("Endpoint", "엔드포인트")}</dt><dd className="mono">{toolResult.endpoint}</dd></div>
+                          <div><dt>{c("Tool", "도구")}</dt><dd className="mono">{toolResult.tool_name}</dd></div>
+                          <div><dt>{c("Requests", "요청 수")}</dt><dd>{toolResult.requests_made}</dd></div>
+                        </dl>
+                        {textBlocks(toolResult.result).length > 0 && (
+                          <section className="mcp-result-section">
+                            <h3>{c("Text content", "텍스트 내용")}</h3>
+                            {textBlocks(toolResult.result).map((text, index) => (
+                              <p className="mono" key={index}>{text}</p>
+                            ))}
+                          </section>
+                        )}
+                        {structuredRows(toolResult.result).length > 0 && (
+                          <section className="mcp-result-section">
+                            <h3>{c("Structured content", "구조화 내용")}</h3>
+                            <dl className="mcp-structured-list">
+                              {structuredRows(toolResult.result).map(([key, value]) => (
+                                <div key={key}><dt className="mono">{key}</dt><dd>{value}</dd></div>
+                              ))}
+                            </dl>
+                          </section>
+                        )}
+                        <details className="mcp-result-raw">
+                          <summary>{c("Complete tool result (JSON)", "전체 도구 결과 (JSON)")}</summary>
+                          <pre className="mono">{JSON.stringify(toolResult.result, null, 2)}</pre>
+                        </details>
+                      </div>
+                    </Notice>
+                  )}
+                  <Button disabled={connectBusy || !toolName || !!toolValidation} onClick={() => void validateToolCall()}>
+                    {c("Validate tool call", "도구 호출 검증")}
+                  </Button>
+                  <Button variant="primary" disabled={connectBusy || !toolValidation} onClick={() => void confirmToolCall()}>
+                    {c("Confirm and call tool", "확인 후 도구 호출")}
+                  </Button>
                 </div>
               )}
               <Button
-                disabled={connectBusy || !connectId || !decisionText || !confirmation}
-                onClick={() => void connect()}
+                disabled={connectBusy || !connectId || !decisionText || !!connectValidation}
+                onClick={() => void validateConnection()}
               >
                 <Unplug size={16} aria-hidden="true" />
-                {connectBusy ? c("Connecting…", "연결 중…") : c("Connect", "연결")}
+                {connectBusy ? c("Validating…", "검증 중…") : c("Validate connection", "연결 검증")}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={connectBusy || !connectValidation || !operatorName.trim()}
+                onClick={() => void confirmConnection()}
+              >
+                {connectBusy ? c("Connecting…", "연결 중…") : c("Confirm and connect", "확인 후 연결")}
               </Button>
             </div>
           ) : (

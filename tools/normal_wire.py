@@ -20,6 +20,21 @@ sys.path.insert(0, str(ROOT))
 
 LEGACY = "tests/fixtures/runs/normal-wire.json"
 LEGACY_SHA256 = "e3ee5b76d6a180d3a6d61462174c695989c444adc2f4bdb9c11a94d0aca47922"
+SCHEMA_VERSION = 3
+SCOPE = (
+    "Current real private PostgreSQL/separate-worker ASGI HTTP capture; portable logical proof "
+    "projection and 39 unchanged historical synthetic negatives. Not TCP/DUT/W2 acceptance."
+)
+PG_IMAGE = "postgres:16.6-alpine3.21"
+PG_IMAGE_ID = "sha256:1d04b9ba1d4996401f2552b51beda8187f175c0645c091e4781134fc9c9a3eef"
+FORBIDDEN_PORTABLE_KEYS = {
+    "at_ns", "boot_id", "cid", "cwd", "daemon_root", "directory", "environment",
+    "exe", "inode", "owner_process", "pid", "socket", "start_ticks",
+}
+FORBIDDEN_PORTABLE_TEXT = (
+    "/home/", "/home1/", "/Users/", "/tmp/", "/usr/bin/", "/var/run/",
+    ".hermes/", "ddospector-evidence",
+)
 SUPPORT = (
     "pyproject.toml", "uv.lock", "tests/api/scenario_producer.py",
     "tests/runs/phase1_probe.py", "tools/s02_harness.py", "tools/s02_web_probe.py",
@@ -50,6 +65,183 @@ def write_json(path, value):
     with path.open("x", encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=False, indent=2)
         stream.write("\n")
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def projected_modules(observation):
+    return {name: {"path": module["path"], "sha256": module["sha256"]}
+            for name, module in sorted(observation["modules"].items())}
+
+
+def require_portable(value):
+    if isinstance(value, dict):
+        require(not (set(value) & FORBIDDEN_PORTABLE_KEYS))
+        for item in value.values():
+            require_portable(item)
+    elif isinstance(value, list):
+        for item in value:
+            require_portable(item)
+    elif isinstance(value, str):
+        require(not any(fragment in value for fragment in FORBIDDEN_PORTABLE_TEXT))
+
+
+def project_proof(proof):
+    """Publish logical capture claims without host paths or machine identities."""
+    report = proof["report"]
+    workers = {}
+    for role in WORKERS:
+        record = proof["workers"][role]
+        workers[role] = {
+            "command": ["python", "-m", "ddospector.runs.worker", "--run-id",
+                        "report-run" if role in {"selected", "repeat"} else "independent-run"],
+            "run_binding": "REPORT_RUN" if role in {"selected", "repeat"} else "OTHER_RUN",
+            "code": record["code"],
+            "timed_out": record["timed_out"],
+            "absent": record["absent"],
+            "modules": projected_modules(proof["origins"][role]),
+        }
+    events = proof["pg"]["journal"]
+    registered = next(event for event in events if event["event"] == "registered")
+    clean = events[-1]
+    absence = next(event for event in events if event["event"] == "volume_absence_readback")
+    return {
+        "probe": {
+            "command": ["python", "tests/runs/phase1_probe.py", "capture/handoff.json"],
+            "exit": proof["probe_exit"],
+            "retired": proof["probe_process"]["absent"],
+            "modules": projected_modules(proof["origins"]["probe"]),
+        },
+        "workers": workers,
+        "native": {
+            "clean": proof["native"]["clean"],
+            "processes": ["probe", *WORKERS],
+            "distinct_processes": len({item["pid"] for item in proof["origins"].values()}),
+            "remaining": proof["native"]["remaining"],
+            "remaining_direct_children": proof["native"]["remaining_direct_children"],
+            "signals": proof["native"]["signals"],
+            "errors": proof["native"]["errors"],
+            "pidfds_closed": proof["native"]["pidfds_closed"],
+        },
+        "postgres": {
+            "state": proof["pg"]["state"],
+            "backend": events[0]["backend_kind"],
+            "image": PG_IMAGE,
+            "image_id": registered["metadata"]["Image"],
+            "container": "postgres",
+            "volume": "postgres-data",
+            "network_mode": registered["metadata"]["NetworkMode"],
+            "port_bindings": registered["metadata"]["PortBindings"],
+            "container_absent": any(event["event"] == "container_absent"
+                                    and event["cid"] == clean["cid"] for event in events),
+            "volume_absent": absence["code"] == 1 and not absence["timed_out"]
+                             and absence["stdout"].strip() == "",
+        },
+        "report_run_binding": {
+            "report_run_id": report["run_id"],
+            "terminal_run_id": json.loads(json.loads(
+                proof["artifacts"]["captured-wire.json"]["raw"])[10]["raw"])["run"]["id"],
+        },
+    }
+
+
+def validate_fixture(root, value):
+    """Validate the portable release projection against current producer sources."""
+    require(set(value) == {"schema_version", "scope", "producer_source_sha256", "origin",
+                           "proof", "cases"})
+    require(value["schema_version"] == SCHEMA_VERSION)
+    require(value["scope"] == SCOPE)
+    source = source_manifest(root)
+    require(value["producer_source_sha256"] == source)
+    legacy_bytes = (root / LEGACY).read_bytes()
+    require(sha(legacy_bytes) == LEGACY_SHA256)
+    legacy = json.loads(legacy_bytes)
+    require(value["origin"] == {"transport": "IN_PROCESS_ASGI_HTTP",
+                                "legacy_sha256": LEGACY_SHA256,
+                                "probe": "tests/runs/phase1_probe.py",
+                                "proof": "PORTABLE_LOGICAL_PROJECTION"})
+    cases = value["cases"]
+    require(len(cases) == 51 and tuple(row["label"] for row in cases[:12]) == LABELS)
+    for row in cases:
+        require(set(row) == {"label", "raw", "sha256", "context", "expected", "provenance"})
+        require(row["sha256"] == sha(row["raw"].encode("utf-8")))
+    require(all(row["expected"] == "ACCEPT"
+                and row["provenance"] == "RECORDED_ASGI_HTTP" for row in cases[:12]))
+    negatives = [row for row in legacy["cases"]
+                 if row["provenance"] == "SYNTHETIC_CONSUMER_NEGATIVE"]
+    require(cases[12:] == negatives)
+
+    proof = value["proof"]
+    require(set(proof) == {"projection", "raw_capture_sha256", "report", "artifacts"})
+    require(type(proof["raw_capture_sha256"]) is str
+            and len(proof["raw_capture_sha256"]) == 64
+            and all(char in "0123456789abcdef" for char in proof["raw_capture_sha256"]))
+    report = proof["report"]
+    terminal = json.loads(cases[10]["raw"])
+    require(report["kind"] == "REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER")
+    require(report["state"] == "SUCCEEDED" and report["attempt"] == 1)
+    require(report["run_id"] == terminal["run"]["id"] and report["detail"] == terminal)
+    require(report["source"] == {path: digest for path, digest in source.items()
+                                 if path.startswith("src/") and path.endswith(".py")})
+    for key in ("other_run_untouched", "repeat_refused", "stored_result_matches_http"):
+        require(report[key] is True)
+    require(report["previous_attempt_refused"] == "VALID_SQL_SEEDED_REQUEUED_FIXTURE")
+    require(report["unresolved_lease_refused"] == "REAL_CLAIM_WITHOUT_COMPUTATION")
+    require(set(proof["artifacts"]) == {"captured-wire.json", "result.json"})
+    for name, parsed in (("captured-wire.json", cases[:12]), ("result.json", report)):
+        artifact = proof["artifacts"][name]
+        require(set(artifact) == {"raw", "sha256"})
+        require(sha(artifact["raw"].encode("utf-8")) == artifact["sha256"])
+        require(json.loads(artifact["raw"]) == parsed)
+
+    projection = proof["projection"]
+    require(set(projection) == {"probe", "workers", "native", "postgres",
+                                "report_run_binding"})
+    probe = projection["probe"]
+    require(set(probe) == {"command", "exit", "retired", "modules"})
+    require(probe["command"] == ["python", "tests/runs/phase1_probe.py", "capture/handoff.json"])
+    require(probe["exit"] == 0 and probe["retired"] is True)
+    require(set(probe["modules"]) >= {"aiddos.api.app", "scenario_producer"})
+    require(set(projection["workers"]) == set(WORKERS))
+    for role, expected in WORKERS.items():
+        worker = projection["workers"][role]
+        require(set(worker) == {"command", "run_binding", "code", "timed_out", "absent",
+                                "modules"})
+        binding = "REPORT_RUN" if role in {"selected", "repeat"} else "OTHER_RUN"
+        run_binding = "report-run" if binding == "REPORT_RUN" else "independent-run"
+        require(worker["command"] == [
+            "python", "-m", "ddospector.runs.worker", "--run-id", run_binding,
+        ])
+        require(worker["run_binding"] == binding and worker["code"] == expected)
+        require(worker["timed_out"] is False and worker["absent"] is True)
+        require(set(worker["modules"]) >= {"aiddos.runs.worker", "aiddos.runs.offline"})
+    for modules in [probe["modules"],
+                    *(worker["modules"] for worker in projection["workers"].values())]:
+        for name, module in modules.items():
+            require(set(module) == {"path", "sha256"})
+            require(module["path"] in source and module["sha256"] == source[module["path"]])
+            stem = "src/" + name.replace(".", "/")
+            expected = {"tests/api/scenario_producer.py"} if name == "scenario_producer" else {
+                stem + ".py", stem + "/__init__.py"}
+            require(module["path"] in expected)
+    require(projection["native"] == {
+        "clean": True, "processes": ["probe", *WORKERS], "distinct_processes": 5,
+        "remaining": [], "remaining_direct_children": [], "signals": [], "errors": [],
+        "pidfds_closed": True,
+    })
+    require(projection["postgres"] == {
+        "state": "CLEAN", "backend": "docker", "image": PG_IMAGE, "image_id": PG_IMAGE_ID,
+        "container": "postgres", "volume": "postgres-data", "network_mode": "none",
+        "port_bindings": {}, "container_absent": True, "volume_absent": True,
+    })
+    binding = projection["report_run_binding"]
+    require(set(binding) == {"report_run_id", "terminal_run_id"})
+    require(binding["report_run_id"] == binding["terminal_run_id"] == report["run_id"])
+    require_portable(value)
+    return value
 
 
 def assemble(root, captured, proof, source):
@@ -148,7 +340,8 @@ def assemble(root, captured, proof, source):
     clean = events[-1]
     require(clean["event"] == "clean" and clean["cid"] == registered["cid"]
             and clean["volume"] == registered["volume"])
-    require(registered["metadata"]["NetworkMode"] == "none"
+    require(registered["metadata"]["Image"] == PG_IMAGE_ID
+            and registered["metadata"]["NetworkMode"] == "none"
             and registered["metadata"]["PortBindings"] == {})
     require(any(e["event"] == "container_absent" and e["cid"] == clean["cid"]
                 for e in events))
@@ -162,13 +355,18 @@ def assemble(root, captured, proof, source):
     negatives = [row for row in legacy["cases"]
                  if row["provenance"] == "SYNTHETIC_CONSUMER_NEGATIVE"]
     require(len(negatives) == 39)
-    return {"schema_version": 2,
-            "scope": "Current real private PostgreSQL/separate-worker ASGI HTTP capture; "
-                     "39 unchanged historical synthetic negatives. Not TCP/DUT/W2 acceptance.",
+    portable = {"projection": project_proof(proof),
+                "raw_capture_sha256": sha(canonical(proof)),
+                "report": report,
+                "artifacts": proof["artifacts"]}
+    value = {"schema_version": SCHEMA_VERSION,
+            "scope": SCOPE,
             "producer_source_sha256": source,
             "origin": {"transport": "IN_PROCESS_ASGI_HTTP", "legacy_sha256": LEGACY_SHA256,
-                       "probe": "tests/runs/phase1_probe.py"},
-            "proof": proof, "cases": captured + negatives}
+                       "probe": "tests/runs/phase1_probe.py",
+                       "proof": "PORTABLE_LOGICAL_PROJECTION"},
+            "proof": portable, "cases": captured + negatives}
+    return validate_fixture(root, value)
 
 
 def capture(output):
@@ -239,7 +437,9 @@ def capture(output):
                                for name in ("captured-wire.json", "result.json")}}
         value = assemble(ROOT, load(work / "captured-wire.json"), proof, source)
         # Only this final, validated artifact is promotable; partial raw files remain evidence.
-        write_json(output / "normal-wire-current.json", value)
+        final = output / "normal-wire-current.json"
+        write_json(final, value)
+        final.chmod(0o644)
         print(json.dumps({"status": "CAPTURED", "output": str(output), "cases": 51}))
     finally:
         try:

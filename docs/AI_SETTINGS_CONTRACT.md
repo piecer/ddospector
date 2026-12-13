@@ -29,7 +29,7 @@ measurement or verdict authority.
 - Basic fields: name, protocol, model ID, optional Base URL, optional API-key environment-variable reference. There is no API-key-value input and no browser persistence of profile values.
 - Expandable advanced settings distinguish total context capacity from output-token limit, and thinking toggle from reasoning effort. Numeric 0 retains its documented unset/default meaning; do not silently turn invalid input into zero.
 - Explicit controls choose the default draft and the model draft associated with the existing review agent; an empty agent binding follows the default draft. Both can remain unset; creating the first profile must not implicitly select it.
-- Saving/binding does not activate a provider. Connection test/model discovery remain disabled with adjacent reason. No fabricated health, replies or latency.
+- Saving/binding does not activate a provider. Connection test/model discovery stay locked until an explicit capability read reports the exact process authority open; each operator-requested probe is bounded and its result is not persisted as profile state. No fabricated health, replies or latency.
 - Links from existing agent and system settings pages make the new screen discoverable.
 - Responsive at 1440/1024/390px; keyboard dialog focus; all error/recovery controls remain reachable.
 

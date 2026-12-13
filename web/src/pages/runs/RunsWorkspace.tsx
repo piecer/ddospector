@@ -183,8 +183,8 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
         <ShieldCheck size={16} aria-hidden="true" />{" "}
         {data.capabilities.live_execution
           ? t(
-              "Operator-gated LIVE baseline is available below. OFFLINE preparation remains separate; no test-load transmitter or automatic verdict exists.",
-              "아래에서 운영자 게이트 LIVE 기준선을 사용할 수 있습니다. OFFLINE 준비는 별도이며 시험 부하 송신기나 자동 판정은 없습니다.",
+              "Operator-gated LIVE validation, bounded sequential TEST_LOAD, and deterministic service-probe verdicts are available below. OFFLINE preparation remains separate.",
+              "아래에서 운영자 게이트 LIVE 검증, 제한된 순차 TEST_LOAD, 결정적 서비스 프로브 판정을 사용할 수 있습니다. OFFLINE 준비는 별도입니다.",
             )
           : t(
               "OFFLINE only: no traffic, device contact, DNS, model or MCP calls. Declared limits are not measurements or safety approval.",

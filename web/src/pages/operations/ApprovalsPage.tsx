@@ -36,8 +36,8 @@ export function ApprovalsPage({ data, locale, navigate, refresh }: PageProps) {
       available: data.capabilities.live_execution,
       scope: data.capabilities.live_execution
         ? t(
-            "Operator-gated baseline execution; confirmed profile, gate and authority documents are required. No test-load transmitter.",
-            "운영자 게이트 기준선 실행이며 확인된 프로필, 게이트, 권한 문서가 필요합니다. 시험 부하 송신기는 없습니다.",
+            "Validate the complete LIVE plan, review the summary, then confirm bounded baseline, TEST_LOAD and deterministic verdict execution.",
+            "전체 LIVE 계획을 검증하고 요약을 검토한 뒤 제한된 기준선, TEST_LOAD, 결정적 판정 실행을 확인합니다.",
           )
         : t(
             "Denied by the server in this stage.",
@@ -49,8 +49,8 @@ export function ApprovalsPage({ data, locale, navigate, refresh }: PageProps) {
       available: data.capabilities.mcp_connect,
       scope: data.capabilities.mcp_connect
         ? t(
-            "A confirmed decision may perform initialize and tool discovery; device control remains unavailable.",
-            "확인된 결정문으로 initialize와 도구 검색을 수행할 수 있으며 장치 제어는 계속 사용할 수 없습니다.",
+            "Validated and explicitly confirmed decisions may perform discovery and one scoped MCP tool call.",
+            "검증 후 명시적으로 확인한 결정은 검색과 범위가 지정된 MCP 도구 호출 1회를 수행할 수 있습니다.",
           )
         : t(
             "Registration stores a draft; no handshake.",
