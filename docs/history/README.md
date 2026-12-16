@@ -2,6 +2,8 @@
 
 Contents here are preserved records, not current status. Current state is in `STATUS.md`.
 
+- [2026-12-16 operator-gated effect acceptance](2026-12-16-OPERATOR_GATED_EFFECT_ACCEPTANCE.md)
+
 ## S02 manual-review checkpoint (record, moved from README)
 
 The immediate delivery goal has changed to a **human-supervised, single-worker,
