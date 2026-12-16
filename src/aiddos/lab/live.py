@@ -419,5 +419,3 @@ def run_vertical(owner: session.SessionOwner, *, raw_profile: bytes,
                   budget=budget.settle())
     stages.append(_record_stage(owner, "REPORT", "REPORTED", report_sha256=_digest(report)))
     return dict(report, stages=stages, baseline_outcome=result["outcome"])
-
-
