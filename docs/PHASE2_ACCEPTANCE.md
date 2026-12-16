@@ -7,8 +7,8 @@ this scope. This is not acceptance of the original full S02/W2 or S03–S12 road
 ## Exact execution and retained workspace
 
 - Product revision exercised: `e7335f4ab62f3c2b330b44d1e1601b93c49be32c`.
-- Workspace: `/home/piecer/p2-async-5c593084b4`.
-- Run: `2f97e479-ff5a-44a5-83a7-afc9cb6e3774`.
+- Workspace label: `p2-async-acceptance` (private absolute path omitted).
+- Run label: `async-acceptance-run` (instance UUID omitted).
 - Final state: **STOPPED**, with the same PostgreSQL container and data volume retained.
 - Controller execution exited 0. Both real browser stages, the selected worker,
   three new evaluations and the explicit already-analyzed reuse exited 0.
@@ -31,9 +31,9 @@ observations, not supplied fixture verdicts.
 
 | Sample | Evidence ID | Ingress / egress records | Matched / missing ingress | Criterion |
 | --- | --- | --- | --- | --- |
-| complete | `76343c2d-f6f3-41aa-9a9c-d2740055e763` | 10 / 10 | 10 / 0 | SATISFIED |
-| violation | `9be321c8-91c7-4cce-abdb-a22b10376cc4` | 10 / 9 | 9 / 1 | VIOLATED |
-| unknown | `269d9cd9-bdb5-44cb-ac6c-0305291c9f5b` | 10 / 9 | 9 / 1 | UNKNOWN |
+| complete | `complete-case` | 10 / 10 | 10 / 0 | SATISFIED |
+| violation | `violation-case` | 10 / 9 | 9 / 1 | VIOLATED |
+| unknown | `unknown-case` | 10 / 9 | 9 / 1 | UNKNOWN |
 
 The third pair has unknown capture coverage. Its missing record is not evidence
 of successful blocking. All three reports retain synthetic provenance. The Run
@@ -81,7 +81,7 @@ Full `make test`/W2 and the deferred outage/recovery matrix were not resumed.
 
 The first actual attempt stopped before Run submission because its browser runner
 read Scenario version before asynchronous history arrived. Its separate workspace
-`/home/piecer/p2-normal-open-20261016-38c8f41335` remains STOPPED with data preserved.
+The private workspace label `p2-normal-open-20261016` remains STOPPED with data preserved.
 Later regression setup failures (long Chromium TMPDIR and an inaccurate implicit
 label fixture) also remain recorded; neither was called a behavioral RED.
 
@@ -104,7 +104,7 @@ warnings. No credentials or shared configuration were changed to suppress them.
 From the repository root, reopen the accepted store explicitly:
 
 ```sh
-make phase1-open WORKSPACE=/home/piecer/p2-async-5c593084b4
+make phase1-open WORKSPACE="$WORKSPACE"
 ```
 
 Use the origin printed by the controller to view the retained Evidence reports.

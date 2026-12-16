@@ -135,6 +135,8 @@ def test_portable_scope_is_an_exact_release_claim():
     "foreign_probe_identity", "foreign_worker_start",
     "missing_native_origins", "foreign_run_argv", "wrong_module_path", "native_errors",
     "false_volume_absence", "missing_raw_hashes", "raw_hash_drift", "raw_report_disagrees",
+    "probe_exit_type_equivalence", "worker_identity_type_equivalence",
+    "pg_identity_type_equivalence",
 ])
 def test_synthetic_incomplete_or_foreign_proof_cannot_promote(fault):
     rows, proof, source = synthetic_observations()
@@ -208,12 +210,22 @@ def test_synthetic_incomplete_or_foreign_proof_cannot_promote(fault):
     elif fault == "raw_report_disagrees":
         raw = "{}\n"
         proof["artifacts"]["result.json"] = {"raw": raw, "sha256": wire.sha(raw.encode())}
+    elif fault == "probe_exit_type_equivalence":
+        proof["probe_process"]["actual_exit"] = False
+    elif fault == "worker_identity_type_equivalence":
+        proof["workers"]["selected"]["identity"]["pid"] = float(
+            proof["workers"]["selected"]["identity"]["pid"]
+        )
+    elif fault == "pg_identity_type_equivalence":
+        proof["pg"]["journal"][1]["cid"] = 1
+        proof["pg"]["journal"][2]["cid"] = True
+        proof["pg"]["journal"][-1]["cid"] = 1.0
     with pytest.raises((ValueError, KeyError)):
         wire.assemble(ROOT, rows, proof, source)
 
 
 def test_archived_actual_receipt_replays_without_reading_old_checkout():
-    value = json.loads((ROOT / "tests/fixtures/runs/normal-wire-current.json").read_text())
+    value = wire.load_fixture(ROOT / "tests/fixtures/runs/normal-wire-current.json")
     before = copy.deepcopy(value)
     assert wire.validate_fixture(ROOT, value)["cases"] == value["cases"]
     assert_portable(value)
@@ -221,7 +233,7 @@ def test_archived_actual_receipt_replays_without_reading_old_checkout():
 
 
 def test_archive_mapping_never_replaces_current_source_truth(monkeypatch):
-    value = json.loads((ROOT / "tests/fixtures/runs/normal-wire-current.json").read_text())
+    value = wire.load_fixture(ROOT / "tests/fixtures/runs/normal-wire-current.json")
     changed = wire.source_manifest(ROOT)
     changed["src/aiddos/api/app.py"] = "0" * 64
     monkeypatch.setattr(wire, "source_manifest", lambda _: changed)
@@ -231,10 +243,22 @@ def test_archive_mapping_never_replaces_current_source_truth(monkeypatch):
 
 @pytest.mark.parametrize("fault", [
     "missing_worker", "wrong_module_path", "native_errors", "false_volume_absence",
-    "missing_raw_hashes",
+    "missing_raw_hashes", "report_attempt_bool", "probe_exit_bool", "worker_code_float",
+    "run_binding_numeric_equivalence", "raw_posix_path", "raw_posix_space_path",
+    "raw_colon_posix_path", "raw_comma_posix_path", "raw_windows_path",
+    "raw_file_url_path", "raw_malformed_http_url_path", "raw_paren_posix_path",
+    "raw_windows_rooted_path",
+    "raw_windows_unc_path", "raw_credential_key",
+    "raw_camel_credential_key", "raw_dotted_credential_key", "raw_duplicate_key",
+    "artifact_duplicate_key", "artifact_unicode_duplicate_key", "raw_non_uuid_run_id",
 ])
-def test_review_mutations_of_actual_receipt_are_refused(fault):
-    value = json.loads((ROOT / "tests/fixtures/runs/normal-wire-current.json").read_text())
+def test_review_mutations_of_actual_receipt_are_refused(fault, monkeypatch):
+    value = wire.load_fixture(ROOT / "tests/fixtures/runs/normal-wire-current.json")
+    monkeypatch.setattr(
+        wire,
+        "source_manifest",
+        lambda _: dict(value["producer_source_sha256"]),
+    )
     wire.validate_fixture(ROOT, value)
     proof = value["proof"]
     if fault == "missing_worker":
@@ -250,5 +274,111 @@ def test_review_mutations_of_actual_receipt_are_refused(fault):
         proof["projection"]["postgres"]["volume_absent"] = False
     elif fault == "missing_raw_hashes":
         proof.pop("artifacts", None)
+    elif fault == "report_attempt_bool":
+        proof["report"]["attempt"] = True
+    elif fault == "probe_exit_bool":
+        proof["projection"]["probe"]["exit"] = False
+    elif fault == "worker_code_float":
+        proof["projection"]["workers"]["selected"]["code"] = 0.0
+    elif fault == "run_binding_numeric_equivalence":
+        terminal = json.loads(value["cases"][10]["raw"])
+        terminal["run"]["id"] = True
+        raw = json.dumps(terminal, separators=(",", ":"))
+        value["cases"][10]["raw"] = raw
+        value["cases"][10]["sha256"] = wire.sha(raw.encode())
+        proof["report"]["run_id"] = 1
+        proof["report"]["detail"] = terminal
+        proof["projection"]["report_run_binding"] = {
+            "report_run_id": 1.0,
+            "terminal_run_id": True,
+        }
+        for name, parsed in (
+                ("captured-wire.json", value["cases"][:12]),
+                ("result.json", proof["report"]),
+        ):
+            artifact_raw = json.dumps(parsed, indent=2) + "\n"
+            proof["artifacts"][name] = {
+                "raw": artifact_raw,
+                "sha256": wire.sha(artifact_raw.encode()),
+            }
+    elif fault in {"artifact_duplicate_key", "artifact_unicode_duplicate_key"}:
+        duplicate = "kind" if fault == "artifact_duplicate_key" else "\\u006bind"
+        original = proof["artifacts"]["result.json"]["raw"]
+        raw = '{"' + duplicate + '":"PRIVATE_SENTINEL",' + original.lstrip()[1:]
+        proof["artifacts"]["result.json"] = {
+            "raw": raw,
+            "sha256": wire.sha(raw.encode()),
+        }
+    elif fault == "raw_non_uuid_run_id":
+        parsed = json.loads(value["cases"][1]["raw"])
+        parsed["run"]["id"] = "not-a-uuid"
+        raw = json.dumps(parsed, separators=(",", ":"))
+        value["cases"][1]["raw"] = raw
+        value["cases"][1]["sha256"] = wire.sha(raw.encode())
+        artifact_raw = json.dumps(value["cases"][:12], indent=2) + "\n"
+        proof["artifacts"]["captured-wire.json"] = {
+            "raw": artifact_raw,
+            "sha256": wire.sha(artifact_raw.encode()),
+        }
+    elif fault in {
+        "raw_posix_path", "raw_posix_space_path", "raw_colon_posix_path",
+        "raw_comma_posix_path", "raw_file_url_path", "raw_malformed_http_url_path",
+        "raw_paren_posix_path",
+        "raw_windows_path", "raw_windows_rooted_path",
+        "raw_windows_unc_path", "raw_credential_key", "raw_camel_credential_key",
+        "raw_dotted_credential_key", "raw_duplicate_key",
+    }:
+        parsed = json.loads(value["cases"][0]["raw"])
+        if fault == "raw_posix_path":
+            parsed["review_private_path"] = "/root"
+        elif fault == "raw_posix_space_path":
+            parsed["review_private_path"] = "/root/private receipt"
+        elif fault == "raw_colon_posix_path":
+            parsed["review_private_path"] = "label:/root/private"
+        elif fault == "raw_comma_posix_path":
+            parsed["review_private_path"] = "value,/root/private"
+        elif fault == "raw_file_url_path":
+            parsed["review_private_path"] = "file:///root/private"
+        elif fault == "raw_malformed_http_url_path":
+            parsed["review_private_path"] = "http:///root/private"
+        elif fault == "raw_paren_posix_path":
+            parsed["review_private_path"] = "note)/root/private"
+        elif fault == "raw_windows_path":
+            parsed["review_private_path"] = "C:\\Users\\operator\\receipt.json"
+        elif fault == "raw_windows_rooted_path":
+            parsed["review_private_path"] = "\\root\\private\\receipt.json"
+        elif fault == "raw_windows_unc_path":
+            parsed["review_private_path"] = "\\\\server\\share\\receipt.json"
+        elif fault == "raw_credential_key":
+            parsed["operator_secret"] = "PRIVATE_SENTINEL"
+        elif fault == "raw_camel_credential_key":
+            parsed["clientSecret"] = "PRIVATE_SENTINEL"
+        elif fault == "raw_dotted_credential_key":
+            parsed["private.key"] = "PRIVATE_SENTINEL"
+        raw = (
+            '{"review_private_path":"\\/root","review_private_path":"safe"}'
+            if fault == "raw_duplicate_key"
+            else json.dumps(parsed, separators=(",", ":"))
+        )
+        value["cases"][0]["raw"] = raw
+        value["cases"][0]["sha256"] = wire.sha(raw.encode())
+        artifact_raw = json.dumps(value["cases"][:12], indent=2) + "\n"
+        proof["artifacts"]["captured-wire.json"] = {
+            "raw": artifact_raw,
+            "sha256": wire.sha(artifact_raw.encode()),
+        }
     with pytest.raises((ValueError, KeyError)):
         wire.validate_fixture(ROOT, value)
+
+
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity", "1.0", "1e0"])
+def test_exact_json_parser_rejects_non_portable_number_spellings(raw):
+    with pytest.raises(ValueError):
+        wire.parse_json_exact(raw)
+
+
+def test_external_fixture_loader_rejects_duplicate_outer_keys(tmp_path):
+    path = tmp_path / "fixture.json"
+    path.write_text('{"proof":{"operator_secret":"PRIVATE_SENTINEL"},"proof":{}}')
+    with pytest.raises(ValueError):
+        wire.load_fixture(path)

@@ -18,8 +18,8 @@ bytes; every earlier bundle below remains byte-for-byte preserved.
   an API restart. This is not real-model or device acceptance.
 - Capture exit 0, provider handlers closed (3/3 each), every observed process identity absent,
   deliberate SIGTERM shutdown with actual exit `-15`, cleanup verified.
-- Raw responses, saved stores, synthetic requests, source snapshots and the capture receipt are
-  retained at `/home1/piecer/ddospector-evidence/chat-https-origin-v1/`.
+- Raw responses, saved stores, synthetic requests, source snapshots and the capture receipt use
+  private retained label `chat-https-origin-v1`.
 - The change that required this recapture is the HTTPS development-origin acceptance in
   `src/aiddos/api/dev_access.py`; no chat runtime behavior changed.
 

@@ -1,7 +1,8 @@
 # Operator-gated effect acceptance — 2026-12-16
 
-This is a dated execution record, not a standing authorization. The reviewed
-source revision was `10d0482b2df434626eec85fcf7d8219b4f5941c6`.
+This is a dated operational observation, not source-bound release acceptance and
+not a standing authorization. The retained receipt does not contain a Git tree,
+deployed package or served-asset binding.
 
 ## Approved scope
 
@@ -20,14 +21,13 @@ source revision was `10d0482b2df434626eec85fcf7d8219b4f5941c6`.
   `SERVICE_PROBE_SATISFIED` under `DETERMINISTIC_RULE_ENGINE` authority.
 - Reuse of the consumed LIVE confirmation token was rejected with
   `OPERATOR_CONFIRMATION_INVALID` before another peer request.
-- The MCP peer observed the expected four protocol requests and exactly one
-  `read_counter` tool effect. The returned value was `counter=0` and the API
-  reported `ACTUAL_SERVER_RESPONSE` with `OPERATOR_CONFIRMED_TOOL_CALL`
-  authority.
+- The API reported four MCP protocol requests, and the retained peer tool log
+  records exactly one `read_counter` effect. The returned value was `counter=0`
+  and the API reported `ACTUAL_SERVER_RESPONSE` with
+  `OPERATOR_CONFIRMED_TOOL_CALL` authority.
 - Reuse of the consumed MCP confirmation token was rejected with
   `OPERATOR_CONFIRMATION_INVALID` before another peer request.
-- The temporary loopback reference processes and listeners were absent after
-  teardown. The main API remained healthy in `OPERATOR_GATED_OUTBOUND` mode.
+
 
 ## Retained receipt
 
@@ -36,5 +36,7 @@ summary file has SHA-256:
 
 `6a61e59ba70e001bea10ed45c1ac54ed7d3d3d977e75be714614adc43ddf333e`
 
-The retained receipt contains no confirmation token or credential value. This
-record does not authorize repeating either effect.
+The retained receipt contains no confirmation token or credential value. Its
+summary digest binds the summarized outcomes, not the source revision or every
+supporting runtime observation. This record does not authorize repeating either
+effect.

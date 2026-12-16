@@ -68,14 +68,14 @@ PUT /agent-profile {name,skill_ids,mcp_server_ids} -> 200 AgentProfile
 POST /campaigns {name,objective,target_id,profile_id} -> 201 Campaign
 POST /agent/preview {goal,locale:'en'|'ko'} -> {origin:'deterministic_context_preview',execution_enabled:false,prompt:string,skill_ids:string[],mcp_server_ids:string[]}
 POST /live/preflight -> validates a profile and prepares one empty owner-only LIVE state; no network
-POST /live/validate -> validates the exact state/profile/gate/authority/site/policy/instrument/load/verdict bundle and returns a bounded confirmation request; no network
+POST /live/validate -> validates the exact state/profile/gate/authority/site/policy/instrument/load/verdict bundle and returns that complete request plus the derived request plan as the bounded operator-visible confirmation summary; no network
 POST /operator-confirmations/{validation_id} -> explicit operator confirm; returns a short-lived single-use token, never a self-minted approval
 POST /runs -> default 409; under exact LIVE authority and a matching token executes one baseline plus at most two sequential requests to the same owned target; SERVICE_PROBE_ONLY may return a deterministic scoped result
 POST /mcp/servers/{id}/validate -> validates the exact connection decision and returns a confirmation request; no MCP request
 POST /mcp/servers/{id}/connect -> after explicit confirmation performs initialize, initialized notification and tools/list
 POST /mcp/servers/{id}/tools/validate -> validates one exact tool decision and arguments envelope; no MCP request
 POST /mcp/servers/{id}/tools/call -> after explicit confirmation rediscovers the tool/schema and performs exactly one no-retry tools/call; incomplete post-effect response is EFFECT_UNKNOWN
-POST /ai/inference -> default 409; under exact AI authority, safe credential transport and positive stored rate limits returns one actual Chat Completions response
+POST /ai/inference -> default 409; under exact AI authority, positive stored rate limits and an operator allowlist binding for every exact profile/endpoint/reference tuple (including an empty reference), returns one actual Chat Completions response
 POST /agent/execute -> 409 {code:'AGENT_EXECUTION_NOT_AVAILABLE',message:string}; no autonomous agent execution
 
 Closed schemas extra=forbid, strings bounded (name <=120, address <=255, endpoint <=512, description <=1000, objective/goal <=2000, instructions <=8000), no blank required strings, finite enums. targets are draft data only; reject control characters/invalid address, accept valid IP or hostname. MCP draft: only http/https endpoint for streamable_http with no userinfo, query string or fragment; stdio endpoint is a local registered identifier (not a command) matching [a-z][a-z0-9-]{0,63}. No network call at registration or preview. Instructions stay data and never grant authority. Body <=256 KiB; unknown fields rejected. At most 100 drafts of each entity; audit bounded to 500 most recent. The API also returns meta.audit_retention {limit, retained, total_recorded, dropped}; the shared UI type lists its consumed metadata subset. Lists themselves have hard admission caps rather than claimed pagination this slice.

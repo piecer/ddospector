@@ -16,6 +16,11 @@ type Documents = {
   verdict: string;
   operator: string;
 };
+type ValidatedExecution = {
+  receipt: OperatorValidation;
+  bundle: object;
+  generation: number;
+};
 
 const empty: Documents = {
   profile: "",
@@ -41,12 +46,13 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
   const [documents, setDocuments] = useState<Documents>(empty);
   const [prepared, setPrepared] = useState<LivePrepared | null>(null);
   const [result, setResult] = useState<LiveResult | null>(null);
-  const [validation, setValidation] = useState<OperatorValidation | null>(null);
+  const [validated, setValidated] = useState<ValidatedExecution | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"prepare" | "validate" | "execute" | "discard" | null>(null);
   const preparedRef = useRef<LivePrepared | null>(null);
   const resultRef = useRef<LiveResult | null>(null);
   const mountedRef = useRef(true);
+  const generationRef = useRef(0);
 
   useEffect(() => {
     preparedRef.current = prepared;
@@ -64,7 +70,10 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
   function field<K extends keyof Documents>(key: K, value: Documents[K]) {
     setDocuments((current) => ({ ...current, [key]: value }));
     setError(null);
-    if (key !== "operator") setValidation(null);
+    if (key !== "operator") {
+      generationRef.current += 1;
+      setValidated(null);
+    }
   }
 
   function bundle() {
@@ -100,6 +109,8 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
     if (busy) return;
     setBusy("prepare");
     setError(null);
+    generationRef.current += 1;
+    setValidated(null);
     try {
       if (prepared && !result) await liveAPI.discard(prepared);
       setPrepared(null);
@@ -123,8 +134,12 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
     setBusy("validate");
     setError(null);
     setResult(null);
+    const generation = generationRef.current;
     try {
-      setValidation(await liveAPI.validate(bundle()));
+      const candidate = bundle();
+      const receipt = await liveAPI.validate(candidate);
+      if (mountedRef.current && generationRef.current === generation)
+        setValidated({ receipt, bundle: candidate, generation });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "LIVE_REQUEST_FAILED");
     } finally {
@@ -133,19 +148,22 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
   }
 
   async function confirmAndExecute() {
-    if (busy || !validation || !documents.operator.trim()) return;
+    if (busy || !validated || !documents.operator.trim()) return;
+    const snapshot = validated;
+    const confirmedBy = documents.operator.trim();
     setBusy("execute");
     setError(null);
     try {
       const receipt = await liveAPI.confirm(
-        validation.validation_id,
-        documents.operator.trim(),
+        snapshot.receipt.validation_id,
+        confirmedBy,
       );
+      if (!mountedRef.current || generationRef.current !== snapshot.generation) return;
       setResult(await liveAPI.execute({
-        ...bundle(),
+        ...snapshot.bundle,
         confirmation_token: receipt.confirmation_token,
       }));
-      setValidation(null);
+      setValidated(null);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "LIVE_REQUEST_FAILED");
     } finally {
@@ -234,10 +252,10 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
             <Field label={t("Operator name", "운영자 이름")}>
               <input maxLength={64} value={documents.operator} onChange={(e) => field("operator", e.target.value)} />
             </Field>
-            {validation && (
+            {validated && (
               <Notice tone="warning">
                 <strong>{t("Validation passed · confirmation required", "검증 통과 · 확인 필요")}</strong>
-                <pre className="mono">{JSON.stringify(validation.summary, null, 2)}</pre>
+                <pre className="mono">{JSON.stringify(validated.receipt.summary, null, 2)}</pre>
               </Notice>
             )}
             <Button
@@ -247,7 +265,7 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
                 !documents.authority ||
                 !documents.site ||
                 !documents.policy ||
-                !!validation
+                !!validated
               }
               onClick={() => void validateExecution()}
             >
@@ -257,7 +275,7 @@ export function LiveRunPanel({ locale }: { locale: Locale }) {
             </Button>
             <Button
               variant="primary"
-              disabled={busy !== null || !validation || !documents.operator.trim()}
+              disabled={busy !== null || !validated || !documents.operator.trim()}
               onClick={() => void confirmAndExecute()}
             >
               {busy === "execute"

@@ -25,7 +25,7 @@
 7. API/UI/worker와 관찰된 Chromium 자손 identity를 기록하고 native retirement
    clean/잔여 자손 없음 확인. 데이터 volume과 원본 기록은 삭제하지 않고 보존.
 
-최종 Run은 `88f57384-d8d7-4b7c-b882-f4af530e3fb8`이다. 결과는
+최종 run label은 `phase1-final-run`이다(인스턴스 UUID는 비공개 receipt에만 둔다). 결과는
 `NOT_EVALUATED`, measurements null, defense_verdict null이다. 실제 DUT로 시험
 트래픽을 보낸 적은 없으며, 로컬 API/DB 제어 통신을 무통신으로 표현하지 않는다.
 

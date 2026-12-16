@@ -9,10 +9,12 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlsplit
 from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +37,11 @@ FORBIDDEN_PORTABLE_TEXT = (
     "/home/", "/home1/", "/Users/", "/tmp/", "/usr/bin/", "/var/run/",
     ".hermes/", "ddospector-evidence",
 )
+SAFE_URL_SCHEMES = frozenset({"http", "https"})
+CREDENTIAL_FRAGMENTS = (
+    "apikey", "authorization", "bearer", "cookie", "credential", "password",
+    "passwd", "privatekey", "secret", "webhook",
+)
 SUPPORT = (
     "pyproject.toml", "uv.lock", "tests/api/scenario_producer.py",
     "tests/runs/phase1_probe.py", "tools/s02_harness.py", "tools/s02_web_probe.py",
@@ -52,6 +59,103 @@ def sha(raw):
 def require(condition):
     if not condition:
         raise ValueError("NORMAL_WIRE_EVIDENCE_INVALID")
+
+
+def exact_equal(left, right):
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            exact_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            exact_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return left == right
+
+
+def parse_json_exact(raw):
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            require(key not in value)
+            value[key] = item
+        return value
+    def invalid_number(_value):
+        raise ValueError("NORMAL_WIRE_EVIDENCE_INVALID")
+    return json.loads(
+        raw,
+        object_pairs_hook=unique,
+        parse_float=invalid_number,
+        parse_constant=invalid_number,
+    )
+
+
+def load_fixture(path):
+    return parse_json_exact(Path(path).read_text(encoding="utf-8"))
+
+
+def credential_key(key):
+    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+    return (any(fragment in normalized for fragment in CREDENTIAL_FRAGMENTS)
+            or normalized == "token" or normalized.endswith("token"))
+
+
+def absolute_path(value):
+    if PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute():
+        return True
+    for index, character in enumerate(value):
+        previous = value[index - 1] if index else ""
+        boundary = index == 0 or not (
+            previous.isalnum() or previous in "._-/\\"
+        )
+        if not boundary:
+            continue
+        if character == "/":
+            if previous == ":" and value[index:index + 2] == "//":
+                scheme = re.search(r"([A-Za-z][A-Za-z0-9+.-]*):$", value[:index])
+                if scheme is not None and scheme.group(1).lower() in SAFE_URL_SCHEMES:
+                    candidate = value[scheme.start():].split()[0]
+                    parsed = urlsplit(candidate)
+                    if (not candidate.startswith(f"{parsed.scheme}:///")
+                            and parsed.scheme.lower() in SAFE_URL_SCHEMES and parsed.hostname):
+                        continue
+            return True
+        if character == "\\":
+            return True
+        if (character.isascii() and character.isalpha()
+                and value[index + 1:index + 2] == ":"
+                and value[index + 2:index + 3] in {"\\", "/"}):
+            return True
+    return False
+
+
+def exact_uuid4(value):
+    if type(value) is not str:
+        return False
+    try:
+        parsed = UUID(value)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return parsed.version == 4 and str(parsed) == value
+
+
+def validate_run_ids(value):
+    if isinstance(value, dict):
+        if "run_id" in value:
+            require(exact_uuid4(value["run_id"]))
+        if isinstance(value.get("run"), dict) and "id" in value["run"]:
+            require(exact_uuid4(value["run"]["id"]))
+        if isinstance(value.get("items"), list):
+            for item in value["items"]:
+                if isinstance(item, dict) and "id" in item:
+                    require(exact_uuid4(item["id"]))
+        for item in value.values():
+            validate_run_ids(item)
+    elif isinstance(value, list):
+        for item in value:
+            validate_run_ids(item)
 
 
 def source_manifest(root):
@@ -80,13 +184,20 @@ def projected_modules(observation):
 def require_portable(value):
     if isinstance(value, dict):
         require(not (set(value) & FORBIDDEN_PORTABLE_KEYS))
-        for item in value.values():
+        require(all(type(key) is str and not credential_key(key) and not absolute_path(key)
+                    for key in value))
+        for key, item in value.items():
+            require_portable(key)
             require_portable(item)
     elif isinstance(value, list):
         for item in value:
             require_portable(item)
     elif isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
+            require_portable(parse_json_exact(value))
+            return
         require(not any(fragment in value for fragment in FORBIDDEN_PORTABLE_TEXT))
+        require(not absolute_path(value))
 
 
 def project_proof(proof):
@@ -142,7 +253,7 @@ def project_proof(proof):
         },
         "report_run_binding": {
             "report_run_id": report["run_id"],
-            "terminal_run_id": json.loads(json.loads(
+            "terminal_run_id": parse_json_exact(parse_json_exact(
                 proof["artifacts"]["captured-wire.json"]["raw"])[10]["raw"])["run"]["id"],
         },
     }
@@ -152,27 +263,36 @@ def validate_fixture(root, value):
     """Validate the portable release projection against current producer sources."""
     require(set(value) == {"schema_version", "scope", "producer_source_sha256", "origin",
                            "proof", "cases"})
-    require(value["schema_version"] == SCHEMA_VERSION)
+    require(type(value["schema_version"]) is int and value["schema_version"] == SCHEMA_VERSION)
     require(value["scope"] == SCOPE)
     source = source_manifest(root)
-    require(value["producer_source_sha256"] == source)
+    require(exact_equal(value["producer_source_sha256"], source))
     legacy_bytes = (root / LEGACY).read_bytes()
     require(sha(legacy_bytes) == LEGACY_SHA256)
-    legacy = json.loads(legacy_bytes)
-    require(value["origin"] == {"transport": "IN_PROCESS_ASGI_HTTP",
-                                "legacy_sha256": LEGACY_SHA256,
-                                "probe": "tests/runs/phase1_probe.py",
-                                "proof": "PORTABLE_LOGICAL_PROJECTION"})
+    legacy = parse_json_exact(legacy_bytes)
+    require(exact_equal(value["origin"], {
+        "transport": "IN_PROCESS_ASGI_HTTP",
+        "legacy_sha256": LEGACY_SHA256,
+        "probe": "tests/runs/phase1_probe.py",
+        "proof": "PORTABLE_LOGICAL_PROJECTION",
+    }))
     cases = value["cases"]
-    require(len(cases) == 51 and tuple(row["label"] for row in cases[:12]) == LABELS)
+    require(type(cases) is list and len(cases) == 51
+            and tuple(row["label"] for row in cases[:12]) == LABELS)
     for row in cases:
         require(set(row) == {"label", "raw", "sha256", "context", "expected", "provenance"})
+        require(type(row["label"]) is str and type(row["raw"]) is str
+                and type(row["sha256"]) is str and type(row["expected"]) is str
+                and type(row["provenance"]) is str)
         require(row["sha256"] == sha(row["raw"].encode("utf-8")))
+        parsed_row = parse_json_exact(row["raw"])
+        require_portable(parsed_row)
+        validate_run_ids(parsed_row)
     require(all(row["expected"] == "ACCEPT"
                 and row["provenance"] == "RECORDED_ASGI_HTTP" for row in cases[:12]))
     negatives = [row for row in legacy["cases"]
                  if row["provenance"] == "SYNTHETIC_CONSUMER_NEGATIVE"]
-    require(cases[12:] == negatives)
+    require(exact_equal(cases[12:], negatives))
 
     proof = value["proof"]
     require(set(proof) == {"projection", "raw_capture_sha256", "report", "artifacts"})
@@ -180,12 +300,16 @@ def validate_fixture(root, value):
             and len(proof["raw_capture_sha256"]) == 64
             and all(char in "0123456789abcdef" for char in proof["raw_capture_sha256"]))
     report = proof["report"]
-    terminal = json.loads(cases[10]["raw"])
+    terminal = parse_json_exact(cases[10]["raw"])
     require(report["kind"] == "REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER")
-    require(report["state"] == "SUCCEEDED" and report["attempt"] == 1)
-    require(report["run_id"] == terminal["run"]["id"] and report["detail"] == terminal)
-    require(report["source"] == {path: digest for path, digest in source.items()
-                                 if path.startswith("src/") and path.endswith(".py")})
+    require(report["state"] == "SUCCEEDED" and type(report["attempt"]) is int
+            and report["attempt"] == 1)
+    require(exact_uuid4(report["run_id"]) and exact_equal(report["run_id"], terminal["run"]["id"])
+            and exact_equal(report["detail"], terminal))
+    require(exact_equal(report["source"], {
+        path: digest for path, digest in source.items()
+        if path.startswith("src/") and path.endswith(".py")
+    }))
     for key in ("other_run_untouched", "repeat_refused", "stored_result_matches_http"):
         require(report[key] is True)
     require(report["previous_attempt_refused"] == "VALID_SQL_SEEDED_REQUEUED_FIXTURE")
@@ -195,7 +319,7 @@ def validate_fixture(root, value):
         artifact = proof["artifacts"][name]
         require(set(artifact) == {"raw", "sha256"})
         require(sha(artifact["raw"].encode("utf-8")) == artifact["sha256"])
-        require(json.loads(artifact["raw"]) == parsed)
+        require(exact_equal(parse_json_exact(artifact["raw"]), parsed))
 
     projection = proof["projection"]
     require(set(projection) == {"probe", "workers", "native", "postgres",
@@ -203,7 +327,8 @@ def validate_fixture(root, value):
     probe = projection["probe"]
     require(set(probe) == {"command", "exit", "retired", "modules"})
     require(probe["command"] == ["python", "tests/runs/phase1_probe.py", "capture/handoff.json"])
-    require(probe["exit"] == 0 and probe["retired"] is True)
+    require(type(probe["exit"]) is int and probe["exit"] == 0
+            and probe["retired"] is True)
     require(set(probe["modules"]) >= {"aiddos.api.app", "scenario_producer"})
     require(set(projection["workers"]) == set(WORKERS))
     for role, expected in WORKERS.items():
@@ -215,7 +340,8 @@ def validate_fixture(root, value):
         require(worker["command"] == [
             "python", "-m", "ddospector.runs.worker", "--run-id", run_binding,
         ])
-        require(worker["run_binding"] == binding and worker["code"] == expected)
+        require(worker["run_binding"] == binding and type(worker["code"]) is int
+                and worker["code"] == expected)
         require(worker["timed_out"] is False and worker["absent"] is True)
         require(set(worker["modules"]) >= {"aiddos.runs.worker", "aiddos.runs.offline"})
     for modules in [probe["modules"],
@@ -227,19 +353,21 @@ def validate_fixture(root, value):
             expected = {"tests/api/scenario_producer.py"} if name == "scenario_producer" else {
                 stem + ".py", stem + "/__init__.py"}
             require(module["path"] in expected)
-    require(projection["native"] == {
+    require(exact_equal(projection["native"], {
         "clean": True, "processes": ["probe", *WORKERS], "distinct_processes": 5,
         "remaining": [], "remaining_direct_children": [], "signals": [], "errors": [],
         "pidfds_closed": True,
-    })
-    require(projection["postgres"] == {
+    }))
+    require(exact_equal(projection["postgres"], {
         "state": "CLEAN", "backend": "docker", "image": PG_IMAGE, "image_id": PG_IMAGE_ID,
         "container": "postgres", "volume": "postgres-data", "network_mode": "none",
         "port_bindings": {}, "container_absent": True, "volume_absent": True,
-    })
+    }))
     binding = projection["report_run_binding"]
     require(set(binding) == {"report_run_id", "terminal_run_id"})
-    require(binding["report_run_id"] == binding["terminal_run_id"] == report["run_id"])
+    require(exact_uuid4(binding["report_run_id"])
+            and exact_equal(binding["report_run_id"], binding["terminal_run_id"])
+            and exact_equal(binding["report_run_id"], report["run_id"]))
     require_portable(value)
     return value
 
@@ -250,10 +378,10 @@ def assemble(root, captured, proof, source):
     Hashes bind retained observations, not authentication against malicious local
     writers. Synthetic unit controls cannot substitute for capture() execution.
     """
-    require(source == source_manifest(root))
+    require(exact_equal(source, source_manifest(root)))
     legacy_bytes = (root / LEGACY).read_bytes()
     require(sha(legacy_bytes) == LEGACY_SHA256)
-    legacy = json.loads(legacy_bytes)
+    legacy = parse_json_exact(legacy_bytes)
     require(len(captured) == 12 and tuple(row["label"] for row in captured) == LABELS)
     for row in captured:
         require(set(row) == {"label", "raw", "sha256", "context", "expected", "provenance"})
@@ -269,18 +397,21 @@ def assemble(root, captured, proof, source):
         require(set(artifact) == {"raw", "sha256"})
         require(type(artifact["raw"]) is str
                 and sha(artifact["raw"].encode("utf-8")) == artifact["sha256"])
-        require(json.loads(artifact["raw"]) == parsed)
-    terminal = json.loads(captured[10]["raw"])
+        require(exact_equal(parse_json_exact(artifact["raw"]), parsed))
+    terminal = parse_json_exact(captured[10]["raw"])
     require(report["kind"] == "REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER")
     require(report["state"] == "SUCCEEDED" and type(report["attempt"]) is int
             and report["attempt"] == 1)
-    require(report["run_id"] == terminal["run"]["id"] and report["detail"] == terminal)
+    require(exact_uuid4(report["run_id"])
+            and exact_equal(report["run_id"], terminal["run"]["id"])
+            and exact_equal(report["detail"], terminal))
     for key in ("other_run_untouched", "repeat_refused", "stored_result_matches_http"):
         require(report[key] is True)
     require(report["previous_attempt_refused"] == "VALID_SQL_SEEDED_REQUEUED_FIXTURE")
     require(report["unresolved_lease_refused"] == "REAL_CLAIM_WITHOUT_COMPUTATION")
-    require(report["source"] == {p: h for p, h in source.items()
-                                 if p.startswith("src/") and p.endswith(".py")})
+    require(exact_equal(report["source"], {
+        p: h for p, h in source.items() if p.startswith("src/") and p.endswith(".py")
+    }))
     require(set(proof["workers"]) == set(WORKERS))
     require(set(proof["worker_starts"]) == set(WORKERS))
     require(set(proof["origins"]) == {"probe", *WORKERS})
@@ -288,38 +419,48 @@ def assemble(root, captured, proof, source):
     require(set(native) == {"clean", "remaining", "identities", "origins", "signals",
                             "reaped_descendants", "remaining_direct_children", "errors",
                             "pidfds_closed"})
-    require(native["errors"] == native["remaining_direct_children"] == native["signals"] == [])
+    require(exact_equal(native["errors"], [])
+            and exact_equal(native["remaining_direct_children"], [])
+            and exact_equal(native["signals"], []))
     require(native["pidfds_closed"] is True)
     process = proof["probe_process"]
-    require(process["actual_exit"] == proof["probe_exit"] and process["forced"] is False)
+    require(type(process["actual_exit"]) is int
+            and exact_equal(process["actual_exit"], proof["probe_exit"])
+            and process["forced"] is False)
     for key in ("log_pipes_closed", "reaped", "absent", "stdout_closed", "stderr_closed"):
         require(process[key] is True)
     probe_identity = proof["origins"]["probe"]["identity"]
-    require(all(process[key] == probe_identity[key] for key in ("pid", "start_ticks", "boot_id")))
-    require(process["cwd"] == str(root) and len(process["argv"]) == 3
-            and process["argv"][1] == str(root / "tests/runs/phase1_probe.py"))
+    require(all(exact_equal(process[key], probe_identity[key])
+                for key in ("pid", "start_ticks", "boot_id")))
+    require(type(process["cwd"]) is str and exact_equal(process["cwd"], str(root))
+            and type(process["argv"]) is list and len(process["argv"]) == 3
+            and exact_equal(process["argv"][1], str(root / "tests/runs/phase1_probe.py")))
     for role, expected in WORKERS.items():
         record = proof["workers"][role]
         require(type(record["code"]) is int and record["code"] == expected)
         require(record["absent"] is True and record["timed_out"] is False)
-        require(record["identity"]["pid"] == proof["origins"][role]["pid"])
-        require(record["identity"] == proof["origins"][role]["identity"])
+        require(exact_equal(record["identity"]["pid"], proof["origins"][role]["pid"]))
+        require(exact_equal(record["identity"], proof["origins"][role]["identity"]))
         start = proof["worker_starts"][role]
-        require(set(start) == {"identity", "argv"} and start["identity"] == record["identity"])
+        require(set(start) == {"identity", "argv"}
+                and exact_equal(start["identity"], record["identity"]))
         argv = start["argv"]
         require(len(argv) == 5 and argv[:4] == [process["argv"][0], "-m",
                                                 "ddospector.runs.worker", "--run-id"])
         run_id = UUID(argv[4])
         require(run_id.version == 4 and str(run_id) == argv[4])
-        require((argv[4] == report["run_id"]) == (role in {"selected", "repeat"}))
+        require((exact_equal(argv[4], report["run_id"])) == (role in {"selected", "repeat"}))
     for role, observation in proof["origins"].items():
-        require(observation["root"] == str(root))
-        require(observation["identity"]["pid"] == observation["pid"])
-        require(observation["identity"] in proof["native"]["identities"])
+        require(type(observation["root"]) is str
+                and exact_equal(observation["root"], str(root)))
+        require(exact_equal(observation["identity"]["pid"], observation["pid"]))
+        require(any(exact_equal(observation["identity"], item)
+                    for item in proof["native"]["identities"]))
         execution = native["origins"][str(observation["pid"])]
         expected_argv = (process["argv"] if role == "probe"
                          else proof["worker_starts"][role]["argv"])
-        require(execution["cwd"] == str(root) and execution["argv"] == expected_argv)
+        require(exact_equal(execution["cwd"], str(root))
+                and exact_equal(execution["argv"], expected_argv))
         modules = observation["modules"]
         required = {"aiddos.api.app", "scenario_producer"} if role == "probe" else {
             "aiddos.runs.worker", "aiddos.runs.offline"}
@@ -330,7 +471,9 @@ def assemble(root, captured, proof, source):
             expected = {"tests/api/scenario_producer.py"} if name == "scenario_producer" else {
                 stem + ".py", stem + "/__init__.py"}
             require(module["path"] in expected)
-    require(proof["native"]["clean"] is True and proof["native"]["remaining"] == [])
+    require(proof["native"]["clean"] is True
+            and exact_equal(proof["native"]["remaining"], []))
+    require(all(type(o["pid"]) is int for o in proof["origins"].values()))
     require(len({o["pid"] for o in proof["origins"].values()}) == 5)
     require(proof["pg"]["state"] == "CLEAN")
     events = proof["pg"]["journal"]
@@ -338,18 +481,20 @@ def assemble(root, captured, proof, source):
     require(sum(e["event"] == "registered" for e in events) == 1)
     registered = next(e for e in events if e["event"] == "registered")
     clean = events[-1]
-    require(clean["event"] == "clean" and clean["cid"] == registered["cid"]
-            and clean["volume"] == registered["volume"])
-    require(registered["metadata"]["Image"] == PG_IMAGE_ID
-            and registered["metadata"]["NetworkMode"] == "none"
-            and registered["metadata"]["PortBindings"] == {})
-    require(any(e["event"] == "container_absent" and e["cid"] == clean["cid"]
+    require(clean["event"] == "clean" and exact_equal(clean["cid"], registered["cid"])
+            and exact_equal(clean["volume"], registered["volume"]))
+    require(exact_equal(registered["metadata"]["Image"], PG_IMAGE_ID)
+            and exact_equal(registered["metadata"]["NetworkMode"], "none")
+            and exact_equal(registered["metadata"]["PortBindings"], {}))
+    require(any(e["event"] == "container_absent" and exact_equal(e["cid"], clean["cid"])
                 for e in events))
     absence = [e for e in events if e["event"] == "volume_absence_readback"]
     require(len(absence) == 1)
     absence = absence[0]
-    require(absence["code"] == 1 and absence["timed_out"] is False
-            and absence["volume"] == clean["volume"] and absence["stdout"].strip() == "")
+    require(type(absence["code"]) is int and absence["code"] == 1
+            and absence["timed_out"] is False
+            and exact_equal(absence["volume"], clean["volume"])
+            and absence["stdout"].strip() == "")
     require(absence["stderr"].strip() == "Error response from daemon: get "
             + clean["volume"]["Name"] + ": no such volume")
     negatives = [row for row in legacy["cases"]

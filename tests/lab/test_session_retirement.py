@@ -89,6 +89,34 @@ def test_preclaim_primary_survives_root_close_error(tmp_path, monkeypatch, prima
     assert list(tmp_path.iterdir()) == []
 
 
+def test_before_claim_failure_is_overridden_by_uncertain_root_retirement(
+        tmp_path, monkeypatch):
+    real_close = session._close
+
+    def close(fd):
+        real_close(fd)
+        raise OSError('PRIVATE_SENTINEL')
+
+    def before_claim():
+        raise RuntimeError('confirmation expired')
+
+    monkeypatch.setattr(session, '_close', close)
+    raw_profile, confirmed_profile = configured()
+    inputs = arguments(document(raw_profile, tmp_path))
+    with pytest.raises(session.SessionError) as caught:
+        session.SessionOwner.admit(
+            raw_profile,
+            confirmed_profile,
+            str(tmp_path),
+            raw_authority=inputs['raw_authority'],
+            confirmed_authority_sha256=inputs['confirmed_authority_sha256'],
+            site_binding=inputs['site_binding'],
+            before_claim=before_claim,
+        )
+    assert caught.value.code == 'RETIREMENT_UNCERTAIN'
+    assert caught.value.cleanup_uncertain is True
+
+
 @pytest.mark.parametrize('leaf', ['attempt-1-start.json', 'attempt-1-end.json', 'terminal.json'])
 @pytest.mark.parametrize('kind', ['file', 'directory', 'symlink'])
 def test_record_collisions_are_retained_and_fail_closed(tmp_path, clock, leaf, kind):
