@@ -60,7 +60,8 @@ function policySupported(value: unknown): boolean {
   const base = value.profile_id === "tcpreplay-policy" && value.ip_version === 4 &&
     value.protocol === "TCP";
   const allow = base && value.expected_action === "ALLOW" &&
-    value.delivery_expectation === "ALLOW" && value.detection_required === false;
+    value.delivery_expectation === "ALLOW" && value.detection_required === false &&
+    value.maximum_delivery_pct === 100;
   const block = base && value.expected_action === "BLOCK" &&
     value.delivery_expectation === "BLOCK" && value.detection_required === false &&
     value.minimum_delivery_pct === 0 && value.maximum_delivery_pct === 0 &&
@@ -77,6 +78,7 @@ function deterministicPolicySupported(value: unknown): boolean {
     value.expected_action === "ALLOW" &&
     value.delivery_expectation === "ALLOW" &&
     value.detection_required === false &&
+    value.maximum_delivery_pct === 100 &&
     value.evidence_requirements.length === 1 &&
     value.evidence_requirements[0] === "service_probe";
 }
@@ -101,7 +103,7 @@ function validVerdictPlan(value: unknown): boolean {
     value.scope === "SERVICE_PROBE_ONLY";
 }
 
-function parsePrepared(value: unknown): LivePrepared {
+function parsePrepared(value: unknown, expectedProfile: string): LivePrepared {
   if (!record(value)) throw new Error("Invalid LIVE preflight response.");
   const keys = [
     "status", "state_ref", "state_directory", "st_dev", "st_ino",
@@ -119,6 +121,7 @@ function parsePrepared(value: unknown): LivePrepared {
     !integer(value.st_dev) ||
     !integer(value.st_ino) ||
     !digest(value.profile_sha256) ||
+    value.profile_sha256 !== expectedProfile ||
     !value.state_ref.endsWith(`-${value.profile_sha256}`) ||
     value.authority_scope !== "LOCAL_BASELINE_CALLBACK_ONLY" ||
     value.network_io_performed !== false
@@ -585,32 +588,71 @@ async function post(path: string, body: unknown, method = "POST"): Promise<unkno
   return value;
 }
 
+async function parseLiveValidation(value: unknown, request: object): Promise<OperatorValidation> {
+  const parsed = parseOperatorValidation(value);
+  if (parsed.kind !== "LIVE_EXECUTE" || !record(parsed.summary) ||
+    !exact(parsed.summary, ["request", "request_plan"]) ||
+    !record(parsed.summary.request) || !record(parsed.summary.request_plan) ||
+    !exact(parsed.summary.request_plan, [
+      "baseline_attempts_reserved", "test_load_requests", "approved_total_requests",
+      "deterministic_verdict",
+    ]) ||
+    !record(request) || !record(request.profile) || !record(request.profile.budget) ||
+    !record(request.gate) ||
+    !integer(request.profile.budget.max_attempts) ||
+    !integer(request.gate.approved_total_requests)
+  ) throw new Error("Invalid LIVE validation response.");
+  const loadPlan = request.test_load_plan;
+  const loadRequests = loadPlan === null || loadPlan === undefined
+    ? 0
+    : record(loadPlan) && integer(loadPlan.requests) ? loadPlan.requests : null;
+  if (loadRequests === null) throw new Error("Invalid LIVE validation response.");
+  const baselineAttempts = Math.min(
+    request.profile.budget.max_attempts - loadRequests,
+    request.gate.approved_total_requests - loadRequests,
+  );
+  const plan = parsed.summary.request_plan;
+  if (
+    baselineAttempts < 1 ||
+    plan.baseline_attempts_reserved !== baselineAttempts ||
+    plan.test_load_requests !== loadRequests ||
+    plan.approved_total_requests !== request.gate.approved_total_requests ||
+    plan.deterministic_verdict !== (request.verdict_plan !== null && request.verdict_plan !== undefined) ||
+    await canonicalDigest(parsed.summary.request) !== await canonicalDigest(request)
+  ) throw new Error("Invalid LIVE validation response.");
+  return parsed;
+}
+
 export const liveAPI = {
   preflight: async (profile: object) => {
-    return parsePrepared(await post("/api/v1/live/preflight", { profile }));
+    const expectedProfile = await canonicalDigest(profile);
+    return parsePrepared(await post("/api/v1/live/preflight", { profile }), expectedProfile);
   },
   validate: async (body: object): Promise<OperatorValidation> =>
-    parseOperatorValidation(await post("/api/v1/live/validate", body)),
+    parseLiveValidation(await post("/api/v1/live/validate", body), body),
   confirm: async (validationId: string, confirmedBy: string): Promise<OperatorConfirmation> =>
     parseOperatorConfirmation(await post(`/api/v1/operator-confirmations/${encodeURIComponent(validationId)}`, {
       confirmed: true,
       confirmed_by: confirmedBy,
     })),
   execute: async (body: object) => {
-    const context = record(body) ? { ...body } : {};
-    if (record(body)) {
-      if (context.confirmed_profile_sha256 === undefined && record(body.profile))
-        context.confirmed_profile_sha256 = await canonicalDigest(body.profile);
-      if (context.confirmed_gate_sha256 === undefined && record(body.gate))
-        context.confirmed_gate_sha256 = await canonicalDigest(body.gate);
-      if (context.confirmed_authority_sha256 === undefined && record(body.authority))
-        context.confirmed_authority_sha256 = await canonicalDigest(body.authority);
-    }
+    if (!record(body) || !record(body.profile) || !record(body.gate) || !record(body.authority))
+      throw new Error("Invalid LIVE execution request.");
+    const context = {
+      ...body,
+      confirmed_profile_sha256: await canonicalDigest(body.profile),
+      confirmed_gate_sha256: await canonicalDigest(body.gate),
+      confirmed_authority_sha256: await canonicalDigest(body.authority),
+    };
+    const payload = { ...body };
+    delete payload.confirmed_profile_sha256;
+    delete payload.confirmed_gate_sha256;
+    delete payload.confirmed_authority_sha256;
     const acceptance = record(body) ? body.instrument_acceptance : null;
     const expectedInstrument = acceptance === null || acceptance === undefined
       ? null
       : await canonicalDigest(acceptance);
-    return parseResult(await post("/api/v1/runs", body), context, expectedInstrument);
+    return parseResult(await post("/api/v1/runs", payload), context, expectedInstrument);
   },
   discard: async (prepared: LivePrepared) => {
     const value = await post(

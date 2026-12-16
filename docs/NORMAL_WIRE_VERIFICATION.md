@@ -17,6 +17,16 @@ The independent R1/R2 correction review accepted the implementation and saved
 capture bindings. Final scoped canonical results and integration are separate
 closeout gates; this document does not infer them from a generated file alone.
 
+## Current promoted receipt
+
+The current source-bound receipt is private capture label
+`normal-wire-20261216-portable-final12`: schema 3, 51 cases, 115 source
+commitments, 255920 bytes, mode `0644`, SHA-256
+`f834797d151cfef179454a560bfb6762cd021f602a50830686dd75f4b0fb9f94`.
+It is promoted byte-identically to `tests/fixtures/runs/normal-wire-current.json`.
+All later sections are historical checkpoints unless they explicitly refer back
+to this current pointer.
+
 ## Corpora at the P0-A checkpoint
 
 - Preserve `tests/fixtures/runs/normal-wire.json` byte-for-byte. Its SHA256 is
@@ -47,7 +57,7 @@ ports, private Unix socket, separate roles/database and no ambient PG credential
 The original normal probe actions, assertions and deadlines were preserved; its
 only change binds imports to the checkout and opts into nonsecret origin receipts.
 
-Observed Run: `fe960e59-59ad-4a99-8570-4f523bdbec7f`.
+Observed run label: `normal-wire-observed-run` (instance UUID omitted).
 
 The preceding capture-01 completed, but independent review found a supervisor
 late-zero deadline bypass and incomplete promotion validation. Both were reproduced
@@ -65,7 +75,7 @@ captures are 2, not a retry/reset of an older W2 or model allowance.
 | PostgreSQL readback | Stored result equals actual HTTP result |
 | Native ownership | Probe and new-session worker descendants tracked by the existing subreaper/pidfd owner; no remaining identities |
 | PG ownership | Existing immutable-ID/labels/mount/volume checks; container and volume removed and exact absence read back |
-| Promotion | Current fixture emitted only after full report, source equality and native/PG cleanup checks |
+| Promotion | Checkpoint fixture emitted only after full report, source equality and native/PG cleanup checks |
 
 The original OFFLINE result remains preparation-only: `NOT_EVALUATED`, null
 measurements and null defense verdict. No application model, DUT or traffic engine
@@ -73,7 +83,7 @@ was called. The normal capture does not resume full S02/W2 or reset prior limits
 
 ## Portable Node refresh
 
-The current fixture was refreshed after removing the product harness dependency
+The fixture at that checkpoint was refreshed after removing the product harness dependency
 on `/usr/bin/node`. A fresh private-PostgreSQL/separate-worker capture retained
 12 recorded positive HTTP rows plus the unchanged 39 synthetic consumer-negative
 rows. The selected stored Run report had `state=SUCCEEDED`; the individual corpus
@@ -95,7 +105,7 @@ traffic, LIVE authority or W2 acceptance.
 ## Independent Guardian source refresh
 
 P0-B2 added `src/aiddos/lab/guardian.py` and the public
-`src/ddospector/lab/guardian.py` entry point. The current normal-wire fixture was
+`src/ddospector/lab/guardian.py` entry point. The checkpoint normal-wire fixture was
 captured once more against the exact new source using a new private PostgreSQL
 owner and separate one-shot workers. It retained 12 recorded positive HTTP rows
 and the unchanged 39 synthetic consumer-negative rows; the stored Run report was
@@ -105,8 +115,8 @@ Relative to the retained portable-Node v2 capture, the only source-inventory
 changes are the two new Guardian modules. The normal-wire path does not invoke or
 claim acceptance of the Guardian process; this refresh proves only that the
 existing OFFLINE ASGI/PG/worker path remains source-bound and unchanged in scope.
-The fixture promoted for that refresh was byte-identical to
-`/home1/piecer/ddospector-evidence/normal-wire-guardian-v4/normal-wire-current.json`
+The fixture promoted for that refresh was byte-identical to private capture label
+`normal-wire-guardian-v4`
 and has SHA-256
 `27789f8065abd94b34c27ae7262cc997ff99950e767b1af353d698452a71e568`. It is a retained
 historical receipt, superseded as the current pin by the 2026-12-05 refresh below.
@@ -235,10 +245,10 @@ source commitments were recomputed against the live worktree. The report returne
 exit 0, PostgreSQL state `CLEAN`, container absence readback, clean native retirement and
 no remaining native resources.
 
-That completed capture is retained at
-`/home1/piecer/ddospector-evidence/normal-wire-https-origin-v1/normal-wire-current.json`,
+That completed capture uses private label `normal-wire-https-origin-v1`,
 SHA-256 `ec7d506c71af4ba7499a07f6c97fd94e2b6a9a313a3c598ee5ac8d8b2e8c7d6f`. It is a historical
-record and is no longer the current fixture pin; the current pin is the 2026-12-05 refresh below.
+record and is no longer the current fixture pin; the then-current checkpoint was the 2026-12-05
+refresh below, while the current pointer is maintained at the top of this document.
 Its 12 recorded positive HTTP rows and 39 unchanged historical synthetic negative
 rows retain distinct provenance. The Web pin changes together with the actual
 capture; historical `normal-wire.json` and `normal-wire-p0a.json` remain unchanged.
@@ -260,8 +270,8 @@ HTTP rows, 39 unchanged historical synthetic negatives), 97 source commitments, 
 PostgreSQL state `CLEAN`, container absence readback, clean native retirement and no remaining
 native resources.
 
-The promoted `tests/fixtures/runs/normal-wire-current.json` is byte-identical to that capture at
-`/home1/piecer/ddospector-evidence/normal-wire-https-origin-v2/normal-wire-current.json`,
+The promoted `tests/fixtures/runs/normal-wire-current.json` is byte-identical to private capture
+label `normal-wire-https-origin-v2`,
 SHA-256 `b83405cb005e4c897ebb1f49dbe123104cac1dacc5b66ae0048de57a93034452`. The Web pin was taken
 from that actual capture; no recorded hash was adjusted.
 
@@ -272,12 +282,12 @@ paths required fresh captures rather than hash edits: the lint fix in `src/aiddo
 and the independent-review corrections in the probe path (exact named flag only, cap enforced during
 transfer, request-path authority read in `boundary.py` and `chat_models.py`).
 
-Current receipt is the capture taken after those corrections plus the mode canonicalization,
-against the bytes that are now committed: 51 cases (12 recorded positive HTTP rows, 39 unchanged
+The receipt current at that historical checkpoint was captured after those corrections plus
+the mode canonicalization: 51 cases (12 recorded positive HTTP rows, 39 unchanged
 historical synthetic negatives), 97 source commitments, probe exit 0, report kind
 `REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER` state `SUCCEEDED`, PostgreSQL state `CLEAN`,
 container absence readback, volume absence readback and clean native retirement.
-Path: `/home1/piecer/ddospector-evidence/normal-wire-https-origin-v11/normal-wire-current.json`,
+Historical private capture label: `normal-wire-https-origin-v11`,
 SHA-256 `e0520860555bf3d6d6044548851879d139cb1e876d17706645a4f8fb5494be81`, promoted
 byte-identically to `tests/fixtures/runs/normal-wire-current.json`. Pinned source files are recorded
 at mode 644; three files had been left 755 by tooling, which a clean checkout cannot reproduce.

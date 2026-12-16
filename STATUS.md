@@ -1,6 +1,6 @@
 # STATUS
 
-측정 기준: 2026-12-07, 이 머신(piecer-H610H7-M2)의 로컬 gate와 PR #5 workflow head `4774f91` hosted 결과. 이후 상태 문서 갱신 포함.
+측정 기준: 2026-12-07 로컬 gate와 PR #5 workflow head `4774f91` hosted 결과. 이후 상태 문서 갱신 포함.
 게이트는 단독 runner에서 순서대로 실행했다(두 pytest 프로세스 동시 실행은 basetemp 공유로 false failure를 만든다).
 
 ## 지금 되는 것
@@ -79,7 +79,7 @@ PR #4 CI(run 47605886568, 47605889432)에서 남은 실패 원인은 환경 의�
 
 - ruff / ESLint / TypeScript / `git diff --check` clean, `make build` 통과(658ms), `make doctor` OK(uv·node·npm·docker·chromium).
 - gate: test-api 1972(655.82s) · test-chat 1137(773.26s) → fix 후 1138(727.12s) · test-tooling 313(17.10s) → fix 후 317(16.86s) · test-evidence 245(1.45s) · test-phase3-config(lab) 1054(16.87s) · test-runs 1219(1134.44s) · Playwright real-Chromium 86(2.0m). Web vitest single-worker: 3162/3163.
-- tooling pin gate는 genuine fresh capture로 green이 됐다. capture root `/home1/piecer/ddospector-evidence/normal-wire-20261211-final`(51 cases, probe exit 0, PG `state CLEAN`, native `clean True`/`remaining []`), recorded `producer_source_sha256` == live `source_manifest(root)`, promotion byte-identical(341770 bytes, `d64dab37b06bb0f6403e4d7d31e5dc31ede402d9aeb5e8077b314023cbbc3e10`), disk mode = Git index mode `100644`. promotion 전 recorded 값(HEAD blob)은 `e0520860…`; web fixture loader가 그 값을 hard-cache하고 있어 같은 capture의 sha로 갱신했다 — 해시를 고친 것이 아니라 capture를 promotion했다.
+- tooling pin gate는 genuine fresh capture label `normal-wire-20261211-final`로 green이 됐다(51 cases, probe exit 0, PG `state CLEAN`, native `clean True`/`remaining []`). recorded `producer_source_sha256` == live `source_manifest(root)`, promotion byte-identical(341770 bytes, `d64dab37b06bb0f6403e4d7d31e5dc31ede402d9aeb5e8077b314023cbbc3e10`), disk mode = Git index mode `100644`. promotion 전 recorded 값(HEAD blob)은 `e0520860…`; web fixture loader가 그 값을 hard-cache하고 있어 같은 capture의 sha로 갱신했다 — 해시를 고친 것이 아니라 capture를 promotion했다.
 - M4-1 baseline executor가 실제로 요청을 집행한다(pytest 밖 live probe): HTTP GET 1회 → `BASELINE_SUCCEEDED`, `measurement_source ACTUAL_RESPONSE_BYTES`, 실측 body sha 일치, `socket_retired True`; redirect 요청 1회·Location 미추적 → `BASELINE_REDIRECT_NOT_ACCEPTABLE`; body cap read 중 감지(32768+1) → `BASELINE_BODY_LIMIT`; unrelated anchor에서는 요청 0건으로 `BASELINE_TLS_VERIFICATION_FAILED`, 올바른 anchor에서만 통과(`tls_verified True`) — insecure fallback 경로 없음; budget gate 3 요청·2 실행 → `BUDGET_EXHAUSTED`, gate 거절은 session code를 adopt하지 않는다.
 - M2 rule registry(`src/aiddos/evidence/rules.py`)이 registry로 dispatch된다. recorded report bytes는 불변이고 defense gate는 verdict를 만들지 않는다(`verdict_authority OPERATOR_APPROVAL_REQUIRED`).
 - Web 기본 병렬 실행에서 `producer-differential.test.ts` 2건이 5000ms timeout; single-worker와 단독 실행에서는 통과 → load artifact로 분류하고 gate 설정(testTimeout)은 변경하지 않았다.
@@ -113,7 +113,7 @@ point; tool은 confirmation을 mint하지 못하고 이미 confirmed 값을 인�
 - gate 재측정(serial): ruff / ESLint / typecheck / `git diff --check` clean, test-tooling 314 passed(17.23s),
   test-phase3-config(lab) 1079 passed(22.71s, LIVE 모듈 포함), web single-worker 3162/3163(잔존 red 1건 =
   chat bundle live pin, operator admission 대기), denial tests 24 passed.
-- pin gate는 genuine fresh capture로 green: capture root `/home1/piecer/ddospector-evidence/normal-wire-20261212-final`
+- pin gate는 genuine fresh capture label `normal-wire-20261212-final`로 green:
   (51 cases, probe exit 0, PG `state CLEAN`, native `clean True`/`remaining []`), recorded
   `producer_source_sha256` == live `source_manifest(root)`, promotion byte-identical(341790 bytes,
   `8e2c405c1207f8d1abca88a67d739749ec349a5e14a7ada6a5bdc64dbdf3be53`), disk mode = Git index mode `100644`.
@@ -166,7 +166,7 @@ tests/tooling: 314 passed(genuine fresh capture, byte-identical promotion)
 ruff check src tests/api tools: passed
 ```
 
-retained capture root `/home1/piecer/ddospector-evidence/normal-wire-20261212-mcp-inference`
+retained capture label `normal-wire-20261212-mcp-inference`
 (probe_exit 0, PG `state CLEAN`, native `clean True`/`remaining []`, recorded == live `source_manifest(root)`, 51 cases).
 promoted fixture sha `a6d04c0988e83f0f1525e5502d95720d5784e3e9ca3c8744f22cb6bf96b51a10`(343,953 bytes,
 disk mode `0644` = Git index `100644`), pre-promotion recorded value `8e2c405c1207f8d1abca88a67d739749ec349a5e14a7ada6a5bdc64dbdf3be53`.
@@ -174,14 +174,14 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## 2026-12-12 · service에 반영(live instance)과 credential defect
 
-- operator 지시로 live service env(`internal-ingress/systemd/ddospector-api.env`)에 authority flag를 추가했다: `DDOSPECTOR_MCP_OUTBOUND=1`, `DDOSPECTOR_AI_OUTBOUND=1`, credential reference 이름만 `DDOSPECTOR_AI_CRED=`(값 없음). flag는 인증이 아니고 아무 결정도 하지 않는다 — flag 없이 path는 storage·DNS·socket read 전에 refuse한다.
+- operator 지시로 owner-managed service environment에 authority flag를 추가했다: `DDOSPECTOR_MCP_OUTBOUND=1`, `DDOSPECTOR_AI_OUTBOUND=1`, credential reference 이름만 설정하고 값은 비워 두었다. flag는 인증이 아니고 아무 결정도 하지 않는다 — flag 없이 path는 storage·DNS·socket read 전에 refuse한다.
 - service restart 후 live 확인:
   - MCP connect: confirmation 불일치 → `409 MCP_DECISION_NOT_CONFIRMED`; 일치 → `200 CONNECTED`, answer는 실제 server의 것(`serverInfo version 1.30.0`, `tools ["read_counter"]`, requests 2, session id carry). tools/call → `409 MCP_TOOL_CALL_NOT_AVAILABLE`.
   - inference: reference가 resolve되지 못하면 `503 AI_CREDENTIAL_UNAVAILABLE` + request 0.
   - `GET /api/v1/ai-settings/capability`는 이 process의 actual authority를 report한다(`outbound_enabled true`). UI catalog 문구는 pinned 그대로(closed default 설명) — catalog이 live state를 반영하지 않는다는 점은 확인된 한계다.
 - defect 발견 후 root cause fix: empty credential reference가 `INTERNAL_ERROR`로 흘러 request까지 갈 수 있었다(blank `Authorization` header). `resolve_credential`이 empty를 unresolved로 treat → `AI_CREDENTIAL_UNAVAILABLE`(503). regression test 추가(empty + missing 두 case, request 0 assertion).
-- 이 source 변경으로 pin gate가 red → genuine fresh capture로 green: root `/home1/piecer/ddospector-evidence/normal-wire-20261212-credential-refusal`(51 cases, probe_exit 0, PG CLEAN, native clean, recorded == live manifest), promoted sha `662f4797397796cff0f7966d30d6237ace97b8fa9ea27e99a776a70ce8e4d227`(342,941 bytes, mode `0644` = index `100644`), byte-identical, web loader hard-cache promoted 값과 일치(51 passed).
-- operator store 영향(정직 기록): live 확인 과정에서 API를 통해 store를 writing했다. `PUT /api/v1/ai-settings`가 profiles 목록을 replacement해서 **그 전에 있던 profile 값은 복원 불가능하다**(audit는 content를 저장하지 않고, retained snapshot에도 content가 없다; audit entry 27건 중 마지막 2건이 이 write다). 남은 demo artifact: profile `livecheckprofile`, mcp_servers `27b6a7b2…`/`c0efc23e…`/`5bd418df…`(operator의 기존 `he` server는 그대로), `default_profile_id=livecheckprofile`. mcp_servers에는 DELETE route가 없어서 API로 제거할 수 없고, profiles는 PUT으로 비울 수 있다 — operator 결정 필요.
+- 이 source 변경으로 pin gate가 red → genuine fresh capture label `normal-wire-20261212-credential-refusal`로 green(51 cases, probe_exit 0, PG CLEAN, native clean, recorded == live manifest). promoted sha `662f4797397796cff0f7966d30d6237ace97b8fa9ea27e99a776a70ce8e4d227`(342,941 bytes, mode `0644` = index `100644`), byte-identical, web loader hard-cache promoted 값과 일치(51 passed).
+- operator store 영향(정직 기록): live 확인 과정에서 API를 통해 store를 writing했다. `PUT /api/v1/ai-settings`가 profiles 목록을 replacement해서 **그 전에 있던 profile 값은 복원 불가능하다**(audit는 content를 저장하지 않고, retained snapshot에도 content가 없다; audit entry 27건 중 마지막 2건이 이 write다). demo profile 1개와 demo MCP server record 3개가 남았고 기존 operator server record는 보존됐다. mcp_servers에는 DELETE route가 없어서 API로 제거할 수 없고, profiles는 PUT으로 비울 수 있다 — operator 결정 필요.
 
 ## 2026-12-12 · LIVE / MCP / 모델 추론 활성화
 
@@ -190,10 +190,10 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - workspace/health는 실제 process authority를 fail-closed로 합성한다. 하나라도 outbound capability가 열리면 `mode=OPERATOR_GATED_OUTBOUND`; 현재 service는 `live_execution`, `mcp_connect`, `llm_inference` 모두 `true`이고 UI의 `/approvals`, `/settings`, overview/shell도 `사용 가능`/`OPERATOR GATED`를 표시한다.
 - LIVE: `POST /api/v1/live/preflight`가 independently-confirmed profile 뒤 owner-only state root만 준비하고, `POST /api/v1/runs`가 profile/gate/authority 별도 confirmation과 site/policy를 검증한 뒤 기존 M5 vertical을 실행한다. 실제 loopback service run은 `BASELINE_SUCCEEDED`, fixture가 본 요청 `GET /baseline Host: localhost`, test load 0, verdict null. 성공 finalization은 API와 `terminal.json` 모두 `code:null`; malformed instrument/policy는 claim 전에 거절되어 state를 소모하지 않는다. 요청당 단일 `now_ms`로 temporal gate를 재검증한다.
 - MCP: UI에 operator decision + 별도 confirmation 입력을 추가했다. 실제 reference SDK server에 `initialize → notifications/initialized → tools/list` 3회(session carry), `serverInfo {reference-observer, 1.30.0}`, `read_counter`, `source ACTUAL_SERVER_RESPONSE`; 선택 metadata는 bounded read 후 `{name,version}`만 report. `tools/call`은 계속 `MCP_TOOL_CALL_NOT_AVAILABLE`.
-- inference: UI가 저장 profile로 `/api/v1/ai/inference`를 호출하고 strict actual-response parser만 표시한다. Qwen4 service 실제 응답 `FINAL_AI_OK`, model `qwen4-35b-a3b-custom-heretic-t78`, `source ACTUAL_MODEL_RESPONSE`, credential `reference_resolved`, authority `NONE`. credential은 tracked/service env에 저장하지 않고 owner-only systemd drop-in EnvironmentFile(`/home1/piecer/.config/ddospector/ai-credential.env`, mode 0600)로 분리했다. credential이 있으면 HTTPS 또는 literal loopback HTTP만 허용하고, per-profile rate/concurrency 및 process-wide single outbound gate를 적용한다.
+- inference: UI가 저장 profile로 `/api/v1/ai/inference`를 호출하고 strict actual-response parser만 표시한다. 실제 provider 응답은 `source ACTUAL_MODEL_RESPONSE`, credential `reference_resolved`, authority `NONE`으로 확인했다. credential 값은 tracked/service 문서에 저장하지 않고 owner-only EnvironmentFile(mode 0600)로 분리했다. credential이 있으면 HTTPS 또는 literal loopback HTTP만 허용하고, per-profile rate/concurrency 및 process-wide single outbound gate를 적용한다.
 - 세 동기 outbound path는 bounded semaphore + threadpool로 ASGI event loop에서 격리한다. AI timeout/HTTP failure, invalid finish reason, MCP metadata/route binding, LIVE fsync orphan cleanup을 고정 error contract로 처리한다.
-- 서비스 반영: `ddospector-api.service`, `ddospector-web.service` active; UI store bytes는 restart 전후 동일. HTTPS `ddospector.lab.internal` workspace도 위 capability와 mode를 반환한다.
-- pin gate는 genuine fresh capture로 green: retained root `/home1/piecer/ddospector-evidence/normal-wire-20261212-capabilities-final-release`, 51 cases, probe exit 0, PG CLEAN, native clean/remaining `[]`, recorded source == live source manifest. byte-identical promoted fixture sha `b9d1fa76a86630f4ca2cc966c5c8a34cf05567fc8554dfd57fe915b43360a3ef`(345467 bytes, disk 0644 = Git index 100644); pre-promotion value `daba3c6f3c24b888c8544eaa4a81424d435a4c688d3cf479bfb2d1fff1693207`.
+- 서비스 반영: API/Web user services active; UI store bytes는 restart 전후 동일. canonical private-CA HTTPS workspace도 위 capability와 mode를 반환한다.
+- pin gate는 genuine fresh capture label `normal-wire-20261212-capabilities-final-release`로 green: 51 cases, probe exit 0, PG CLEAN, native clean/remaining `[]`, recorded source == live source manifest. byte-identical promoted fixture sha `b9d1fa76a86630f4ca2cc966c5c8a34cf05567fc8554dfd57fe915b43360a3ef`(345467 bytes, disk 0644 = Git index 100644); pre-promotion value `daba3c6f3c24b888c8544eaa4a81424d435a4c688d3cf479bfb2d1fff1693207`.
 - current-source chat fixture browser gate는 agent/target/skill 세 case 모두 `FIXTURE_BROWSER_PASS_NOT_REAL`, browser exit 0, provider requests 3, children/handlers cleanup verified. recorded chat bundle pin promotion은 machine이 발행할 수 없는 parent admission이 필요하므로 계속 BLOCKED다.
 
 ## 2026-12-13 · outbound capability 최종 hardening
@@ -205,7 +205,7 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - baseline은 유효한 중복 non-framing header를 허용하고 framing ambiguity만 거절한다. socket close 결과가 불확실하면 `socket_retired=false`와 transport failure로 기록한다.
 - 최종 gate: `make test` exit 0 — API 2035, chat 1139, Web 3180, tooling 314, runs 1219, evidence 245, lab 1085 passed. chat current-source producer positive 4건은 operator parent admission이 없어 명시적 BLOCKED(skip)이며 recorded hash를 수정하지 않았다. Playwright 84/84, `make lint`, `make build`, `git diff --check`도 green이다.
 - 서비스 재기동 뒤 `.local/ui-drafts.json` hash는 동일했다. 실제 service check는 LIVE `BASELINE_SUCCEEDED`/owned `GET /baseline`, MCP `CONNECTED`/3 requests/actual `read_counter`, LLM `ACTUAL_MODEL_RESPONSE`/`DDOSPECTOR_FINAL_OK`를 반환했다. 배포 UI `/settings`는 실제 실행·MCP 연결·LLM 추론을 모두 `사용 가능`으로 표시한다.
-- Producer pin gate는 실제 캡처로 green이다. 해시를 고쳐 green으로 만든 것이 아니다. retained root `/home1/piecer/ddospector-evidence/normal-wire-20261213-capabilities-release-final3`, 51 cases, probe exit 0, PG `CLEAN`, native `clean true`/`remaining []`, recorded `producer_source_sha256` == live `source_manifest(root)`. promoted fixture는 capture와 byte-identical하며 sha `b045274abfd515db51cad275bfc1fc4556a3a9e470d0037e535a42bfef73bf91`(346535 bytes, disk mode `0644` = Git index `100644`), pre-promotion 값은 `57e259d9c9fa70c98b28c6c2fe44b2b693cf30b04b5e3957079d029aaa6eda0c`이다. `normal-wire-20261213-capabilities-release-final`과 `...-final2`는 이후 source 변경으로 superseded되었고 promote하지 않거나 최종 fixture에서 교체됐다.
+- Producer pin gate는 실제 capture label `normal-wire-20261213-capabilities-release-final3`로 green이다. 해시를 고쳐 green으로 만든 것이 아니다. 51 cases, probe exit 0, PG `CLEAN`, native `clean true`/`remaining []`, recorded `producer_source_sha256` == live `source_manifest(root)`. promoted fixture는 capture와 byte-identical하며 sha `b045274abfd515db51cad275bfc1fc4556a3a9e470d0037e535a42bfef73bf91`(346535 bytes, disk mode `0644` = Git index `100644`), pre-promotion 값은 `57e259d9c9fa70c98b28c6c2fe44b2b693cf30b04b5e3957079d029aaa6eda0c`이다. `normal-wire-20261213-capabilities-release-final`과 `...-final2`는 이후 source 변경으로 superseded되었고 promote하지 않거나 최종 fixture에서 교체됐다.
 
 ## 2026-12-13 · explicit confirmation + scoped action vertical
 
@@ -217,13 +217,13 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
-## 2026-12-13 · release candidate closure
+## 2026-12-16 · release candidate closure
 
-- 현재 promoted portable projection은 2026-12-14에 생성한 evidence label `normal-wire-20261214-portable-final8`의 genuine capture다. schema 3, 51 cases, 115 source commitments, 255920 bytes, mode `0644`, SHA-256 `391f9e6be3bf52f9eadb83872b0e62deec65b16358b994716bc12c07bfcbff95`이며 retained artifact와 fixture가 byte-identical하다. standalone validator는 source manifest와 mode, PostgreSQL/native cleanup, portable projection, credential-value scan 및 잔존 capture process를 모두 통과했다.
-- final8 promotion 이후 current-source serial gate는 lint, 전체 test, build, ordinary Playwright E2E와 `git diff --check`가 모두 exit 0이었다. 집계는 API 2081 passed, chat 1139 passed, Web 3186 passed / 4 skipped, tooling 316 passed, runs 1219 passed, evidence 245 passed, lab 1095 passed, Playwright 84 passed다. production build는 성공했으며 500 kB를 넘는 단일 chunk 경고만 남았다.
-- 2026-12-14 01:34 KST user-systemd API/Web/local-Web을 final8 source로 재기동했다. PID는 각각 1554096, 1554103, 1554113이고 listener는 `127.0.0.1:5180`, `172.31.250.1:5173`, `127.0.0.1:5173`이다. canonical private-CA HTTPS root, health, workspace는 redirect 없이 모두 200을 반환했고 runtime mode는 `OPERATOR_GATED_OUTBOUND`였다. 격리 NSS trust store와 Chromium 156의 `ignoreHTTPSErrors: false` 검증에서 `/settings`의 Live execution, MCP connection, LLM inference가 모두 `Available`로 렌더링됐으며 사용자 trust store는 수정하지 않았다.
-- whole-tree review가 보고한 capability별 outer body limit, MCP connect token 소비 순서, LIVE validation/execution plan parity, portable scope exact pin 및 후속 P2 4건은 focused RED/GREEN으로 수정했다. 최종 whole-tree review의 lone-surrogate LIVE validation P2도 RED/GREEN과 bounded read-only 재검토로 닫았고 final8 capture 직전 current source의 P0-P2 finding은 0건이다.
-- 재기동 이후 LIVE baseline 1회 + TEST_LOAD 2회와 MCP discovery 3회 + 별도 `read_counter({})` 1회는 각 action의 operator confirmation 대기다. capability flag나 이 문서는 그 confirmation을 만들지 않으며, 승인 전에는 해당 효과를 실행하지 않는다.
+- 현재 promoted portable projection은 2026-12-16에 생성한 evidence label `normal-wire-20261216-portable-final12`의 genuine capture다. schema 3, 51 cases, 115 source commitments, 255920 bytes, mode `0644`, SHA-256 `f834797d151cfef179454a560bfb6762cd021f602a50830686dd75f4b0fb9f94`이며 retained artifact와 fixture가 byte-identical하다. standalone validator는 source manifest와 mode, PostgreSQL/native cleanup, portable projection, credential-value scan 및 잔존 capture process를 모두 통과했다.
+- final12 promotion 이후 current-source serial gate는 lint, 전체 test, build, ordinary Playwright E2E와 `git diff --check`가 모두 exit 0이었다. 집계는 API 2093 passed, chat 1139 passed, Web 3221 passed / 4 skipped, tooling 346 passed, runs 1219 passed, evidence 245 passed, lab 1096 passed, Playwright 84 passed다. production build는 성공했으며 500 kB를 넘는 단일 chunk 경고만 남았다.
+- 2026-12-16 user-systemd API/Web/local-Web을 final12 source와 exact AI profile binding으로 재기동했다. 세 unit은 active/running이고 expected loopback/private listeners가 존재한다. direct health/workspace는 모두 200, runtime mode는 `OPERATOR_GATED_OUTBOUND`, 6개 outbound capability는 available이다. 실제 localhost Chromium에서 `/settings`의 OPERATOR GATED, LIVE, MCP, LLM availability 렌더링을 확인했다. canonical private-CA HTTPS는 DDoSpector 문제가 아니라 공유 ingress가 기존부터 `10.0.0.2` host bind 실패로 exited인 상태라 BLOCKED이며, 다른 stack을 암묵적으로 기동하지 않았다.
+- whole-tree review가 보고한 capability별 outer body limit, MCP connect token 소비 순서, LIVE validation/execution plan parity, portable scope exact pin과 후속 security/provenance findings를 focused RED/GREEN으로 수정했다. final12 capture 직전 bounded independent read-only review에서 implementation P0-P2 finding은 0건이었고 stale source pin만 fresh capture로 해소했다.
+- 2026-12-16 operator confirmation 뒤 LIVE baseline 1회 + TEST_LOAD 2회와 MCP discovery 3회 + 별도 `read_counter({})` 1회를 loopback reference peer에서 관찰했다. 이는 source-bound release proof가 아닌 dated operational observation이며 반복 권한을 만들지 않는다. 세부 범위와 receipt digest는 `docs/history/2026-12-16-OPERATOR_GATED_EFFECT_ACCEPTANCE.md`에 기록했다.
 
 ## BLOCKED (2026-12-11)
 

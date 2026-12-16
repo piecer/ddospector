@@ -7,7 +7,10 @@ reported as what the model actually returned; it changes no policy, budget, meas
 and `POST /api/v1/agent/execute` remains denied.
 """
 
+import hashlib
 import json
+import os
+import re
 import time
 from collections import deque
 from threading import Lock
@@ -31,6 +34,7 @@ READ_SECONDS = 10
 OVERALL_SECONDS = 12
 IMPLEMENTED_FORMATS = {"openai"}
 ENVELOPE_KEYS = {"profile_id", "prompt"}
+CREDENTIAL_BINDINGS_ENV = "DDOSPECTOR_AI_CREDENTIAL_BINDINGS"
 _LIMIT_LOCK = Lock()
 _LIMITERS = WeakKeyDictionary()
 
@@ -64,6 +68,27 @@ def _release_limit(state: dict) -> None:
         state["active"] = False
 
 
+def credential_binding_sha256(profile: dict) -> str:
+    """Bind the stored profile identity to its exact credential destination and reference."""
+    value = {
+        "profile_id": profile["id"],
+        "base_url": profile["base_url"],
+        "credential_env": profile["credential_env"],
+    }
+    raw = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _credential_binding_admitted(profile: dict) -> bool:
+    raw = os.environ.get(CREDENTIAL_BINDINGS_ENV, "")
+    values = raw.split(",") if raw else []
+    if any(re.fullmatch(r"[0-9a-f]{64}", value) is None for value in values):
+        return False
+    return credential_binding_sha256(profile) in values
+
+
 def handle(store, raw: bytes) -> dict:
     """The authority check precedes any storage read, so a closed path touches nothing."""
     if not request_authority().outbound_enabled:
@@ -84,6 +109,10 @@ def generate(store, profile_id: str, prompt: str) -> dict:
         raise DraftError("AI_INFER_NOT_AVAILABLE")
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= MAX_PROMPT_CHARS:
         raise DraftError("AI_INFER_INVALID")
+    try:
+        prompt.encode("utf-8")
+    except UnicodeError:
+        raise DraftError("AI_INFER_INVALID") from None
     profile = next(
         (entry for entry in store.ai_snapshot()["profiles"] if entry["id"] == profile_id),
         None,
@@ -92,6 +121,8 @@ def generate(store, profile_id: str, prompt: str) -> dict:
         raise DraftError("AI_INFER_PROFILE_NOT_FOUND")
     if profile["format"] not in IMPLEMENTED_FORMATS:
         raise DraftError("AI_INFER_FORMAT_NOT_IMPLEMENTED")
+    if not _credential_binding_admitted(profile):
+        raise DraftError("AI_INFER_PROFILE_NOT_AUTHORIZED")
     origin, _ = pinned_origin(profile["base_url"])
     headers = {
         "Accept": "application/json",
@@ -102,6 +133,12 @@ def generate(store, profile_id: str, prompt: str) -> dict:
     if credential is not None:
         if not credential_transport_safe(profile["base_url"]):
             raise DraftError("AI_CREDENTIAL_TRANSPORT_UNSAFE")
+        if (
+            len(credential) > 8192
+            or not credential.isascii()
+            or any(ord(char) < 33 or ord(char) > 126 for char in credential)
+        ):
+            raise DraftError("AI_CREDENTIAL_UNAVAILABLE")
         headers["Authorization"] = f"Bearer {credential}"
     body = {
         "model": profile["model"],

@@ -25,6 +25,7 @@ from .encoding import strict_json
 from .errors import DraftError
 
 MAX_REQUEST_BYTES = 64 * 1024
+MAX_CONFIRMATION_SUMMARY_BYTES = MAX_REQUEST_BYTES + 4096
 MAX_PREPARED_STATES = 16
 MAX_PREPARED_AGE_SECONDS = 300
 _UUID_REF = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
@@ -395,12 +396,15 @@ def validate_execution(raw: bytes, confirmations) -> dict:
         kind="LIVE_EXECUTE",
         binding=_bundle_binding(value),
         summary={
-            "target": value["profile"]["target"]["connect_ipv4"],
-            "baseline_attempts_reserved": request_plan["baseline_attempts_reserved"],
-            "test_load_requests": request_plan["test_load_requests"],
-            "approved_total_requests": accepted["approved_total_requests"],
-            "deterministic_verdict": verdict_plan is not None,
+            "request": value,
+            "request_plan": {
+                "baseline_attempts_reserved": request_plan["baseline_attempts_reserved"],
+                "test_load_requests": request_plan["test_load_requests"],
+                "approved_total_requests": accepted["approved_total_requests"],
+                "deterministic_verdict": verdict_plan is not None,
+            },
         },
+        max_summary_bytes=MAX_CONFIRMATION_SUMMARY_BYTES,
     )
 
 

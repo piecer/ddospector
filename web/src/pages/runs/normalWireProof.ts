@@ -39,6 +39,132 @@ const forbiddenPortableText = [
   "/home/", "/home1/", "/Users/", "/tmp/", "/usr/bin/", "/var/run/",
   ".hermes/", "ddospector-evidence",
 ];
+const safeUrlSchemes = new Set(["http", "https"]);
+const credentialFragments = [
+  "apikey", "authorization", "bearer", "cookie", "credential", "password",
+  "passwd", "privatekey", "secret", "webhook",
+];
+const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function credentialKey(key: string) {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return credentialFragments.some(fragment => normalized.includes(fragment)) ||
+    normalized === "token" || normalized.endsWith("token");
+}
+
+function absolutePath(value: string) {
+  if (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\/.test(value)) return true;
+  for (let index = 0; index < value.length; index += 1) {
+    const previous = index === 0 ? "" : value[index - 1];
+    if (index > 0 && (/[A-Za-z0-9]/.test(previous) || "._-/\\".includes(previous))) continue;
+    if (value[index] === "/") {
+      if (previous === ":" && value.slice(index, index + 2) === "//") {
+        const scheme = /([A-Za-z][A-Za-z0-9+.-]*):$/.exec(value.slice(0, index));
+        if (scheme && safeUrlSchemes.has(scheme[1].toLowerCase())) {
+          try {
+            const candidate = value.slice(scheme.index).split(/\s/, 1)[0];
+            const parsed = new URL(candidate);
+            if (!candidate.toLowerCase().startsWith(`${parsed.protocol.toLowerCase()}///`) &&
+              safeUrlSchemes.has(parsed.protocol.slice(0, -1).toLowerCase()) && parsed.hostname)
+              continue;
+          } catch { /* malformed URL is a path hit */ }
+        }
+      }
+      return true;
+    }
+    if (value[index] === "\\" || /^[A-Za-z]:[\\/]/.test(value.slice(index)))
+      return true;
+  }
+  return false;
+}
+
+export function parseJsonExact(raw: string): unknown {
+  let index = 0;
+  const whitespace = () => {
+    while ([" ", "\t", "\r", "\n"].includes(raw[index] ?? "")) index += 1;
+  };
+  const string = () => {
+    const start = index++;
+    while (index < raw.length) {
+      if (raw[index] === "\\") index += 2;
+      else if (raw[index++] === '"') return JSON.parse(raw.slice(start, index)) as string;
+    }
+    throw new Error("invalid JSON string");
+  };
+  const value = (): unknown => {
+    whitespace();
+    if (raw[index] === '"') return string();
+    if (raw[index] === "{") {
+      index += 1;
+      const result: Record<string, unknown> = {};
+      const seen = new Set<string>();
+      whitespace();
+      if (raw[index] === "}") { index += 1; return result; }
+      while (true) {
+        whitespace();
+        assert.equal(raw[index], '"');
+        const key = string();
+        assert(!seen.has(key));
+        seen.add(key);
+        whitespace();
+        assert.equal(raw[index++], ":");
+        Object.defineProperty(result, key, {
+          value: value(), enumerable: true, configurable: true, writable: true,
+        });
+        whitespace();
+        if (raw[index] === "}") { index += 1; return result; }
+        assert.equal(raw[index++], ",");
+      }
+    }
+    if (raw[index] === "[") {
+      index += 1;
+      const result: unknown[] = [];
+      whitespace();
+      if (raw[index] === "]") { index += 1; return result; }
+      while (true) {
+        result.push(value());
+        whitespace();
+        if (raw[index] === "]") { index += 1; return result; }
+        assert.equal(raw[index++], ",");
+      }
+    }
+    const match = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(raw.slice(index));
+    assert(match);
+    if (/^-?(?:0|[1-9]\d*)(?:\.\d+|[eE])/.test(match[0]))
+      throw new Error("non-integer JSON number");
+    index += match[0].length;
+    const parsed = JSON.parse(match[0]) as unknown;
+    if (typeof parsed === "number" && !Number.isSafeInteger(parsed))
+      throw new Error("unsafe JSON integer");
+    return parsed;
+  };
+  const parsed = value();
+  whitespace();
+  assert.equal(index, raw.length);
+  return parsed;
+}
+
+function validateRunIds(value: unknown) {
+  if (Array.isArray(value)) {
+    for (const item of value) validateRunIds(item);
+  } else if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if ("run_id" in record) assert(typeof record.run_id === "string" && uuid4.test(record.run_id));
+    if (record.run !== null && typeof record.run === "object" && !Array.isArray(record.run)) {
+      const run = record.run as Record<string, unknown>;
+      if ("id" in run) assert(typeof run.id === "string" && uuid4.test(run.id));
+    }
+    if (Array.isArray(record.items)) {
+      for (const item of record.items) {
+        if (item !== null && typeof item === "object" && !Array.isArray(item) && "id" in item) {
+          const id = (item as Record<string, unknown>).id;
+          assert(typeof id === "string" && uuid4.test(id));
+        }
+      }
+    }
+    for (const item of Object.values(record)) validateRunIds(item);
+  }
+}
 
 function validatePortable(value: unknown) {
   if (Array.isArray(value)) {
@@ -46,10 +172,18 @@ function validatePortable(value: unknown) {
   } else if (value !== null && typeof value === "object") {
     for (const [key, item] of Object.entries(value)) {
       assert(!forbiddenPortableKeys.has(key));
+      assert(!credentialKey(key));
+      assert(!absolutePath(key));
+      validatePortable(key);
       validatePortable(item);
     }
   } else if (typeof value === "string") {
+    if (["{", "["].includes(value.trimStart()[0] ?? "")) {
+      validatePortable(parseJsonExact(value));
+      return;
+    }
     assert(!forbiddenPortableText.some(fragment => value.includes(fragment)));
+    assert(!absolutePath(value));
   }
 }
 
@@ -83,7 +217,8 @@ function validateProof(value: NormalWireFixture, sources: Record<string, string>
   keys(proof, ["projection", "raw_capture_sha256", "report", "artifacts"]);
   assert(typeof proof.raw_capture_sha256 === "string" &&
     /^[0-9a-f]{64}$/.test(proof.raw_capture_sha256));
-  const report = object(proof.report), terminal = JSON.parse(value.cases[10].raw);
+  const report = object(proof.report), terminal = object(parseJsonExact(value.cases[10].raw));
+  const terminalRun = object(terminal.run);
   const artifacts = object(proof.artifacts);
   keys(artifacts, ["captured-wire.json", "result.json"]);
   for (const [name, parsed] of [["captured-wire.json", value.cases.slice(0, 12)],
@@ -93,12 +228,13 @@ function validateProof(value: NormalWireFixture, sources: Record<string, string>
     assert(typeof artifact.raw === "string");
     assert.equal(createHash("sha256").update(Buffer.from(artifact.raw, "utf8")).digest("hex"),
       artifact.sha256);
-    assert.deepEqual(JSON.parse(artifact.raw), parsed);
+    assert.deepEqual(parseJsonExact(artifact.raw), parsed);
   }
   assert.equal(report.kind, "REAL_PRIVATE_PG_ASGI_HTTP_SEPARATE_ONESHOT_WORKER");
   assert.equal(report.state, "SUCCEEDED");
   assert.equal(report.attempt, 1);
-  assert.equal(report.run_id, terminal.run.id);
+  assert(typeof report.run_id === "string" && uuid4.test(report.run_id));
+  assert.equal(report.run_id, terminalRun.id);
   assert.deepEqual(report.detail, terminal);
   for (const key of ["other_run_untouched", "repeat_refused", "stored_result_matches_http"])
     assert.equal(report[key], true);
@@ -154,6 +290,8 @@ function validateProof(value: NormalWireFixture, sources: Record<string, string>
   });
   const binding = object(projection.report_run_binding);
   keys(binding, ["report_run_id", "terminal_run_id"]);
+  assert(typeof binding.report_run_id === "string" && uuid4.test(binding.report_run_id));
+  assert(typeof binding.terminal_run_id === "string" && uuid4.test(binding.terminal_run_id));
   assert.equal(binding.report_run_id, report.run_id);
   assert.equal(binding.terminal_run_id, report.run_id);
 }
@@ -179,6 +317,9 @@ export function validateNormalWire(
   for (const row of value.cases) {
     keys(row, ["label", "raw", "sha256", "context", "expected", "provenance"]);
     assert.equal(createHash("sha256").update(Buffer.from(row.raw, "utf8")).digest("hex"), row.sha256);
+    const parsed = parseJsonExact(row.raw);
+    validatePortable(parsed);
+    validateRunIds(parsed);
   }
   for (const row of value.cases.slice(0, 12)) {
     assert.equal(row.expected, "ACCEPT");

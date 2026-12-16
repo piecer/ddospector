@@ -373,6 +373,9 @@ def request(origin: str, body: dict, expected_id: int | None, session: str | Non
     if not 200 <= status < 300:
         raise DraftError("MCP_UNAVAILABLE")
     returned_session = session_id(returned_session)
+    if (body.get("method") != "initialize" and returned_session is not None
+            and returned_session != session):
+        raise DraftError("MCP_PROTOCOL")
     if expected_id is None:
         if status not in {202, 204} or b"".join(chunks):
             raise DraftError("MCP_PROTOCOL")

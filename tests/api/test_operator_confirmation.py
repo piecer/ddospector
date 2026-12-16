@@ -60,7 +60,7 @@ def test_confirmation_is_bound_to_kind_bytes_and_expiry():
     token = registry.confirm(
         validated["validation_id"], confirmed=True, confirmed_by="operator"
     )["confirmation_token"]
-    now[0] = 211
+    now[0] = 210
     with pytest.raises(DraftError) as expired:
         registry.consume(token, kind="LIVE_EXECUTE", binding="c" * 64)
     assert expired.value.code == "OPERATOR_CONFIRMATION_EXPIRED"

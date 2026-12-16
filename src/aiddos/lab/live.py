@@ -93,6 +93,11 @@ def validate_policy(value: dict) -> dict:
         or type(value["minimum_delivery_pct"]) is not int
         or type(value["maximum_delivery_pct"]) is not int
         or not 0 <= value["minimum_delivery_pct"] <= value["maximum_delivery_pct"] <= 100
+        or value["expected_action"] != value["delivery_expectation"]
+        or (value["delivery_expectation"] == "ALLOW"
+            and value["maximum_delivery_pct"] != 100)
+        or (value["delivery_expectation"] == "BLOCK"
+            and value["minimum_delivery_pct"] != 0)
         or type(value["evidence_requirements"]) is not list
         or not all(type(name) is str for name in value["evidence_requirements"])
         or len(value["evidence_requirements"]) != len(set(value["evidence_requirements"]))

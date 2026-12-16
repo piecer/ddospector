@@ -9,7 +9,7 @@ from uuid import uuid4
 from .errors import DraftError
 
 MAX_SUMMARY_BYTES = 4096
-MAX_EXTENDED_SUMMARY_BYTES = 20 * 1024
+MAX_EXTENDED_SUMMARY_BYTES = 68 * 1024
 
 
 class ConfirmationRegistry:
@@ -26,11 +26,11 @@ class ConfirmationRegistry:
     def _prune(self, now):
         self._validations = {
             key: value for key, value in self._validations.items()
-            if value["expires_unix_ms"] >= now
+            if value["expires_unix_ms"] > now
         }
         self._tokens = {
             key: value for key, value in self._tokens.items()
-            if value["expires_unix_ms"] >= now
+            if value["expires_unix_ms"] > now
         }
 
     def validate(
@@ -112,7 +112,7 @@ class ConfirmationRegistry:
             value = self._tokens.get(token)
             if value is None:
                 raise DraftError("OPERATOR_CONFIRMATION_INVALID")
-            if value["expires_unix_ms"] < now:
+            if value["expires_unix_ms"] <= now:
                 self._tokens.pop(token, None)
                 raise DraftError("OPERATOR_CONFIRMATION_EXPIRED")
             if value["kind"] != kind or not secrets.compare_digest(value["binding"], binding):
@@ -126,7 +126,7 @@ class ConfirmationRegistry:
             value = self._tokens.get(token)
             if value is None:
                 raise DraftError("OPERATOR_CONFIRMATION_INVALID")
-            if value["expires_unix_ms"] < now:
+            if value["expires_unix_ms"] <= now:
                 self._tokens.pop(token, None)
                 raise DraftError("OPERATOR_CONFIRMATION_EXPIRED")
             if value["kind"] != kind or not secrets.compare_digest(value["binding"], binding):

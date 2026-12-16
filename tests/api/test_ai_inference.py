@@ -79,6 +79,18 @@ def infer(client, profile_id="fixtureprofile", prompt="count the records"):
     return client.post("/api/v1/ai/inference", json={"profile_id": profile_id, "prompt": prompt})
 
 
+def authorize(monkeypatch, profile, *, credential=CREDENTIAL):
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv(
+        ai_inference.CREDENTIAL_BINDINGS_ENV,
+        ai_inference.credential_binding_sha256(profile),
+    )
+    if credential is None:
+        monkeypatch.delenv(profile["credential_env"], raising=False)
+    else:
+        monkeypatch.setenv(profile["credential_env"], credential)
+
+
 def test_closed_authority_denies_before_storage_or_network(client, state_path, provider):
     client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
                                             "default_profile_id": "fixtureprofile",
@@ -108,12 +120,12 @@ def test_invalid_authority_flag_is_closed_before_body_grammar(client, state_path
 
 
 def test_admitted_inference_reports_the_actual_provider_answer(client, provider, monkeypatch):
-    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile],
                                             "default_profile_id": "fixtureprofile",
                                             "agent_profile_id": None})
     monkeypatch.undo()  # this test intentionally reaches the loopback fixture provider
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    authorize(monkeypatch, profile)
     SEEN.clear()
     response = infer(client)
     assert response.status_code == 200
@@ -131,12 +143,12 @@ def test_admitted_inference_reports_the_actual_provider_answer(client, provider,
 
 def test_full_prompt_character_contract_fits_the_request_envelope(
         client, provider, monkeypatch):
-    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile],
                                             "default_profile_id": "fixtureprofile",
                                             "agent_profile_id": None})
     monkeypatch.undo()
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    authorize(monkeypatch, profile)
     prompt = "한" * ai_inference.MAX_PROMPT_CHARS
     SEEN.clear()
     response = infer(client, prompt=prompt)
@@ -162,12 +174,12 @@ def test_oversized_inference_transport_has_a_distinct_request_error(client, monk
 
 def test_protocol_and_empty_answers_are_refusals_not_substituted_text(
         client, provider, monkeypatch):
-    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile],
                                             "default_profile_id": "fixtureprofile",
                                             "agent_profile_id": None})
     monkeypatch.undo()
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    authorize(monkeypatch, profile)
     FixtureProvider.reply = {"choices": [{"index": 0,
                                           "message": {"role": "assistant", "content": ""},
                                           "finish_reason": "stop"}]}
@@ -202,12 +214,12 @@ def test_protocol_and_empty_answers_are_refusals_not_substituted_text(
 
 
 def test_named_reference_that_cannot_be_resolved_makes_no_request(client, provider, monkeypatch):
-    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile],
                                             "default_profile_id": "fixtureprofile",
                                             "agent_profile_id": None})
     monkeypatch.undo()
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.delenv("TEST_INFER_CRED", raising=False)
+    authorize(monkeypatch, profile, credential=None)
     SEEN.clear()
     response = infer(client)
     assert response.status_code == 503
@@ -229,8 +241,7 @@ def test_server_enforces_the_stored_per_profile_rate_limit(client, provider, mon
                                             "default_profile_id": "fixtureprofile",
                                             "agent_profile_id": None})
     monkeypatch.undo()
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    authorize(monkeypatch, limited)
     SEEN.clear()
     assert infer(client).status_code == 200
     response = infer(client)
@@ -240,12 +251,12 @@ def test_server_enforces_the_stored_per_profile_rate_limit(client, provider, mon
 
 
 def test_provider_timeout_uses_the_defined_api_error(client, provider, monkeypatch):
-    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile],
                                             "default_profile_id": "fixtureprofile",
                                             "agent_profile_id": None})
     monkeypatch.undo()
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    authorize(monkeypatch, profile)
     monkeypatch.setattr(ai_inference, "send", lambda *_args: (_ for _ in ()).throw(
         httpx2.ReadTimeout("fixture timeout")))
     response = infer(client)
@@ -255,12 +266,12 @@ def test_provider_timeout_uses_the_defined_api_error(client, provider, monkeypat
 
 def test_slow_provider_does_not_block_health_on_the_asgi_event_loop(
         client, provider, monkeypatch):
-    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile_for(provider)],
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={"revision": 0, "profiles": [profile],
                                             "default_profile_id": "fixtureprofile",
                                             "agent_profile_id": None})
     monkeypatch.undo()
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    authorize(monkeypatch, profile)
     entered = threading.Event()
 
     def slow_send(*_args):
@@ -293,8 +304,7 @@ def test_request_time_guard_never_sends_a_credential_to_remote_http(monkeypatch)
         def ai_snapshot(self):
             return {"profiles": [profile]}
 
-    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
-    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    authorize(monkeypatch, profile)
     monkeypatch.setattr(ai_inference, "send", lambda *_args: pytest.fail("must not send"))
     with pytest.raises(DraftError, match="^AI_CREDENTIAL_TRANSPORT_UNSAFE$"):
         ai_inference.generate(Store(), "fixtureprofile", "hello")
@@ -313,3 +323,104 @@ def test_unimplemented_response_format_is_refused_before_any_request(client, pro
     assert response.status_code == 409
     assert response.json()["code"] == "AI_INFER_FORMAT_NOT_IMPLEMENTED"
     assert SEEN == []
+
+
+def test_credentialed_inference_requires_an_operator_bound_profile_before_secret_resolution(
+        client, provider, monkeypatch):
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={
+        "revision": 0,
+        "profiles": [profile],
+        "default_profile_id": "fixtureprofile",
+        "agent_profile_id": None,
+    })
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv("TEST_INFER_CRED", CREDENTIAL)
+    monkeypatch.delenv(ai_inference.CREDENTIAL_BINDINGS_ENV, raising=False)
+    SEEN.clear()
+
+    response = infer(client)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "AI_INFER_PROFILE_NOT_AUTHORIZED"
+    assert SEEN == []
+
+
+@pytest.mark.parametrize("field", ["id", "base_url", "credential_env"])
+def test_credential_binding_covers_every_secret_destination_component(
+        client, provider, monkeypatch, field):
+    admitted = profile_for(provider)
+    changed = dict(admitted)
+    changed[field] = {
+        "id": "otherprofile",
+        "base_url": "https://attacker.invalid/v1",
+        "credential_env": "OTHER_INFER_CRED",
+    }[field]
+    client.put("/api/v1/ai-settings", json={
+        "revision": 0,
+        "profiles": [changed],
+        "default_profile_id": changed["id"],
+        "agent_profile_id": None,
+    })
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv(
+        ai_inference.CREDENTIAL_BINDINGS_ENV,
+        ai_inference.credential_binding_sha256(admitted),
+    )
+    monkeypatch.setenv(changed["credential_env"], CREDENTIAL)
+    monkeypatch.setattr(ai_inference, "pinned_origin", lambda *_: pytest.fail("no DNS"))
+    monkeypatch.setattr(ai_inference, "resolve_credential", lambda *_: pytest.fail("no secret"))
+    monkeypatch.setattr(ai_inference, "send", lambda *_: pytest.fail("no request"))
+
+    response = infer(client, profile_id=changed["id"])
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "AI_INFER_PROFILE_NOT_AUTHORIZED"
+
+
+@pytest.mark.parametrize("allowlist", ["not-a-digest", "a" * 64 + ",", "A" * 64])
+def test_malformed_credential_binding_allowlist_fails_before_dns_or_secret_resolution(
+        client, provider, monkeypatch, allowlist):
+    profile = profile_for(provider)
+    client.put("/api/v1/ai-settings", json={
+        "revision": 0,
+        "profiles": [profile],
+        "default_profile_id": profile["id"],
+        "agent_profile_id": None,
+    })
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.setenv(ai_inference.CREDENTIAL_BINDINGS_ENV, allowlist)
+    monkeypatch.setenv(profile["credential_env"], CREDENTIAL)
+    monkeypatch.setattr(ai_inference, "pinned_origin", lambda *_: pytest.fail("no DNS"))
+    monkeypatch.setattr(ai_inference, "resolve_credential", lambda *_: pytest.fail("no secret"))
+
+    response = infer(client)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "AI_INFER_PROFILE_NOT_AUTHORIZED"
+
+
+def test_uncredentialed_inference_still_requires_an_exact_endpoint_binding(
+        client, provider, monkeypatch):
+    profile = profile_for(provider)
+    profile["credential_env"] = ""
+    client.put("/api/v1/ai-settings", json={
+        "revision": 0,
+        "profiles": [profile],
+        "default_profile_id": profile["id"],
+        "agent_profile_id": None,
+    })
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
+    monkeypatch.delenv(ai_inference.CREDENTIAL_BINDINGS_ENV, raising=False)
+    monkeypatch.setattr(ai_inference, "pinned_origin", lambda *_: pytest.fail("no DNS"))
+    monkeypatch.setattr(ai_inference, "resolve_credential", lambda *_: pytest.fail("no secret"))
+    monkeypatch.setattr(ai_inference, "send", lambda *_: pytest.fail("no request"))
+
+    response = infer(client)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "AI_INFER_PROFILE_NOT_AUTHORIZED"

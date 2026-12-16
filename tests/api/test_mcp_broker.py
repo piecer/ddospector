@@ -32,6 +32,7 @@ INITIALIZED_STATUS = {"value": 202}
 INITIALIZED_BODY = {"value": b""}
 INITIALIZED_CONTENT_TYPE: dict[str, str | None] = {"value": None}
 SESSION_ID: dict[str, str | None] = {"value": None}
+FOLLOW_ON_SESSION_ID: dict[str, str | None] = {"value": None}
 RESPONSE_ID: dict[str, object | None] = {"value": None}
 
 
@@ -73,6 +74,8 @@ class FixtureServer(BaseHTTPRequestHandler):
         self.send_response(200)
         if body.get("method") == "initialize" and SESSION_ID["value"] is not None:
             self.send_header("mcp-session-id", SESSION_ID["value"])
+        elif body.get("method") != "initialize" and FOLLOW_ON_SESSION_ID["value"] is not None:
+            self.send_header("mcp-session-id", FOLLOW_ON_SESSION_ID["value"])
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -97,6 +100,7 @@ def endpoint():
     INITIALIZED_BODY["value"] = b""
     INITIALIZED_CONTENT_TYPE["value"] = None
     SESSION_ID["value"] = None
+    FOLLOW_ON_SESSION_ID["value"] = None
     RESPONSE_ID["value"] = None
     SEEN_PATHS.clear()
     server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureServer)
@@ -854,6 +858,40 @@ def test_invalid_mcp_session_id_is_a_protocol_refusal_before_follow_on_requests(
     assert response.status_code == 502
     assert response.json()["code"] == "MCP_PROTOCOL"
     assert SEEN == ["initialize"]
+
+
+def test_follow_on_response_cannot_replace_the_initialized_session(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    SESSION_ID["value"] = "session-a"
+    FOLLOW_ON_SESSION_ID["value"] = "session-b"
+    decision, confirmation = document(server["id"], endpoint)
+    SEEN.clear()
+
+    response = connect(client, server, decision, confirmation)
+
+    assert response.status_code == 502
+    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_follow_on_response_cannot_introduce_a_session_after_stateless_initialize(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    SESSION_ID["value"] = None
+    FOLLOW_ON_SESSION_ID["value"] = "session-b"
+    decision, confirmation = document(server["id"], endpoint)
+    SEEN.clear()
+
+    response = connect(client, server, decision, confirmation)
+
+    assert response.status_code == 502
+    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
 
 
 def test_boolean_jsonrpc_response_id_is_not_integer_request_id(

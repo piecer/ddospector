@@ -187,6 +187,8 @@ class SessionOwner:
                                failure.cleanup_uncertain or owner._uncertain) from None
         except Exception:
             owner._retire_root()
+            if getattr(owner, '_uncertain', False):
+                raise SessionError('RETIREMENT_UNCERTAIN', True) from None
             raise
         return owner
 

@@ -246,11 +246,13 @@ def test_live_bundle_validation_confirmation_executes_load_and_verdict(
     validated = client.post("/api/v1/live/validate", json=bundle)
     assert validated.status_code == 200, validated.json()
     assert validated.json()["summary"] == {
-        "target": "127.0.0.1",
-        "baseline_attempts_reserved": 1,
-        "test_load_requests": 2,
-        "approved_total_requests": 3,
-        "deterministic_verdict": True,
+        "request": bundle,
+        "request_plan": {
+            "baseline_attempts_reserved": 1,
+            "test_load_requests": 2,
+            "approved_total_requests": 3,
+            "deterministic_verdict": True,
+        },
     }
     assert BaselineHandler.seen == []
     confirmed = client.post(
@@ -336,8 +338,89 @@ def test_live_validation_summary_reserves_only_gate_available_baseline_requests(
     validated = client.post("/api/v1/live/validate", json=bundle)
 
     assert validated.status_code == 200, validated.json()
-    assert validated.json()["summary"]["baseline_attempts_reserved"] == 1
+    assert validated.json()["summary"]["request_plan"]["baseline_attempts_reserved"] == 1
     assert BaselineHandler.seen == []
+
+
+def test_live_validation_summary_changes_with_effect_relevant_target_path(
+        client, tmp_path, monkeypatch):
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    value = live_profile(8080)
+    prepared = client.post("/api/v1/live/preflight", json={"profile": value}).json()
+    bundle = {
+        "state_ref": prepared["state_ref"],
+        "profile": value,
+        "gate": gate(value),
+        "authority": authority(prepared, value),
+        "site_binding": dict(SITE),
+        "policy": policy(),
+        "instrument_acceptance": None,
+        "test_load_plan": None,
+        "verdict_plan": None,
+    }
+    original = client.post("/api/v1/live/validate", json=bundle)
+    changed_profile = json.loads(json.dumps(value))
+    changed_profile["target"]["path"] = "/different-service"
+    changed_prepared = client.post(
+        "/api/v1/live/preflight", json={"profile": changed_profile}
+    ).json()
+    changed = {
+        **bundle,
+        "state_ref": changed_prepared["state_ref"],
+        "profile": changed_profile,
+        "gate": gate(changed_profile),
+        "authority": authority(changed_prepared, changed_profile),
+    }
+
+    changed_response = client.post("/api/v1/live/validate", json=changed)
+
+    assert original.status_code == 200
+    assert changed_response.status_code == 200
+    assert original.json()["summary"] != changed_response.json()["summary"]
+    assert original.json()["summary"]["request"]["profile"]["target"]["path"] == "/baseline"
+    assert changed_response.json()["summary"]["request"]["profile"]["target"]["path"] \
+        == "/different-service"
+
+
+def test_deterministic_verdict_rejects_allow_policy_that_excludes_complete_delivery(
+        client, tmp_path, monkeypatch):
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    value = live_profile(8080)
+    value["budget"]["max_attempts"] = 3
+    prepared = client.post("/api/v1/live/preflight", json={"profile": value}).json()
+    gate_value = gate(value)
+    gate_value["approved_total_requests"] = 3
+    incompatible = dict(
+        policy(),
+        evidence_requirements=["service_probe"],
+        maximum_delivery_pct=99,
+    )
+    response = client.post("/api/v1/live/validate", json={
+        "state_ref": prepared["state_ref"],
+        "profile": value,
+        "gate": gate_value,
+        "authority": authority(prepared, value),
+        "site_binding": dict(SITE),
+        "policy": incompatible,
+        "instrument_acceptance": instrument(),
+        "test_load_plan": {
+            "schema_version": 1,
+            "kind": "TEST_LOAD_PLAN",
+            "requests": 2,
+            "interval_ms": 1000,
+        },
+        "verdict_plan": {
+            "schema_version": 1,
+            "kind": "DETERMINISTIC_VERDICT_PLAN",
+            "enabled": True,
+            "scope": "SERVICE_PROBE_ONLY",
+        },
+    })
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "POLICY_SHAPE_INVALID"
 
 
 def test_live_request_envelope_limit_precedes_state_and_network_effects(
