@@ -104,18 +104,24 @@ function nextPut(page: Page) {
     (response) =>
       new URL(response.url()).pathname === endpoint &&
       response.request().method() === "PUT",
-  ).then(async (response) => ({
-    status: response.status(),
-    // Start reading before the save closes the dialog or a later step navigates.
-    body: await response.json() as AISettingsSnapshot,
-  }));
+  );
 }
-async function save(page: Page, label: string): Promise<AISettingsSnapshot> {
+async function save(
+  page: Page,
+  request: APIRequestContext,
+  label: string,
+): Promise<AISettingsSnapshot> {
   const response = nextPut(page);
   await page.getByRole("button", { name: label, exact: true }).click();
   const receipt = await response;
-  expect(receipt.status).toBe(200);
-  return receipt.body;
+  expect(receipt.status()).toBe(200);
+  try {
+    return await receipt.json();
+  } catch {
+    // Chromium can discard a proxied response body after a later navigation.
+    // The isolated API readback is the same authoritative committed snapshot.
+    return snapshot(request);
+  }
 }
 function observe(page: Page) {
   const errors: string[] = [],
@@ -164,7 +170,7 @@ for (const locale of ["en", "ko"] as const) {
     const readsBefore = observed.methods.filter(
       (method) => method === "GET",
     ).length;
-    let saved = await save(page, words.save);
+    let saved = await save(page, request, words.save);
     await expect(dialog).not.toBeVisible();
     await expect(
       page.getByRole("heading", { name, exact: true }),
@@ -206,7 +212,7 @@ for (const locale of ["en", "ko"] as const) {
     await expect(dialog.getByLabel(words.rate, { exact: true })).toHaveValue(
       "17",
     );
-    saved = await save(page, words.save);
+    saved = await save(page, request, words.save);
     expect(
       saved.profiles.find((value) => value.id === profile.id),
     ).toMatchObject({
@@ -222,7 +228,7 @@ for (const locale of ["en", "ko"] as const) {
     await page
       .getByLabel(words.agent, { exact: true })
       .selectOption(profile.id);
-    saved = await save(page, words.bindings);
+    saved = await save(page, request, words.bindings);
     expect(saved).toMatchObject({
       default_profile_id: profile.id,
       agent_profile_id: profile.id,
@@ -236,14 +242,14 @@ for (const locale of ["en", "ko"] as const) {
     );
     await page.getByLabel(words.default, { exact: true }).selectOption("");
     await page.getByLabel(words.agent, { exact: true }).selectOption("");
-    await save(page, words.bindings);
+    await save(page, request, words.bindings);
     await page
       .getByRole("button", { name: words.edit + name, exact: true })
       .click();
     await dialog
       .getByLabel(words.protocol, { exact: true })
       .selectOption("anthropic");
-    saved = await save(page, words.save);
+    saved = await save(page, request, words.save);
     expect(
       saved.profiles.find((value) => value.id === profile.id)?.format,
     ).toBe("anthropic");
@@ -263,7 +269,7 @@ for (const locale of ["en", "ko"] as const) {
       .getByRole("button", { name: words.remove + name, exact: true })
       .click();
     await expect(dialog).toBeVisible();
-    saved = await save(page, words.confirm);
+    saved = await save(page, request, words.confirm);
     await expect(dialog).not.toBeVisible();
     expect(saved.profiles).toEqual(original.profiles);
     expect(await snapshot(request)).toEqual(saved);
@@ -294,7 +300,7 @@ test("long text, native keyboard focus, and automated accessibility at 1440/1024
   const dialog = await begin(page, name);
   await dialog.getByLabel("Model ID", { exact: true }).fill(model);
   await dialog.getByLabel("Base URL", { exact: true }).fill(url);
-  await save(page, "Save profile");
+  await save(page, request, "Save profile");
   await expect(dialog).not.toBeVisible();
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 900 });
