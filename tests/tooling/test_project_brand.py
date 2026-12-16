@@ -1,6 +1,7 @@
 """Current branding and public commands, without loading the application."""
 
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -50,3 +51,10 @@ def test_setup_installs_the_browser_used_by_playwright():
     parity = (ROOT / "web/playwright.runs-parity.config.ts").read_text()
     assert "executablePath: process.env.FOCUS_CHROMIUM" in focus
     assert 'from "./playwright.runs-focus.config"' in parity
+
+
+def test_default_browser_suite_has_hosted_runner_headroom():
+    config = (ROOT / "web/playwright.config.ts").read_text()
+    match = re.search(r"globalTimeout:\s*([0-9_]+)", config)
+    assert match is not None
+    assert int(match.group(1).replace("_", "")) >= 300_000
