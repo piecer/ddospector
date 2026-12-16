@@ -20,9 +20,9 @@ closeout gates; this document does not infer them from a generated file alone.
 ## Current promoted receipt
 
 The current source-bound receipt is private capture label
-`normal-wire-20261216-portable-final12`: schema 3, 51 cases, 115 source
+`normal-wire-20261216-portable-final13`: schema 3, 51 cases, 115 source
 commitments, 255920 bytes, mode `0644`, SHA-256
-`f834797d151cfef179454a560bfb6762cd021f602a50830686dd75f4b0fb9f94`.
+`efb5b65b3275e48ea425c96d3eeb6a05131a15fc4d647c0815a1f5d661f06036`.
 It is promoted byte-identically to `tests/fixtures/runs/normal-wire-current.json`.
 All later sections are historical checkpoints unless they explicitly refer back
 to this current pointer.
