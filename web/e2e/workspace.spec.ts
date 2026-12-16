@@ -26,6 +26,7 @@ function diagnostics(page: Page, expectUnconfiguredStorage = false) {
     status: number;
     body: unknown;
     fact: MetadataResponse;
+    readable: boolean;
   }[] = [];
   const metadataResponses: MetadataResponse[] = [];
   const pending: Promise<void>[] = [];
@@ -60,9 +61,16 @@ function diagnostics(page: Page, expectUnconfiguredStorage = false) {
             status: response.status(),
             body,
             fact,
+            readable: true,
           });
         } catch {
-          errors.push(`Unreadable failed response: ${response.url()}`);
+          failedResponses.push({
+            url: response.url(),
+            status: response.status(),
+            body: null,
+            fact,
+            readable: false,
+          });
         }
       })(),
     );
@@ -74,6 +82,18 @@ function diagnostics(page: Page, expectUnconfiguredStorage = false) {
       await Promise.all(pending);
       expect(errors).toEqual([]);
       const remainingResponses = failedResponses.filter((entry) => {
+        if (!entry.readable) {
+          const replaced = metadataResponses.some((next) =>
+            next.order > entry.fact.order &&
+            next.method === entry.fact.method &&
+            next.status === 200 &&
+            new URL(next.url).pathname === new URL(entry.url).pathname,
+          );
+          // Chromium can discard the first StrictMode response body after a
+          // replacement request navigates. It is healthy only with that exact
+          // later successful readback; every unreplaced unreadable failure stays fatal.
+          return !replaced;
+        }
         const exactBusy =
           entry.status === 429 &&
           JSON.stringify(entry.body) ===

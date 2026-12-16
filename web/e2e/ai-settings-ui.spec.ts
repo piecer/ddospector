@@ -104,14 +104,18 @@ function nextPut(page: Page) {
     (response) =>
       new URL(response.url()).pathname === endpoint &&
       response.request().method() === "PUT",
-  );
+  ).then(async (response) => ({
+    status: response.status(),
+    // Start reading before the save closes the dialog or a later step navigates.
+    body: await response.json() as AISettingsSnapshot,
+  }));
 }
 async function save(page: Page, label: string): Promise<AISettingsSnapshot> {
   const response = nextPut(page);
   await page.getByRole("button", { name: label, exact: true }).click();
   const receipt = await response;
-  expect(receipt.status()).toBe(200);
-  return receipt.json();
+  expect(receipt.status).toBe(200);
+  return receipt.body;
 }
 function observe(page: Page) {
   const errors: string[] = [],
