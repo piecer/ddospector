@@ -83,8 +83,8 @@ function diagnostics(page: Page, expectUnconfiguredStorage = false) {
       expect(errors).toEqual([]);
       const remainingResponses = failedResponses.filter((entry) => {
         if (!entry.readable) {
-          const replaced = metadataResponses.some((next) =>
-            next.order > entry.fact.order &&
+          const replaced = entry.status === 429 && metadataResponses.some((next) =>
+            next.order !== entry.fact.order &&
             next.method === entry.fact.method &&
             next.status === 200 &&
             new URL(next.url).pathname === new URL(entry.url).pathname,
