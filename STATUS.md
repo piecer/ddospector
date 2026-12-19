@@ -217,12 +217,14 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
-## 2026-12-16 · release candidate closure
+## 2026-12-19 · guided operator workflow release candidate
 
-- 현재 promoted portable projection은 2026-12-16에 생성한 evidence label `normal-wire-20261216-portable-final13`의 genuine capture다. schema 3, 51 cases, 115 source commitments, 255920 bytes, mode `0644`, SHA-256 `efb5b65b3275e48ea425c96d3eeb6a05131a15fc4d647c0815a1f5d661f06036`이며 retained artifact와 fixture가 byte-identical하다. standalone validator는 source manifest와 mode, PostgreSQL/native cleanup, portable projection, credential-value scan 및 잔존 capture process를 모두 통과했다.
-- final12 promotion 이후 current-source serial gate는 lint, 전체 test, build, ordinary Playwright E2E와 `git diff --check`가 모두 exit 0이었다. 집계는 API 2093 passed, chat 1139 passed, Web 3221 passed / 4 skipped, tooling 346 passed, runs 1219 passed, evidence 245 passed, lab 1096 passed, Playwright 84 passed다. production build는 성공했으며 500 kB를 넘는 단일 chunk 경고만 남았다.
-- 2026-12-16 user-systemd API/Web/local-Web을 final12 source와 exact AI profile binding으로 재기동했다. 세 unit은 active/running이고 expected loopback/private listeners가 존재한다. direct health/workspace는 모두 200, runtime mode는 `OPERATOR_GATED_OUTBOUND`, 6개 outbound capability는 available이다. 실제 localhost Chromium에서 `/settings`의 OPERATOR GATED, LIVE, MCP, LLM availability 렌더링을 확인했다. canonical private-CA HTTPS는 DDoSpector 문제가 아니라 공유 ingress가 기존부터 `10.0.0.2` host bind 실패로 exited인 상태라 BLOCKED이며, 다른 stack을 암묵적으로 기동하지 않았다.
-- whole-tree review가 보고한 capability별 outer body limit, MCP connect token 소비 순서, LIVE validation/execution plan parity, portable scope exact pin과 후속 security/provenance findings를 focused RED/GREEN으로 수정했다. final12 capture 직전 bounded independent read-only review에서 implementation P0-P2 finding은 0건이었고 stale source pin만 fresh capture로 해소했다.
+- LIVE 준비 상태 폐기와 실행, MCP 연결과 도구 호출은 각각 관련 작업 사이에 중복 실행을 차단하고 이력은 별도로 보존한다. 요청 처리 전의 명시적 거절과 결과 불명을 구분하며, 준비 상태 폐기 도중 화면을 떠나면 교체 요청을 시작하지 않는다.
+- `normal-wire-20261219-guided-final1`에서 115개 소스 항목을 확인하고 실제 PostgreSQL/worker 캡처를 원본 기록으로 재구성했다. 51개 사례(실제 응답 12개, 기존 거절 사례 39개)가 담긴 결과를 바이트 변경 없이 반영했다. 이 검증은 전체 릴리스 검증이나 운영 대상 실행 승인을 대체하지 않는다. 세부 근거는 `docs/NORMAL_WIRE_VERIFICATION.md`에 있다.
+
+## 2026-12-17 · 이전 후보 기록 (현재 소스 검증 아님)
+
+- `normal-wire-20261217-guided-final3`와 `guided-ux-release-final4`는 당시 캡처와 직렬 검증 기록이다. 이후 API 소스가 변경되어 해당 캡처, 검증 결과와 당시 서비스·브라우저 관찰을 현재 후보의 증거로 사용하지 않는다.
 - 2026-12-16 operator confirmation 뒤 LIVE baseline 1회 + TEST_LOAD 2회와 MCP discovery 3회 + 별도 `read_counter({})` 1회를 loopback reference peer에서 관찰했다. 이는 source-bound release proof가 아닌 dated operational observation이며 반복 권한을 만들지 않는다. 세부 범위와 receipt digest는 `docs/history/2026-12-16-OPERATOR_GATED_EFFECT_ACCEPTANCE.md`에 기록했다.
 
 ## BLOCKED (2026-12-11)
@@ -231,7 +233,7 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## 다음
 
-1. PR #5를 최종 리뷰·merge한 뒤 master push run에서 required check 2개와 branch protection 연속성을 다시 확인한다.
+1. guided operator workflow PR을 생성하고 required check 2개 및 branch protection 연속성을 확인한다.
 2. `PLAN.md` §9 결정 사항(M2 오프라인 실측 평가 우선 여부, 배포 범위, Lab 사양)을 확정한 뒤 M2-1 판정 체계 계약을 시작한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 

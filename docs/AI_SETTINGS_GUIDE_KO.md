@@ -1,7 +1,8 @@
 # AI 모델 설정 — AI-02
 
-HTTP LAN 접속에서 Create profile이 반응하지 않는 경우와 개발용 접속 제한
-완화 옵션은 [개발용 LAN 접근](DEVELOPMENT_ACCESS.md)을 참고하세요.
+외부 개발 브라우저 접근은 Vite/API를 루프백에 둔 인증 TLS reverse proxy 토폴로지만
+지원합니다. 자세한 경계와 인증 없는 CHAT/LIVE/MCP/AI 노출 위험은
+[개발용 외부 접근](DEVELOPMENT_ACCESS.md)을 참고하세요.
 LIVE 실행 잠금과 프로필 편집은 별개이며, 기본 보안 설정은 그대로 유지됩니다.
 
 이 화면은 모델을 실행하는 화면이 아니라 **다음 실행 단계에서 사용할 설정 초안**을 관리하는 화면입니다. 설정 저장·기본 프로필 선택·에이전트 연결은 모델 호출이나 운영 승인이 아닙니다.
@@ -20,19 +21,19 @@ LIVE 실행 잠금과 프로필 편집은 별개이며, 기본 보안 설정은 
 
 `Anthropic`, `OpenAI Chat Completions`, `OpenAI Responses`는 공급사 이름 목록이 아니라 **통신 프로토콜 구분**입니다. 호환 서버를 사용하는 경우 그 서버가 제공하는 프로토콜·모델 ID·주소를 입력합니다. 모델 ID는 임의의 제품 별칭으로 바꾸지 않습니다.
 
-예를 들어 로컬 서버를 나중에 연결할 계획이라면 Base URL에 `http://127.0.0.1:1234/v1`을 기록할 수 있습니다. 이것은 예시 주소이며 서버가 설치·실행되어 있거나 해당 모델이 존재한다는 뜻이 아닙니다. 주소 저장만으로 연결하지 않습니다.
+예를 들어 로컬 서버를 나중에 연결할 계획이라면 Base URL에 `http://127.0.0.1:1234/v1`을 기록할 수 있습니다. 신규 저장 주소는 실제 HTTP 전송 URL과 byte-identical해야 하므로 소문자 canonical host/scheme, canonical port, 이미 percent-encoding된 비ASCII 경로를 사용하고 literal 또는 percent-encoded `.`/`..` path segment나 잘못된 `%` escape를 포함하면 안 됩니다. 이것은 예시 주소이며 서버가 설치·실행되어 있거나 해당 모델이 존재한다는 뜻이 아닙니다. 주소 저장만으로 연결하지 않습니다.
 
 프로필은 최대 20개이며 이름은 중복할 수 없습니다. 기본값이나 에이전트에 연결된 프로필을 삭제하려면 먼저 해당 연결을 해제하거나 변경합니다. 삭제에는 별도 확인이 필요합니다.
 
 ## 비밀 정보
 
-API 키 입력란은 없습니다. `OPENAI_API_KEY` 같은 환경변수 참조명만 저장합니다. 실제 키를 이름·주소·모델 ID 등 다른 필드에 넣지 마세요. 현재 단계에서는 참조 대상 환경변수의 값이나 존재 여부도 조회하지 않습니다.
+API 키 입력란은 없습니다. `OPENAI_API_KEY` 같은 환경변수 참조명만 저장합니다. 실제 키를 이름·주소·모델 ID 등 다른 필드에 넣지 마세요. 설정 저장·조회는 참조 대상 환경변수의 값이나 존재 여부를 조회하지 않습니다. 다만 operator가 별도 process authority를 열고 명시적으로 probe/inference/chat 요청을 제출하면, 해당 요청에 필요한 정확한 참조값만 서버 환경에서 한 번 해석할 수 있습니다. 값은 저장·응답·로그에 반영하지 않습니다.
 
 사용자 정보가 포함된 URL, 쿼리 문자열, 프래그먼트 및 임의 헤더/프록시 설정은 허용하지 않습니다. 프로필은 서버의 로컬 JSON 저장소에 저장하며 브라우저 localStorage에 저장하지 않습니다. 로컬 개발용 저장소이지 운영용 비밀 저장소나 인증 시스템이 아닙니다.
 
 ## 고급 옵션의 의미
 
-- 초당/분당 요청 제한: `0`은 프로필별 제한을 지정하지 않음. 아직 요청 엔진이 없으므로 실제 제한을 적용한 것이 아닙니다.
+- 초당/분당 요청 제한: inference에서는 두 값이 모두 양수여야 하며 `0`은 해당 프로필의 inference 비활성 상태입니다. 양수 값은 서버의 1초/1분 admission limit로 적용됩니다. CHAT-01은 별도 local-chat 옵션 계약을 사용합니다.
 - 컨텍스트 크기(K): 모델의 전체 문맥 용량에 대한 설정입니다. `0`은 참고 기본값 200K, 명시적 값은 32~1000K입니다. 출력 상한과 다릅니다.
 - 출력 토큰 상한: `0`은 이후 요청에서 상한 필드를 생략하도록 의도한 값입니다.
 - 출력 상한 필드명: Chat Completions에서만 `max_tokens`(기본) 또는 `max_completion_tokens`를 구분합니다. 다른 프로토콜로 바꾸면 호환되지 않는 필드 선택을 초기화합니다.
@@ -51,7 +52,25 @@ API 키 입력란은 없습니다. `OPENAI_API_KEY` 같은 환경변수 참조�
 
 ## 실행 제한
 
-연결 테스트·모델 목록 조회는 비활성화되어 있으며 서버에서도 거부합니다. 모든 프로필은 `초안 / 미검증`이며, 정상 상태·지연시간·모델 응답을 만들어 표시하지 않습니다. 실제 추론, MCP 접속, 장비 제어, LIVE 시험은 별도 구현·승인 단계입니다.
+기본값은 닫혀 있습니다. `DDOSPECTOR_AI_OUTBOUND=1` process authority가 없으면 연결 테스트,
+모델 목록 조회와 inference는 body/storage/credential/network 접근 전에 거절됩니다. authority가
+열리면 operator가 명시적으로 누른 probe는 저장 profile을 사용해 한 번의 bounded 실제 요청을
+보낼 수 있으며 자동 polling·failover는 없습니다. inference는 추가로 exact
+`{profile_id, base_url, credential_env}` server-side binding allowlist와 양수 rate limits를
+요구하고, 한 번의 bounded actual provider response만 반환합니다. probe/inference 결과는 profile
+상태로 저장되지 않으며 모델 출력은 승인·측정·판정 권한을 만들지 않습니다. MCP 접속, 장비
+제어와 LIVE 시험은 각각 별도 default-closed authority/confirmation 계약입니다.
+
+probe/inference 요청은 화면에서 확인한 settings revision을 함께 보내며, 서버는 같은 revision의
+정확한 profile을 잠금 아래 복사한 뒤에만 credential·DNS·network 단계로 진행합니다. 같은 ID의
+profile이 중간에 바뀌면 effect 전에 거절됩니다. inference를 전송할 때 화면은 선택
+프로필·모델·엔드포인트와 prompt SHA-256을 불변 효과 영수증으로 고정합니다. 응답의 바인딩이
+다르면 성공으로 표시하지 않습니다. 제공자 전송 이후
+응답 손실·timeout·형식 오류가 발생하면 `AI_INFER_EFFECT_UNKNOWN`으로 남고 자동 또는 즉시
+재시도하지 않습니다. 영수증은 화면 이동 뒤에도 남으며, 제공자 사용량·과금을 대조한 뒤
+애플리케이션을 명시적으로 다시 불러와야 새 요청을 시작할 수 있습니다.
+settings revision은 boolean이나 실수가 아닌 bounded JSON 정수여야 합니다. revision 충돌은
+제공자 요청 전 거절이므로 effect-unknown이나 과금 불확실성으로 표시하지 않습니다.
 
 정확한 API, 필드 범위, 동시성·마이그레이션 및 수용 조건은 `AI_SETTINGS_CONTRACT.md`를 참조하세요.
 

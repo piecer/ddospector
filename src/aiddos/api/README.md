@@ -1,14 +1,20 @@
 # DDoSpector local draft API: UI-01, AI-02 and S01
 
-This is a loopback development workspace, **not** the future execution backend,
-Safety Gate, authentication system, PostgreSQL store, MCP client or LLM client.
+This is a default-loopback development workspace, not a production authentication
+system, PostgreSQL store or autonomous agent backend. It does implement bounded,
+default-closed LIVE execution, MCP discovery/tool calls and provider probe/inference
+paths. Each effect requires its exact process authority and action-specific validation,
+operator confirmation or allowlist contract; `/api/v1/agent/execute` remains denied.
 
-AI-02 adds configuration-only model profiles through GET/PUT
-`/api/v1/ai-settings`: closed snapshots, revision compare-and-set, atomic audit,
-explicit default/review-agent bindings and a maximum of 20 profiles. Credential
-fields hold environment-variable names, never values; no lookup or connection
-occurs. POST `/api/v1/ai-settings/test` and `/api/v1/ai-settings/models` are denied
-after transport admission, including malformed bounded JSON bodies.
+AI-02 adds model profiles through GET/PUT `/api/v1/ai-settings`: closed snapshots,
+revision compare-and-set, atomic audit, explicit default/review-agent bindings and a
+maximum of 20 profiles. Credential fields hold environment-variable names, never
+values. Saving or reading settings does not resolve them. Under exact
+`DDOSPECTOR_AI_OUTBOUND=1`, operator-triggered test/model-list probes may resolve the
+named reference for one bounded actual provider request. Inference additionally
+requires the exact profile/endpoint/reference allowlist binding and positive stored
+rate limits. CHAT-01 has a separate credential-free local-model contract; none of
+these paths grants approval, measurement or verdict authority.
 
 The complete AI-02 configuration contract and execution boundaries are in
 [`docs/AI_SETTINGS_CONTRACT.md`](../../../docs/AI_SETTINGS_CONTRACT.md).
@@ -62,10 +68,12 @@ ephemeral `127.0.0.1` Uvicorn listener and cleans up its process and draft file.
   assistant answer, tool discovery, endpoint probing, stdio command or network
   operation. See [`AI_AGENT_WORKFLOW.md`](../../../docs/AI_AGENT_WORKFLOW.md) for
   required artifacts, advancement/stop rules and the still-unimplemented agent loop.
-- POST `/api/v1/runs` and `/api/v1/agent/execute`: unconditional 409 denial after
-  transport admission, regardless of purported approval or body contents. These
-  routes do not read or write storage. Invalid transport can fail earlier with
-  400/403/408/413/415, but never admits execution.
+- POST `/api/v1/agent/execute`: unconditional 409 denial after transport admission;
+  no autonomous agent execution is admitted.
+- POST `/api/v1/runs`: default-closed. Only exact `DDOSPECTOR_LIVE_OUTBOUND=1`, a
+  matching server validation, explicit operator confirmation/single-use token,
+  owner-only prepared state and bounded budget admit one LIVE baseline plus optional
+  bounded TEST_LOAD. Invalid transport or authority fails before effect work.
 
 `catalog.py` contains instruction and traffic-profile catalog **1.0.0**. Skill
 versions are on the wire; the frozen TrafficProfile shape has no version field,
@@ -98,8 +106,10 @@ claim pagination. Consumers of the frozen shared fields remain compatible.
   100 assigned MCP drafts and 500 retained audit records. Arrays are admitted or
   rejected whole. Preview includes all assigned guidance without silent truncation.
 - The ASGI boundary checks Host, exact Origin and content type before parsing.
-  Allowed Origins are `http://localhost`, `http://127.0.0.1` or `http://[::1]` with
-  explicit port 5173, 5175, 5180 or 5182. No wildcard CORS or credentials CORS.
+  The default Origins are `http://localhost`, `http://127.0.0.1` or `http://[::1]`
+  with explicit port 5173, 5175, 5180 or 5182. One additional exact external HTTPS
+  Origin/Host may be configured only through the documented development-access
+  exception; it provides no authentication. No wildcard CORS or credentials CORS.
   Origin-less non-browser local requests are allowed; cross-site Fetch Metadata
   without Origin is rejected. **These checks are not authentication.**
 - Bodies require UTF-8 `application/json`, at most 256 KiB, at most 4096 ASGI frames
@@ -158,7 +168,10 @@ deletion use revision-checked AI snapshot replacement; generic UI-01 entity
 update/delete APIs remain unavailable. Local state is plaintext operator-owned
 draft data. Do not paste
 secrets into names or instructions; there is no general-purpose secret detector.
-Keep the containing directory trusted and private. No device, packet emission,
-MCP handshake, AI inference, operational approval or production deployment was
-implemented. Browser/frontend integration and independent review remain the
-parent workstream's gates.
+Keep the containing directory trusted and private. Outbound paths are implemented but
+default-closed: LIVE requires process authority plus exact validation/confirmation and
+bounded owner-only execution; MCP supports confirmed discovery and one separately
+confirmed no-retry tool call; AI supports operator-triggered probes and exact-bound
+inference under its authority/allowlist/rate contracts. None of these paths creates
+authenticated approval, device-control authority or production deployment. The agent
+execution route remains denied and full device/packet acceptance is outside this API.

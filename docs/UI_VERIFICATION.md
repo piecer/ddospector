@@ -1,5 +1,9 @@
 # UI-01 verification scope
 
+Historical scope notice: this document records the original UI-01 acceptance slice. Its
+endpoint-availability limitations are superseded by the current LIVE/MCP/AI contracts and
+active-tree release evidence; do not use them as present deployment guidance.
+
 UI-01 is a local draft workspace, not a completed LIVE validation platform. The original `PLAN.md` and historical implementation plans remain unchanged.
 
 ## Reproduce the active-tree gates

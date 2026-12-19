@@ -55,9 +55,11 @@ make web       # terminal 2: 127.0.0.1:5173
 
 Open `http://127.0.0.1:5173`. From Windows with WSL localhost forwarding enabled, use the same address. The processes bind loopback only. An occupied port is an error; never stop another application's process to make room.
 
-For explicitly enabled, unauthenticated LAN development (including HTTP AI-profile
-creation), see `docs/DEVELOPMENT_ACCESS.md`. The default remains loopback-only;
-the option does not unlock LIVE execution or bypass tool approvals.
+For the only supported external-development topology—loopback Vite/API behind an
+authenticated TLS reverse proxy—see `docs/DEVELOPMENT_ACCESS.md`. Direct raw-HTTP
+LAN binding or tunnel exposure is unsupported. The origin exception is not
+authentication; admitted clients can use chat and, when separate process authorities
+are enabled, can complete the corresponding operator-gated LIVE/MCP/AI flows.
 
 ## Layout
 
@@ -155,7 +157,7 @@ S01 scenario histories use a separate file beside the effective draft path, with
 
 Scenario storage failures retain at most one 16 MiB managed candidate plus a fixed 4 KiB recovery receipt and deny further saves. Valid history stays readable; GET retry and closing/discarding an editor do not clear storage quarantine. A fresh process may resume a fully verified CLEAN registry with an empty holding directory without a ticket. Other failures require explicit offline inspection and bounded no-overwrite archival, with `--accept-current` available for reviewed incomplete material. See `docs/SCENARIO_STORAGE_RECOVERY.md` for English/Korean commands, one-use startup handoff, interruption handling and the separate per-invocation archive bound. This is not automatic replay, deletion or a power-loss guarantee.
 
-This build is for loopback development. It has no production login, RBAC or approved shared/remote deployment. The draft registry and process-local confirmation registry support one API process; Phase 1 supports one explicitly selected worker. Do not bind it to a public interface or expose it through a tunnel. Draft registration and context preview never fetch MCP endpoints; only the exact authority-gated, operator-confirmed MCP actions may contact them.
+This build defaults to loopback development. It has no production login or RBAC. The only documented external-development exception keeps Vite/API loopback-bound behind an authenticated TLS reverse proxy as sole ingress; direct public/LAN/tunnel exposure remains unsupported. The draft registry and process-local confirmation registry support one API process; every owned Uvicorn launch pins one worker. Draft registration and context preview never fetch MCP endpoints; only the exact authority-gated, operator-confirmed MCP actions may contact them.
 
 ## Verification
 

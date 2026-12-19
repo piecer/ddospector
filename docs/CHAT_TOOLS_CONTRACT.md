@@ -1,8 +1,11 @@
 # Approved internal configuration tools (CHAT-02A, CHAT-02B1 and CHAT-02B2)
 
-The default browser boundary is loopback-only. The explicit development LAN
-exception in `DEVELOPMENT_ACCESS.md` changes Host/Origin admission only, not this
-tool authority, approval, publication or recovery contract.
+The default browser boundary is loopback. The only supported external-development
+exception is the authenticated TLS reverse proxy in `DEVELOPMENT_ACCESS.md`: Vite/API
+remain loopback-bound, the proxy is sole ingress, browser Origin is preserved, Vite
+upstream Host is rewritten to `127.0.0.1:5173`, HMR WebSocket is proxied, and direct
+development ports stay inaccessible. This changes admission only, not this tool
+authority, approval, publication or recovery contract.
 
 The B2 and stage 1–3 sections below retain their checkpoint boundaries. The
 current B3 candidate extends public dispatch as described in **Public scenario
@@ -34,7 +37,7 @@ These are native provider calls routed to validated internal services, not instr
 5. A successful tool result contains the saved configuration, before/after revisions and domain audit. Inspect an Agent update in the existing assignment form, a saved target in the existing Targets inventory, or a saved Skill in existing Skills details. Saved labels/links require a validated receipt, not prose or approval acknowledgement alone. Dirty forms are not silently overwritten. Failed workspace refresh means the save may be verified while that view is stale; retry reads, not the mutation.
 6. Reloaded conversations read retained tool facts. A cancelled or failed conversation may still contain a succeeded configuration operation. No UI or model sentence can undo that operation.
 
-This is a single-operator loopback boundary, not authentication or multi-user RBAC. Caller services/settings are not changed merely by opening the interface. A model may lack compatible native-tool behavior despite a syntactically supported provider profile; ordinary text output is never substituted for an executed tool.
+This is a single-operator development boundary, not application authentication or multi-user RBAC. The default is loopback; the authenticated external ingress above admits remote clients to the same application authority surface. Caller services/settings are not changed merely by opening the interface. A model may lack compatible native-tool behavior despite a syntactically supported provider profile; ordinary text output is never substituted for an executed tool.
 
 ## Closed companion API
 
