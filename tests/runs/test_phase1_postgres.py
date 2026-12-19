@@ -111,3 +111,45 @@ def test_supervised_recovery_fences_late_completion(owned_pg):
     assert value["old_events"] == [*prefix, "REQUEUED"]
     assert value["new_events"] == [*prefix, "SUCCEEDED"]
     assert value["final_quota"] == [2, 1, 0, 131072]
+
+
+# Case name: first lock holder / cancel commit / terminal publication commit.
+@pytest.mark.parametrize("case,http_status,api_code,worker_exit,reason", [
+    ("cancel-normal-normal", 202, None, 1, "WORKER_ACK"),
+    ("cancel-lost-normal", 503, "RUN_COMMIT_UNCERTAIN", 1, "WORKER_ACK"),
+    ("cancel-drop-normal", 503, "RUN_COMMIT_UNCERTAIN", 0, None),
+    ("cancel-before-normal", 503, "RUN_DB_UNAVAILABLE", 0, None),
+    ("cancel-lost-lost", 503, "RUN_COMMIT_UNCERTAIN", 75, "WORKER_ACK"),
+    ("cancel-normal-drop", 202, None, 75, "LEASE_REVOKED"),
+    ("worker-normal-normal", 200, None, 0, None),
+    ("worker-normal-lost", 200, None, 75, None),
+    ("worker-normal-08007", 200, None, 75, None),
+    ("cancel-normal-40003", 202, None, 75, "WORKER_ACK"),
+    ("worker-normal-drop", 202, None, 75, "LEASE_REVOKED"),
+])
+def test_supervised_cancel_publication_race(
+    owned_pg, case, http_status, api_code, worker_exit, reason,
+):
+    value = run_probe(owned_pg, "cancel_race_probe.py", case)
+    first, api_fault, worker_fault = case.split("-")
+    assert value["blocked_by"] == first, "sequential calls are not a PostgreSQL race"
+    assert value["http_status"] == http_status
+    assert value["worker_exit"] == worker_exit
+    assert value["api_code"] == api_code
+    assert value["worker_error"] == ("COMMIT_UNCERTAIN" if worker_exit == 75 else None)
+    assert value["faults"] == {
+        k: v for k, v in (("cancel", api_fault), ("worker", worker_fault)) if v != "normal"
+    }
+    terminal = "CANCELLED" if reason else "SUCCEEDED"
+    assert value["first_read"] == ("CANCEL_REQUESTED" if reason == "LEASE_REVOKED" else terminal)
+    assert value["terminal"] == terminal and value["reason"] == reason
+    prefix = ["QUEUED", "CLAIMED", "SNAPSHOT_VERIFIED", "MANIFEST_COMPILED"]
+    assert value["events"] == prefix + (["CANCEL_REQUESTED"] if reason else []) + [terminal]
+    assert value["results"] == int(not reason) and value["quota"] == [1, 0, 0, 65536]
+    output = owned_pg.directory / case
+    started = json.loads((output / "worker-started.json").read_text())
+    end = json.loads((output / "worker-exit.json").read_text())
+    probe_pid = json.loads((output / "launch.json").read_text())["events"][0]["pid"]
+    assert started["parent"] == started["group"] == probe_pid
+    assert started["identity"] == end["identity"]
+    assert end["code"] == worker_exit and end["absent"] and not end["timed_out"]

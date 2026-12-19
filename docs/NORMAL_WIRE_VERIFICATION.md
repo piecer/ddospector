@@ -19,6 +19,24 @@ closeout gates; this document does not infer them from a generated file alone.
 
 ## Current promoted receipt
 
+The schema 3 fixture is byte-identical to the portable projection from
+`normal-wire-20261219-m1-3-final1` (255920 bytes, mode `0644`, SHA-256
+`d52cbbe883066f5e1966fdc45505499c2b58fc4e8eb4e27c23a18061017e8bcf`).
+Reassembly from the private raw records matched. All 115 source commitments
+matched; only `worker.py` and `worker_connection.py` changed from the previous
+receipt. The probe exited 0. PostgreSQL was `CLEAN`, the registered image
+matched the pin, and no owned container, volume or native child remained.
+
+The Python capture and provenance tests passed 78 cases; the Web fixture and
+proof tests passed 110. The parser-only replay matched every ordered label,
+SHA-256 and decision in Node and Chromium: 12 recorded ASGI responses accepted
+and 39 historical synthetic inputs rejected, with no denied requests.
+
+This is normal-path evidence only. The cancellation races and controlled
+driver errors are separate tests described in [Phase 1](PHASE1_WORKER.md#m1-3-when-cancellation-races-completion).
+
+## Guided workflow receipt (historical)
+
 The retained `normal-wire-20261219-guided-final1` capture supersedes
 `normal-wire-20261217-guided-final3`. The promoted schema 3 file is byte-identical
 (255920 bytes, mode `0644`, SHA-256

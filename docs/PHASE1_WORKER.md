@@ -139,3 +139,29 @@ rows, events, quota and results. While the lease is valid it also varies the
 attempt, generation and owner token one at a time. These are controlled stale
 writes, not an old OS process returning after exit. Restart tests remain separate;
 this proof does not authorize automatic recovery or close full S02/W2.
+
+### M1-3: when cancellation races completion
+
+Read the exact Run before doing anything else after a `RUN_COMMIT_UNCERTAIN`
+response or a worker `COMMIT_UNCERTAIN` diagnostic (exit 75). Neither proves
+rollback. The supervised `--run-id` worker preserves uncertainty when a mutating
+commit loses its connection or session, or the driver reports unknown transaction
+or statement completion. Known transaction aborts retain their own diagnosis.
+This diagnostic does not affect the legacy daemon's reconnect policy, change
+exit codes or authorize another invocation.
+
+| Observation | What to check |
+|---|---|
+| Cancel returns 202 | `CANCEL_REQUESTED` is durable intent, not a terminal state. Read the Run again. A valid owner can acknowledge it with `WORKER_ACK`. |
+| Cancel returns 200 | Read the actual terminal state. If completion won, the response can still be `SUCCEEDED`; cancellation cannot overwrite the result. |
+| Cancel returns 503 or worker exits 75 | Compare the Run detail, the lookup by original request ID and the events. If reads fail, the outcome remains unresolved. Do not resubmit a mutation to find out. |
+| An abandoned cancel is still pending | Use the inspection procedure above. Only after the lease expires and `CANCELLED` becomes eligible can an operator reconcile the exact inspected state and generation (`LEASE_REVOKED`). |
+
+The supervised race probe holds one transaction at the commit boundary and
+requires PostgreSQL to report the other backend waiting on that holder. It
+compares retained input, events, quota and result bytes with in-process ASGI
+reads. The worker runs in a separate process. Negative controls inject an
+error before commit admission, a driver disconnect without sending COMMIT, or
+an error after a real commit. Only tests repeat cancellation after readback to
+check idempotence. These are controlled driver faults, not a real network
+partition, automatic failover, or full W2 acceptance.
