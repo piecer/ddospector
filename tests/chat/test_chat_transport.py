@@ -357,6 +357,22 @@ def test_default_transport_nonstream_turn_and_server_context(tmp_path):
         )
 
 
+def test_invalid_ai_authority_does_not_block_credential_free_local_chat(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "invalid")
+    with provider(sse("ok"), content_type="text/event-stream") as (url, requests):
+        app = create_app(state_path=tmp_path / "draft.json")
+        with TestClient(app, base_url="http://localhost") as client:
+            configure(client, base_url=url, credential_env="")
+            runtime = client.get("/api/v1/chat/runtime").json()
+            assert runtime["supported"] is True
+            session = start(client)[0].json()
+            turn = settled(client, app, submit(client, session)[0].json())
+            assert turn["status"] == "succeeded"
+            assert turn["assistant_text"] == "ok"
+        assert len(requests) == 1
+
+
 def test_admitted_authority_carries_the_named_reference_exactly_once(tmp_path, monkeypatch):
     monkeypatch.setenv("DDOSPECTOR_AI_OUTBOUND", "1")
     monkeypatch.setenv("CHAT_TEST_TOKEN", "SECRET-PROVIDER-VALUE")

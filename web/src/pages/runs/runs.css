@@ -117,6 +117,76 @@
   cursor: not-allowed;
   opacity: 0.52;
 }
+.live-mode-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-raised);
+}
+.live-guided-section {
+  display: grid;
+  gap: 18px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-raised) 76%, transparent);
+}
+.live-step-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.live-step-heading h3,
+.live-checklist h4 {
+  margin: 0;
+}
+.live-step-heading p {
+  margin: 4px 0 0;
+}
+.live-step-index {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 999px;
+  color: var(--accent-contrast, #fff);
+  background: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.live-details-grid {
+  margin-top: 12px;
+}
+.live-checklist {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.live-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.5;
+}
+.live-check-row input {
+  width: auto;
+  margin-top: 3px;
+}
+.live-readiness {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.live-review-grid {
+  margin: 14px 0 0;
+}
 .runs-page :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;

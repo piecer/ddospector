@@ -19,7 +19,7 @@ CAPABILITY_BODY_CASES = [
     ),
     (
         "/api/v1/mcp/servers/server-1/connect",
-        4096,
+        12288,
         "DDOSPECTOR_MCP_OUTBOUND",
         "MCP_DECISION_TOO_LARGE",
         413,
@@ -28,7 +28,7 @@ CAPABILITY_BODY_CASES = [
     ),
     (
         "/api/v1/mcp/servers/server-1/validate",
-        4096,
+        12288,
         "DDOSPECTOR_MCP_OUTBOUND",
         "MCP_DECISION_TOO_LARGE",
         413,
@@ -37,7 +37,7 @@ CAPABILITY_BODY_CASES = [
     ),
     (
         "/api/v1/mcp/servers/server-1/tools/validate",
-        20480,
+        32768,
         "DDOSPECTOR_MCP_OUTBOUND",
         "MCP_DECISION_TOO_LARGE",
         413,
@@ -46,7 +46,7 @@ CAPABILITY_BODY_CASES = [
     ),
     (
         "/api/v1/mcp/servers/server-1/tools/call",
-        20480,
+        32768,
         "DDOSPECTOR_MCP_OUTBOUND",
         "MCP_DECISION_TOO_LARGE",
         413,
@@ -104,6 +104,31 @@ def test_exact_development_origins_support_mutation_and_preflight(client, host, 
     response = client.post("/api/v1/targets", json=TARGET, headers={"Origin": origin})
     assert response.status_code == 201
     assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_allowed_origin_can_preflight_only_the_live_discard_delete(client):
+    origin = "http://localhost:5173"
+    allowed = client.options(
+        "/api/v1/live/preflight/state-1",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert allowed.status_code == 204
+    assert "DELETE" in allowed.headers["access-control-allow-methods"]
+
+    refused = client.options(
+        "/api/v1/ai/settings",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert refused.status_code == 403
+    assert refused.json()["code"] == "ORIGIN_NOT_ALLOWED"
 
 
 @pytest.mark.parametrize(

@@ -247,7 +247,9 @@ kbd {
 .navigation {
   overflow-y: auto;
   flex: 1;
+  min-height: 0;
   padding: 1px 12px 20px;
+  scrollbar-gutter: stable;
 }
 .nav-group {
   margin-top: 16px;
@@ -312,6 +314,7 @@ kbd {
   border-radius: 3px;
 }
 .sidebar-footer {
+  flex-shrink: 0;
   padding: 16px 22px 18px;
   border-top: 1px solid #26333f;
   font-size: 11px;
@@ -1022,6 +1025,38 @@ textarea:disabled {
   margin: 4px 0 0;
   line-height: 1.7;
 }
+.readiness-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.readiness-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-raised);
+}
+.readiness-card-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.readiness-card p {
+  flex: 1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.readiness-card .button {
+  align-self: flex-start;
+}
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1468,6 +1503,9 @@ textarea:disabled {
   }
   .metric-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .readiness-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
   .page-header {
     flex-wrap: wrap;

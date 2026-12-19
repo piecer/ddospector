@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import threading
+from base64 import urlsafe_b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import time_ns
 from uuid import uuid4
@@ -246,6 +247,7 @@ def test_live_bundle_validation_confirmation_executes_load_and_verdict(
     validated = client.post("/api/v1/live/validate", json=bundle)
     assert validated.status_code == 200, validated.json()
     assert validated.json()["summary"] == {
+        "confirmed_by": "operator",
         "request": bundle,
         "request_plan": {
             "baseline_attempts_reserved": 1,
@@ -257,7 +259,7 @@ def test_live_bundle_validation_confirmation_executes_load_and_verdict(
     assert BaselineHandler.seen == []
     confirmed = client.post(
         f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
-        json={"confirmed": True, "confirmed_by": "api-operator"},
+        json={"confirmed": True, "confirmed_by": "operator"},
     )
     assert confirmed.status_code == 200
     response = client.post("/api/v1/runs", json={
@@ -271,6 +273,86 @@ def test_live_bundle_validation_confirmation_executes_load_and_verdict(
     assert result["defense_verdict"] == "SERVICE_PROBE_SATISFIED"
     assert result["verdict_authority"] == "DETERMINISTIC_RULE_ENGINE"
     assert len(BaselineHandler.seen) == 3
+
+
+def test_live_validation_binds_the_confirmation_actor_without_consuming_on_mismatch(
+        client, tmp_path, monkeypatch):
+    BaselineHandler.seen = []
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    value = live_profile(8080)
+    prepared = client.post("/api/v1/live/preflight", json={"profile": value}).json()
+    bundle = {
+        "state_ref": prepared["state_ref"],
+        "profile": value,
+        "gate": gate(value),
+        "authority": authority(prepared, value),
+        "site_binding": dict(SITE),
+        "policy": policy(),
+        "instrument_acceptance": None,
+        "test_load_plan": None,
+        "verdict_plan": None,
+    }
+    validated = client.post(
+        "/api/v1/live/validate",
+        json=bundle,
+        headers={"X-DDoSpector-Confirmed-By": "b3BlcmF0b3ItYQ"},
+    )
+    assert validated.status_code == 200, validated.json()
+    assert validated.json()["summary"]["confirmed_by"] == "operator-a"
+
+    mismatch = client.post(
+        f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-b"},
+    )
+    assert mismatch.status_code == 409
+    assert mismatch.json()["code"] == "OPERATOR_CONFIRMATION_MISMATCH"
+    assert BaselineHandler.seen == []
+
+    confirmed = client.post(
+        f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator-a"},
+    )
+    assert confirmed.status_code == 200
+    assert BaselineHandler.seen == []
+
+
+@pytest.mark.parametrize("encoded", ["YR", "YQ=", "A", "a" * 343])
+def test_live_validation_rejects_noncanonical_or_oversized_actor_headers(
+        client, tmp_path, monkeypatch, encoded):
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    value = live_profile(8080)
+    prepared = client.post("/api/v1/live/preflight", json={"profile": value}).json()
+    bundle = {
+        "state_ref": prepared["state_ref"], "profile": value,
+        "gate": gate(value), "authority": authority(prepared, value),
+        "site_binding": dict(SITE), "policy": policy(),
+        "instrument_acceptance": None, "test_load_plan": None, "verdict_plan": None,
+    }
+    refused = client.post(
+        "/api/v1/live/validate", json=bundle,
+        headers={"X-DDoSpector-Confirmed-By": encoded},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "LIVE_REQUEST_INVALID"
+
+
+def test_live_actor_header_accepts_canonical_unpadded_base64url():
+    assert live_api._confirmed_actor("YQ") == "a"
+
+
+def test_live_actor_header_accepts_64_astral_scalars_and_rejects_plus_one():
+    exact = "🌍" * 64
+    exact_encoded = urlsafe_b64encode(exact.encode()).rstrip(b"=").decode("ascii")
+    assert len(exact.encode()) == 256
+    assert live_api._confirmed_actor(exact_encoded) == exact
+
+    too_many = "🌍" * 65
+    too_many_encoded = urlsafe_b64encode(too_many.encode()).rstrip(b"=").decode("ascii")
+    with pytest.raises(DraftError) as failure:
+        live_api._confirmed_actor(too_many_encoded)
+    assert failure.value.code == "LIVE_REQUEST_INVALID"
 
 
 def test_live_validation_rejects_non_scalar_policy_text_without_a_receipt(
@@ -625,6 +707,49 @@ def test_admission_failure_before_claim_preserves_confirmation_token(
     assert len(BaselineHandler.seen) == 1
 
 
+def test_admission_failure_after_confirmation_consumption_is_effect_unknown(
+        client, tmp_path, monkeypatch, baseline_server):
+    monkeypatch.undo()
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    value = live_profile(baseline_server.server_address[1])
+    prepared = client.post("/api/v1/live/preflight", json={"profile": value}).json()
+    bundle = {
+        "state_ref": prepared["state_ref"],
+        "profile": value,
+        "gate": gate(value),
+        "authority": authority(prepared, value),
+        "site_binding": dict(SITE),
+        "policy": policy(),
+        "instrument_acceptance": None,
+        "test_load_plan": None,
+        "verdict_plan": None,
+    }
+    validated = client.post("/api/v1/live/validate", json=bundle).json()
+    receipt = client.post(
+        f"/api/v1/operator-confirmations/{validated['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator"},
+    ).json()
+
+    def fail_after_claim(cls, *_args, before_claim=None, **_kwargs):
+        assert before_claim is not None
+        before_claim()
+        raise live_api.session.SessionError("AUTHORITY_MISMATCH", cleanup_uncertain=True)
+
+    monkeypatch.setattr(
+        live_api.session.SessionOwner,
+        "admit",
+        classmethod(fail_after_claim),
+    )
+    execution = {**bundle, "confirmation_token": receipt["confirmation_token"]}
+    first = client.post("/api/v1/runs", json=execution)
+    assert first.status_code == 503
+    assert first.json()["code"] == "LIVE_EFFECT_UNKNOWN"
+    second = client.post("/api/v1/runs", json=execution)
+    assert second.status_code == 409
+    assert second.json()["code"] == "OPERATOR_CONFIRMATION_INVALID"
+
+
 def test_preflight_state_is_bound_to_the_confirmed_profile(client, tmp_path, monkeypatch):
     root = tmp_path / "live"
     enable(monkeypatch, root)
@@ -941,7 +1066,7 @@ def test_admitted_live_route_performs_actual_owned_baseline_once(
     assert validated.status_code == 200
     confirmation = client.post(
         f"/api/v1/operator-confirmations/{validated.json()['validation_id']}",
-        json={"confirmed": True, "confirmed_by": "api-operator"},
+        json={"confirmed": True, "confirmed_by": "operator"},
     ).json()
     before_success = len(accepted_times)
     submitted = {**envelope, "confirmation_token": confirmation["confirmation_token"]}
@@ -1083,3 +1208,109 @@ def test_live_preflight_rejects_an_unowned_state_root(client, tmp_path, monkeypa
     assert response.status_code == 503
     assert response.json()["code"] == "LIVE_STATE_UNAVAILABLE"
     assert os.listdir(root) == []
+
+
+@pytest.mark.parametrize("field", ["st_dev", "st_ino"])
+def test_preflight_retires_state_when_browser_cannot_represent_identity(
+        client, tmp_path, monkeypatch, field):
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    real_stat = live_api.os.stat
+
+    def unsafe_stat(*args, **kwargs):
+        value = real_stat(*args, **kwargs)
+        fields = list(value)
+        fields[2 if field == "st_dev" else 1] = live_api.MAX_BROWSER_INTEGER + 1
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(live_api.os, "stat", unsafe_stat)
+    response = client.post("/api/v1/live/preflight", json={"profile": live_profile(8080)})
+    assert response.status_code == 503
+    assert response.json()["code"] == "LIVE_STATE_IDENTITY_UNSAFE"
+    assert list(root.iterdir()) == []
+
+
+@pytest.mark.parametrize("path", ["prepared_count", "discard"])
+def test_child_descriptor_close_failure_is_attempted_once(client, tmp_path, monkeypatch, path):
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    value = live_profile(8080)
+    prepared = client.post("/api/v1/live/preflight", json={"profile": value}).json()
+    real_close = live_api.os.close
+    attempted = []
+
+    def fail_once(fd):
+        attempted.append(fd)
+        real_close(fd)
+        if len(attempted) == 1:
+            raise OSError("fixture post-close failure")
+
+    monkeypatch.setattr(live_api.os, "close", fail_once)
+    if path == "prepared_count":
+        response = client.post("/api/v1/live/preflight", json={"profile": value})
+    else:
+        response = client.request(
+            "DELETE",
+            f"/api/v1/live/preflight/{prepared['state_ref']}",
+            json={
+                "state_ref": prepared["state_ref"],
+                "st_dev": prepared["st_dev"],
+                "st_ino": prepared["st_ino"],
+            },
+        )
+    assert response.status_code == 503
+    assert len(attempted) == 1 or len(attempted) == len(set(attempted))
+
+
+@pytest.mark.parametrize("failure_site", ["admit", "run", "finish", "close"])
+def test_unexpected_exception_after_live_confirmation_is_effect_unknown(
+        client, tmp_path, monkeypatch, baseline_server, failure_site):
+    monkeypatch.undo()
+    root = tmp_path / "live"
+    enable(monkeypatch, root)
+    value = live_profile(baseline_server.server_address[1])
+    prepared = client.post("/api/v1/live/preflight", json={"profile": value}).json()
+    bundle = {
+        "state_ref": prepared["state_ref"], "profile": value, "gate": gate(value),
+        "authority": authority(prepared, value), "site_binding": dict(SITE),
+        "policy": policy(), "instrument_acceptance": None,
+        "test_load_plan": None, "verdict_plan": None,
+    }
+    validated = client.post("/api/v1/live/validate", json=bundle).json()
+    receipt = client.post(
+        f"/api/v1/operator-confirmations/{validated['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "operator"},
+    ).json()
+
+    class Owner:
+        def finish(self):
+            if failure_site == "finish":
+                raise RuntimeError("fixture finish")
+            return {"state": "INCOMPLETE", "code": None, "retired": True,
+                    "cleanup_uncertain": False}
+
+        def close(self):
+            if failure_site == "close":
+                raise RuntimeError("fixture close")
+            return True
+
+    def admit(*_args, before_claim=None, **_kwargs):
+        assert before_claim is not None
+        before_claim()
+        if failure_site == "admit":
+            raise RuntimeError("fixture admit")
+        return Owner()
+
+    monkeypatch.setattr(live_api.session.SessionOwner, "admit", admit)
+    monkeypatch.setattr(
+        live_api.live,
+        "run_vertical",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("fixture run"))
+        if failure_site in {"run", "close"}
+        else {"baseline_outcome": "BASELINE_SUCCEEDED", "stages": []},
+    )
+    response = client.post("/api/v1/runs", json={
+        **bundle, "confirmation_token": receipt["confirmation_token"],
+    })
+    assert response.status_code == 503
+    assert response.json()["code"] == "LIVE_EFFECT_UNKNOWN"

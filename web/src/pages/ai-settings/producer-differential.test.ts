@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import { profile } from "./testFixtures";
-import { profileIssue, validBaseURL } from "./validation";
+import { profileIssue } from "./validation";
 import { assertSettingsInput, parseSettingsSnapshot } from "./wire";
 import { reportBlockage } from "./runtime-blockage";
 
@@ -36,15 +36,26 @@ const acceptedURLs = [
   "https://a.0/v1",
   "https://0xabc/v1",
   "https://model.0123./v1",
-  "https://예시.한국/모델",
-  "https://faß.de/v1",
+  "https://xn--vv4b11d.xn--3e0b707e/%EB%AA%A8%EB%8D%B8",
+  "https://xn--fa-hia.de/v1",
+  "https://[2001:db8::1]:8443/v1",
   "https://[2001:DB8::1]:8443/v1",
   "https://[::ffff:192.0.2.1]/v1",
-  "HTTP://Example.COM.:00080/%not-an-escape",
   "http://127.0.0.1/v1",
-  "https://example.test/" + "🧪".repeat(491),
 ];
 const rejectedURLs = [
+  "https://예시.한국/모델",
+  "https://faß.de/v1",
+  "HTTP://Example.COM.:00080/%not-an-escape",
+  "https://Example.COM/v1",
+  "https://example.test:443/v1",
+  "https://example.test/a/../v1",
+  "https://example.test/a/%2e/v1",
+  "https://example.test/a/%2E%2e/v1",
+  "https://example.test/a/.%2e/v1",
+  "https://example.test/a/%2E./v1",
+  "https://example.test/%zz",
+  "https://example.test/" + "🧪".repeat(491),
   "https://model\u2024example/v1",
   "https://\u0378.example/v1",
   "https://xn--a.example/v1",
@@ -86,8 +97,9 @@ it("matches real producer URL syntax, not navigation-host reinterpretation", (ct
   const mismatches: string[] = [];
   for (const [i, url] of urls.entries()) {
     const accepted = replies[i].status === 200;
-    if (validBaseURL(url) !== accepted) mismatches.push(url);
-    if (accepted && validBaseURL(url)) {
+    const currentAccepted = profileIssue(cases[i].profiles[0]) === null;
+    if (currentAccepted !== accepted) mismatches.push(url);
+    if (accepted && currentAccepted) {
       const actual = parseSettingsSnapshot(JSON.parse(replies[i].body));
       expect(actual.profiles).toEqual(cases[i].profiles);
       expect(parseSettingsSnapshot(JSON.parse(replies[i].get))).toEqual(actual);

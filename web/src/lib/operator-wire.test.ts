@@ -17,6 +17,13 @@ it("parses exact validation and confirmation receipts", () => {
     confirmed_by: "operator",
     expires_unix_ms: 1770000300000,
   }).confirmed_by).toBe("operator");
+  expect(parseOperatorConfirmation({
+    status: "CONFIRMED",
+    kind: "LIVE_EXECUTE",
+    confirmation_token: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN0123456789_-",
+    confirmed_by: "🌍".repeat(64),
+    expires_unix_ms: 1770000300000,
+  }).confirmed_by).toBe("🌍".repeat(64));
 });
 
 it("rejects extra keys and malformed receipts", () => {

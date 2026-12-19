@@ -74,4 +74,25 @@ describe("draft validation boundaries", () => {
       ),
     ).toBe(false);
   });
+  it.each(["HTTP://mcp.test/mcp", "HTTPS://mcp.test/mcp", "HtTp://mcp.test/mcp"])(
+    "rejects non-lowercase HTTP schemes before exact receipt binding: %s",
+    (value) => expect(validEndpoint(value, "streamable_http")).toBe(false),
+  );
+  it.each([
+    "http://mcp.test/tenant/../admin/mcp",
+    "http://mcp.test/a/./b",
+    "http://mcp.test/%zz",
+    "http://mcp.test/a/%2e/admin",
+    "http://mcp.test/a/%2E%2e/admin",
+    "http://mcp.test/a/.%2e/admin",
+    "http://mcp.test/a/%2e./admin",
+    "http://mcp.test/한글/😀",
+    "http://MCP.test/mcp",
+    "http://mcp.test:80/mcp",
+    "http://[::1/mcp",
+    "http://mcp.test:abc/mcp",
+    "http://mcp.test:99999/mcp",
+  ])("rejects endpoints whose actual HTTP transport URL differs: %s", (value) => {
+    expect(validEndpoint(value, "streamable_http")).toBe(false);
+  });
 });

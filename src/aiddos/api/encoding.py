@@ -16,7 +16,9 @@ def _no_constant(value: str):
     raise ValueError("Non-finite JSON constant")
 
 
-def strict_json(raw: bytes) -> object:
+def strict_json(raw: bytes, *, max_depth: int = 32) -> object:
+    if type(max_depth) is not int or not 1 <= max_depth <= 128:
+        raise ValueError("Invalid JSON nesting limit")
     text = raw.decode("utf-8", errors="strict")
     depth = 0
     in_string = False
@@ -33,7 +35,7 @@ def strict_json(raw: bytes) -> object:
             in_string = True
         elif character in "[{":
             depth += 1
-            if depth > 32:
+            if depth > max_depth:
                 raise ValueError("JSON nesting limit exceeded")
         elif character in "]}":
             depth -= 1

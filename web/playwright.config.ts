@@ -56,7 +56,7 @@ export default defineConfig({
     {
       name: "ddospector-api-e2e",
       command:
-        ".venv/bin/python -m uvicorn ddospector.api.app:app --host 127.0.0.1 --port 5182",
+        ".venv/bin/python -m uvicorn ddospector.api.app:app --host 127.0.0.1 --port 5182 --workers 1 --no-proxy-headers",
       cwd: root,
       wait: { stderr: /Uvicorn running on http:\/\/127\.0\.0\.1:5182/ },
       env: { DDOSPECTOR_UI_STATE_PATH: join(stateRoot, "drafts.json") },

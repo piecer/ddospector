@@ -1,5 +1,5 @@
 import "./ai-settings.css";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PageProps } from "../../lib/contracts";
 import {
   Badge,
@@ -30,6 +30,54 @@ import type {
 } from "./types";
 import { newProfile, ProfileEditor } from "./ProfileEditor";
 import { Bindings, type BindingsValue } from "./Bindings";
+import { effectJournal } from "../../lib/effect-journal";
+import { sha256 } from "../../lib/sha256";
+export function inferenceFailureHelp(
+  code: InferenceFailureCode,
+  locale: "en" | "ko",
+): string {
+  const text: Partial<Record<InferenceFailureCode, { en: string; ko: string }>> = {
+    AI_INFER_PROFILE_NOT_AUTHORIZED: {
+      en: "The exact profile endpoint and credential reference are not operator-authorized. Update the server-side binding, then retry with a new request.",
+      ko: "이 프로필의 정확한 엔드포인트와 자격 증명 참조가 운영자에게 허용되지 않았습니다. 서버 측 바인딩을 갱신한 뒤 새 요청으로 다시 시도하세요.",
+    },
+    AI_INFER_RATE_LIMIT_REQUIRED: {
+      en: "Set both saved rate limits to positive values before inference.",
+      ko: "추론 전에 저장된 두 속도 제한을 모두 양수로 설정하세요.",
+    },
+    AI_CREDENTIAL_UNAVAILABLE: {
+      en: "The saved credential reference could not be resolved. Check the server environment reference; do not paste a secret into the UI.",
+      ko: "저장된 자격 증명 참조를 해석할 수 없습니다. 비밀값을 UI에 붙여 넣지 말고 서버 환경 참조를 확인하세요.",
+    },
+    AI_INFER_NOT_AVAILABLE: {
+      en: "Inference authority is closed for this process.",
+      ko: "이 프로세스의 추론 권한이 닫혀 있습니다.",
+    },
+    AI_INFER_REQUEST_TOO_LARGE: {
+      en: "The request exceeds the API size limit. Shorten the prompt; no provider request was sent.",
+      ko: "요청이 API 크기 제한을 초과했습니다. 프롬프트를 줄이세요. 제공자 요청은 전송되지 않았습니다.",
+    },
+    AI_INFER_EFFECT_UNKNOWN: {
+      en: "The request may have reached the provider. Do not retry; reconcile provider usage and billing first.",
+      ko: "요청이 제공자에 도달했을 수 있습니다. 다시 시도하지 말고 먼저 제공자 사용량과 과금을 대조하세요.",
+    },
+    AI_SETTINGS_CONFLICT: {
+      en: "AI settings changed before dispatch. Reload and review the current profile; no provider request was sent.",
+      ko: "전송 전에 AI 설정이 변경되었습니다. 현재 프로필을 다시 불러와 검토하세요. 제공자 요청은 전송되지 않았습니다.",
+    },
+    STATE_CORRUPT: {
+      en: "The local settings state is invalid. Restore or repair it before retrying; no provider request was sent.",
+      ko: "로컬 설정 상태가 잘못되었습니다. 복원하거나 복구한 뒤 다시 시도하세요. 제공자 요청은 전송되지 않았습니다.",
+    },
+    STATE_UNAVAILABLE: {
+      en: "The local settings state is unavailable. Restore local access before retrying; no provider request was sent.",
+      ko: "로컬 설정 상태를 사용할 수 없습니다. 로컬 접근을 복구한 뒤 다시 시도하세요. 제공자 요청은 전송되지 않았습니다.",
+    },
+  };
+  return text[code]?.[locale] ?? (locale === "ko"
+    ? "요청이 완료되지 않았습니다. 코드와 프로필 준비 상태를 확인하세요."
+    : "The request did not complete. Check the code and profile readiness.");
+}
 export function AISettingsPage({ locale }: PageProps) {
   const t = (en: string, ko: string) => choose(locale, en, ko);
   const [snapshot, setSnapshot] = useState<AISettingsSnapshot | null>(null);
@@ -56,16 +104,23 @@ export function AISettingsPage({ locale }: PageProps) {
   const [inferencePrompt, setInferencePrompt] = useState("");
   const [inferenceResult, setInferenceResult] = useState<InferenceResult | null>(null);
   const [inferenceFailure, setInferenceFailure] = useState<InferenceFailureCode | null>(null);
+  const effects = useSyncExternalStore(effectJournal.subscribe, effectJournal.getSnapshot);
+  const inferencePending = effects["ai-inference"]?.status === "pending";
+  const inferenceUncertain = effects["ai-inference"]?.error === "AI_INFER_EFFECT_UNKNOWN";
   const inferenceProfile = snapshot?.profiles.find((profile) => profile.id === probeId);
   const inferenceRateEnabled = !!inferenceProfile &&
     inferenceProfile.rate_per_second > 0 && inferenceProfile.rate_per_minute > 0;
   const probeActive = useRef<AbortController | null>(null);
+  const probeGeneration = useRef(0);
+  const inferenceGeneration = useRef(0);
   const bindingDirty =
     !!snapshot &&
     (bindings.default_profile_id !== snapshot.default_profile_id ||
       bindings.agent_profile_id !== snapshot.agent_profile_id);
   const blocked =
     !snapshot ||
+    probing ||
+    inferencePending ||
     phase !== "ready" ||
     snapshot.revision === Number.MAX_SAFE_INTEGER;
   function adopt(value: AISettingsSnapshot) {
@@ -84,6 +139,8 @@ export function AISettingsPage({ locale }: PageProps) {
   const read = useCallback(async (discard = false) => {
     active.current?.abort();
     probeActive.current?.abort();
+    ++probeGeneration.current;
+    ++inferenceGeneration.current;
     const controller = new AbortController();
     active.current = controller;
     const token = ++generation.current;
@@ -120,6 +177,8 @@ export function AISettingsPage({ locale }: PageProps) {
       active.current = null;
       probeActive.current?.abort();
       probeActive.current = null;
+      ++probeGeneration.current;
+      ++inferenceGeneration.current;
     };
   }, [read]);
   async function readAuthority() {
@@ -142,18 +201,28 @@ export function AISettingsPage({ locale }: PageProps) {
     }
   }
   async function runProbe(mode: ProbeMode) {
-    if (busy || probing || !probeId) return;
+    if (busy || probing || inferencePending || inferenceUncertain || !probeId) return;
+    const profile = snapshot?.profiles.find((entry) => entry.id === probeId);
+    if (!profile) return;
+    const token = ++probeGeneration.current;
+    const dispatch = {
+      profileId: profile.id,
+      endpoint: profile.base_url,
+      mode,
+      settingsRevision: snapshot!.revision,
+    };
     const controller = new AbortController();
     probeActive.current = controller;
     setProbing(true);
     setProbeResult(null);
     setProbeFailure(null);
     try {
-      const result = await aiSettingsAPI.probe(mode, probeId, controller.signal);
-      if (controller.signal.aborted) return;
+      const result = await aiSettingsAPI.probe(dispatch, controller.signal);
+      if (controller.signal.aborted || token !== probeGeneration.current) return;
+      if (result.probe !== dispatch.mode || result.endpoint !== dispatch.endpoint) return;
       setProbeResult(result);
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || token !== probeGeneration.current) return;
       setProbeFailure(
         failure instanceof ProbeFailureError
           ? failure.code
@@ -165,26 +234,65 @@ export function AISettingsPage({ locale }: PageProps) {
     }
   }
   async function runInference() {
-    if (busy || probing || !probeId || !inferencePrompt) return;
+    if (busy || probing || inferencePending || inferenceUncertain || !probeId || !inferencePrompt) return;
+    const profile = snapshot?.profiles.find((entry) => entry.id === probeId);
+    if (!profile) return;
+    const prompt = inferencePrompt;
+    const promptChars = Array.from(prompt);
+    if (
+      !profile.base_url || profile.format !== "openai" ||
+      profile.rate_per_second <= 0 || profile.rate_per_minute <= 0 ||
+      promptChars.length > 4096 || promptChars.some((character) => {
+        const code = character.codePointAt(0)!;
+        return code >= 0xd800 && code <= 0xdfff;
+      })
+    ) {
+      setInferenceFailure(
+        !profile.base_url
+          ? "AI_PROFILE_ENDPOINT_INVALID"
+          : profile.format !== "openai"
+            ? "AI_INFER_FORMAT_NOT_IMPLEMENTED"
+            : profile.rate_per_second <= 0 || profile.rate_per_minute <= 0
+              ? "AI_INFER_RATE_LIMIT_REQUIRED"
+              : "AI_INFER_INVALID",
+      );
+      return;
+    }
+    const token = ++inferenceGeneration.current;
     const controller = new AbortController();
     probeActive.current = controller;
     setProbing(true);
     setInferenceResult(null);
     setInferenceFailure(null);
     try {
-      const result = await aiSettingsAPI.infer(
-        probeId,
-        inferencePrompt,
-        controller.signal,
+      const promptSha256 = await sha256(new TextEncoder().encode(prompt));
+      if (controller.signal.aborted || token !== inferenceGeneration.current) return;
+      const result = await effectJournal.dispatch(
+        "ai-inference",
+        {
+          kind: "AI_INFERENCE",
+          profile_id: profile.id,
+          model: profile.model,
+          endpoint: profile.base_url,
+          prompt_sha256: promptSha256,
+          settings_revision: snapshot!.revision,
+        },
+        () => aiSettingsAPI.infer({
+          profileId: profile.id,
+          model: profile.model,
+          endpoint: profile.base_url,
+          prompt,
+          settingsRevision: snapshot!.revision,
+        }, controller.signal),
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || token !== inferenceGeneration.current) return;
       setInferenceResult(result);
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || token !== inferenceGeneration.current) return;
       setInferenceFailure(
         failure instanceof InferenceFailureError
           ? failure.code
-          : "AI_INFER_UNAVAILABLE",
+          : "AI_INFER_EFFECT_UNKNOWN",
       );
     } finally {
       if (probeActive.current === controller) probeActive.current = null;
@@ -193,6 +301,13 @@ export function AISettingsPage({ locale }: PageProps) {
   }
   async function save(input: AISettingsInput) {
     if (blocked || active.current) return;
+    probeActive.current?.abort();
+    ++probeGeneration.current;
+    ++inferenceGeneration.current;
+    setProbeResult(null);
+    setProbeFailure(null);
+    setInferenceResult(null);
+    setInferenceFailure(null);
     const controller = new AbortController();
     active.current = controller;
     const token = ++generation.current;
@@ -465,7 +580,16 @@ export function AISettingsPage({ locale }: PageProps) {
           <Field label={t("Probe profile", "프로브 프로필")}>
             <select
               value={probeId}
-              onChange={(e) => setProbeId(e.target.value)}
+              disabled={probing || inferencePending}
+              onChange={(e) => {
+                ++probeGeneration.current;
+                ++inferenceGeneration.current;
+                setProbeId(e.target.value);
+                setProbeResult(null);
+                setProbeFailure(null);
+                setInferenceResult(null);
+                setInferenceFailure(null);
+              }}
             >
               <option value="">{t("Not selected", "선택 안 됨")}</option>
               {(snapshot?.profiles ?? []).map((p) => (
@@ -483,6 +607,8 @@ export function AISettingsPage({ locale }: PageProps) {
               disabled={
                 busy ||
                 probing ||
+                inferencePending ||
+                inferenceUncertain ||
                 !probeId ||
                 !capability?.outbound_enabled
               }
@@ -494,6 +620,8 @@ export function AISettingsPage({ locale }: PageProps) {
               disabled={
                 busy ||
                 probing ||
+                inferencePending ||
+                inferenceUncertain ||
                 !probeId ||
                 !capability?.outbound_enabled
               }
@@ -563,7 +691,15 @@ export function AISettingsPage({ locale }: PageProps) {
             )}
           </p>
           <Field label={t("Inference profile", "추론 프로필")}>
-            <select value={probeId} onChange={(event) => setProbeId(event.target.value)}>
+            <select value={probeId} disabled={probing || inferencePending} onChange={(event) => {
+              ++probeGeneration.current;
+              ++inferenceGeneration.current;
+              setProbeId(event.target.value);
+              setProbeResult(null);
+              setProbeFailure(null);
+              setInferenceResult(null);
+              setInferenceFailure(null);
+            }}>
               <option value="">{t("Not selected", "선택 안 됨")}</option>
               {(snapshot?.profiles ?? []).map((profile) => (
                 <option key={profile.id} value={profile.id}>
@@ -575,24 +711,40 @@ export function AISettingsPage({ locale }: PageProps) {
           <Field label={t("Inference prompt", "추론 프롬프트")}>
             <textarea
               rows={5}
-              maxLength={4096}
               value={inferencePrompt}
-              onChange={(event) => setInferencePrompt(event.target.value)}
+              disabled={probing || inferencePending}
+              onChange={(event) => {
+                ++inferenceGeneration.current;
+                setInferencePrompt(event.target.value);
+                setInferenceResult(null);
+                setInferenceFailure(null);
+              }}
             />
           </Field>
           <Button
             disabled={
               busy ||
               probing ||
+              inferencePending ||
+              inferenceUncertain ||
               !probeId ||
               !inferencePrompt ||
+              Array.from(inferencePrompt).length > 4096 ||
               !inferenceRateEnabled ||
               !capability?.outbound_enabled
             }
             onClick={() => void runInference()}
           >
-            {probing ? t("Requesting…", "요청 중…") : t("Run inference", "추론 실행")}
+            {probing || inferencePending ? t("Requesting…", "요청 중…") : t("Run inference", "추론 실행")}
           </Button>
+          {inferenceUncertain && (
+            <Notice tone="danger">
+              {t(
+                "Inference outcome is uncertain. This session will not dispatch another request; reconcile provider usage and reload deliberately.",
+                "추론 결과를 확인할 수 없습니다. 이 세션에서는 추가 요청을 보내지 않습니다. 제공자 사용량을 대조한 뒤 명시적으로 다시 불러오세요.",
+              )}
+            </Notice>
+          )}
           {!inferenceRateEnabled && probeId && (
             <Notice tone="warning">
               {t(
@@ -608,10 +760,17 @@ export function AISettingsPage({ locale }: PageProps) {
               aria-label={t("Inference result", "추론 결과")}
             >
               {inferenceFailure ? (
-                <code>{inferenceFailure}</code>
+                <Notice tone="danger">
+                  <code>{inferenceFailure}</code>
+                  <p>{inferenceFailureHelp(inferenceFailure, locale)}</p>
+                </Notice>
               ) : (
                 <>
                   <p>{inferenceResult!.text}</p>
+                  <p className="probe-line">
+                    <span>{t("Profile", "프로필")}</span>
+                    <code>{(effects["ai-inference"]?.snapshot as { profile_id?: string })?.profile_id}</code>
+                  </p>
                   <p className="probe-line">
                     <span>{t("Source", "출처")}</span>
                     <code>{inferenceResult!.source}</code>
@@ -619,6 +778,14 @@ export function AISettingsPage({ locale }: PageProps) {
                   <p className="probe-line">
                     <span>{t("Model", "모델")}</span>
                     <code>{inferenceResult!.model}</code>
+                  </p>
+                  <p className="probe-line">
+                    <span>{t("Endpoint", "엔드포인트")}</span>
+                    <code>{(effects["ai-inference"]?.snapshot as { endpoint?: string })?.endpoint}</code>
+                  </p>
+                  <p className="probe-line">
+                    <span>{t("Prompt SHA-256", "프롬프트 SHA-256")}</span>
+                    <code>{(effects["ai-inference"]?.snapshot as { prompt_sha256?: string })?.prompt_sha256}</code>
                   </p>
                   <p className="muted">{inferenceResult!.authority_note}</p>
                 </>

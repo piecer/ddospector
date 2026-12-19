@@ -178,6 +178,42 @@ def test_remote_http_credential_reference_is_rejected_but_loopback_http_is_allow
     assert response.status_code == 200
 
 
+@pytest.mark.parametrize("base_url", [
+    "HTTPS://api.example.test/v1",
+    "https://API.EXAMPLE.TEST/v1",
+    "https://api.example.test:443/v1",
+    "https://api.example.test/a/../v1",
+    "https://api.example.test/a/%2e/v1",
+    "https://api.example.test/a/%2E%2e/v1",
+    "https://api.example.test/a/.%2e/v1",
+    "https://api.example.test/a/%2E./v1",
+    "https://api.example.test/모델",
+    "https://api.example.test/%zz",
+])
+def test_current_ai_base_url_must_equal_the_actual_transport_url(
+        client, state_path, base_url):
+    assert_rejected(client, state_path, image_with_profile(base_url=base_url))
+
+
+def test_historical_noncanonical_ai_base_url_is_readable_but_not_republishable(
+        client, state_path):
+    saved = client.put(URL, json=image_with_profile()).json()
+    persisted = json.loads(state_path.read_text())
+    persisted["ai_settings"]["profiles"][0]["base_url"] = (
+        "https://API.EXAMPLE.TEST:443/a/../v1"
+    )
+    state_path.write_text(json.dumps(persisted, separators=(",", ":")))
+    retained = state_path.read_bytes()
+    with TestClient(create_app(state_path=state_path), base_url="http://localhost") as restarted:
+        legacy = restarted.get(URL).json()
+        assert legacy["profiles"][0]["base_url"] == "https://API.EXAMPLE.TEST:443/a/../v1"
+        refused = restarted.put(URL, json=put_image(legacy))
+        assert refused.status_code == 422
+        assert refused.json()["code"] == "VALIDATION_ERROR"
+    assert state_path.read_bytes() == retained
+    assert saved["revision"] == legacy["revision"]
+
+
 @pytest.mark.parametrize("field", list(PROFILE))
 def test_every_profile_field_is_required(client, state_path, field):
     payload = image_with_profile()
@@ -538,12 +574,12 @@ def test_unsafe_base_urls_reject_without_effects(client, state_path, url):
         "http://127.0.0.1:1/v1",
         "https://[::1]:65535/v1",
         "https://[2001:db8::1]/v1",
-        "HTTPS://Example.TEST:443/CaseSensitive",
+        "https://example.test/CaseSensitive",
         "https://example.test./v1",
-        "https://모델.example/수동",
+        "https://xn--bo1b89k.example/%EC%88%98%EB%8F%99",
         "https://xn--bcher-kva.example/v1",
         "https://example.test/v1/%20/%2F/%3F/%23",
-        "https://example.test/한글/😀",
+        "https://example.test/%ED%95%9C%EA%B8%80/%F0%9F%98%80",
         "https://example.test/" + "x" * (512 - len("https://example.test/")),
     ],
 )

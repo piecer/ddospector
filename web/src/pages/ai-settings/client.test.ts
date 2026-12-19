@@ -195,7 +195,12 @@ it("sends exactly one bounded probe request per action", async () => {
     }),
   );
   vi.stubGlobal("fetch", fetcher);
-  const result = await aiSettingsAPI.probe("connection", "llm-test");
+  const result = await aiSettingsAPI.probe({
+    mode: "connection",
+    profileId: "llm-test",
+    endpoint: "https://models.example.test/v1",
+    settingsRevision: 1,
+  });
   expect(result).toEqual({
     probe: "connection",
     endpoint: "https://models.example.test/v1",
@@ -213,6 +218,7 @@ it("sends exactly one bounded probe request per action", async () => {
   });
   expect(JSON.parse(fetcher.mock.calls[0][1].body as string)).toEqual({
     profile_id: "llm-test",
+    settings_revision: 1,
   });
 });
 
@@ -227,7 +233,12 @@ it("reflects only the fixed probe failure codes and never retries", async () => 
       .fn()
       .mockResolvedValue(response({ code, message: "PRIVATE PROVIDER TEXT" }, 503));
     vi.stubGlobal("fetch", fetcher);
-    const error = (await aiSettingsAPI.probe("models", "llm-test").catch((e) => e)) as Error & {
+    const error = (await aiSettingsAPI.probe({
+      mode: "models",
+      profileId: "llm-test",
+      endpoint: "https://models.example.test/v1",
+    settingsRevision: 1,
+    }).catch((e) => e)) as Error & {
       code: string;
     };
     expect(error.code).toBe(code);
@@ -236,7 +247,10 @@ it("reflects only the fixed probe failure codes and never retries", async () => 
   }
   const fetcher = vi.fn().mockResolvedValue(response({ code: "provider-reflected" }, 503));
   vi.stubGlobal("fetch", fetcher);
-  await expect(aiSettingsAPI.probe("models", "llm-test")).rejects.toThrow();
+  await expect(aiSettingsAPI.probe({
+    mode: "models", profileId: "llm-test", endpoint: "https://models.example.test/v1",
+    settingsRevision: 1,
+  })).rejects.toThrow();
 });
 
 it("rejects oversized or malformed probe bodies before returning them", async () => {
@@ -257,7 +271,38 @@ it("rejects oversized or malformed probe bodies before returning them", async ()
     { ...base, extra: 1 },
   ]) {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(value)));
-    await expect(aiSettingsAPI.probe("models", "llm-test")).rejects.toThrow();
+    await expect(aiSettingsAPI.probe({
+      mode: "models",
+      profileId: "llm-test",
+      endpoint: "https://models.example.test/v1",
+      settingsRevision: 1,
+    })).rejects.toThrow();
+  }
+});
+
+it("validates discovered model IDs by Unicode scalar count", async () => {
+  const base = {
+    probe: "models",
+    endpoint: "https://models.example.test/v1",
+    status: 200,
+    credential: "none",
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({
+    ...base, models: [{ id: "😀".repeat(200) }],
+  })));
+  await expect(aiSettingsAPI.probe({
+    mode: "models", profileId: "llm-test",
+    endpoint: "https://models.example.test/v1", settingsRevision: 1,
+  })).resolves.toMatchObject({ models: [{ id: "😀".repeat(200) }] });
+
+  for (const id of ["😀".repeat(201), "\ud800", "\udfff"]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({
+      ...base, models: [{ id }],
+    })));
+    await expect(aiSettingsAPI.probe({
+      mode: "models", profileId: "llm-test",
+      endpoint: "https://models.example.test/v1", settingsRevision: 1,
+    })).rejects.toThrow("AI_PROBE_PROTOCOL");
   }
 });
 
@@ -279,9 +324,155 @@ it("cancels a probe on caller abort without a second request", async () => {
     ),
   );
   const controller = new AbortController();
-  const first = aiSettingsAPI.probe("connection", "llm-test", controller.signal).catch((e) => e);
+  const first = aiSettingsAPI.probe({
+    mode: "connection",
+    profileId: "llm-test",
+    endpoint: "https://models.example.test/v1",
+    settingsRevision: 1,
+  }, controller.signal).catch((e) => e);
   controller.abort();
   expect(await first).toBeInstanceOf(Error);
   void held;
   void cancel;
 });
+
+const inferenceReceipt = {
+  status: "GENERATED",
+  profile: "llm-test",
+  model: "manual-model-id",
+  endpoint: "https://models.example.test/v1",
+  status_code: 200,
+  elapsed_ms: 12,
+  credential: "none",
+  text: "actual answer",
+  finish_reason: "stop",
+  source: "ACTUAL_MODEL_RESPONSE",
+  authority: "NONE",
+  authority_note: "Model output is not an approval, a measurement or a verdict.",
+} as const;
+
+it("binds an inference success receipt to the dispatch profile model and endpoint", async () => {
+  for (const changed of [
+    { ...inferenceReceipt, profile: "other" },
+    { ...inferenceReceipt, model: "other-model" },
+    { ...inferenceReceipt, endpoint: "https://other.example.test/v1" },
+  ]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(changed)));
+    await expect(aiSettingsAPI.infer({
+      profileId: "llm-test",
+      model: "manual-model-id",
+      endpoint: "https://models.example.test/v1",
+    settingsRevision: 1,
+      prompt: "hello",
+    })).rejects.toMatchObject({ code: "AI_INFER_EFFECT_UNKNOWN" });
+  }
+});
+
+it("classifies malformed inference success contracts as effect unknown", async () => {
+  for (const changed of [
+    { ...inferenceReceipt, status_code: 500 },
+    { ...inferenceReceipt, text: "\ud800" },
+    { ...inferenceReceipt, text: "x".repeat(65537) },
+    { ...inferenceReceipt, finish_reason: "😀".repeat(65) },
+    { ...inferenceReceipt, finish_reason: "\udfff" },
+    { ...inferenceReceipt, authority_note: "substituted authority" },
+  ]) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(changed)));
+    await expect(aiSettingsAPI.infer({
+      profileId: "llm-test",
+      model: "manual-model-id",
+      endpoint: "https://models.example.test/v1",
+      prompt: "hello",
+      settingsRevision: 1,
+    })).rejects.toMatchObject({ code: "AI_INFER_EFFECT_UNKNOWN" });
+  }
+});
+
+it.each([
+  ["fetch", vi.fn().mockRejectedValue(new TypeError("lost"))],
+  ["body", vi.fn().mockResolvedValue(new Response("not-json", { status: 200 }))],
+  ["receipt", vi.fn().mockResolvedValue(response({ status: "BROKEN" }))],
+] as const)("classifies post-dispatch inference %s uncertainty as no-retry", async (_name, fetcher) => {
+  vi.stubGlobal("fetch", fetcher);
+  await expect(aiSettingsAPI.infer({
+    profileId: "llm-test",
+    model: "manual-model-id",
+    endpoint: "https://models.example.test/v1",
+    settingsRevision: 1,
+    prompt: "hello",
+  })).rejects.toMatchObject({ code: "AI_INFER_EFFECT_UNKNOWN" });
+});
+
+it("rejects invalid prompt scalars before fetch", async () => {
+  const fetcher = vi.fn().mockResolvedValue(response(inferenceReceipt));
+  vi.stubGlobal("fetch", fetcher);
+  const base = {
+    profileId: "llm-test",
+    model: "manual-model-id",
+    endpoint: "https://models.example.test/v1",
+    settingsRevision: 1,
+  };
+  await expect(aiSettingsAPI.infer({ ...base, prompt: "😀".repeat(4096) })).resolves.toMatchObject({
+    text: "actual answer",
+  });
+  await expect(aiSettingsAPI.infer({ ...base, prompt: "😀".repeat(4097) })).rejects.toThrow(
+    "Invalid inference prompt.",
+  );
+  await expect(aiSettingsAPI.infer({ ...base, prompt: "\ud800" })).rejects.toThrow(
+    "Invalid inference prompt.",
+  );
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each(["probe", "inference"] as const)(
+  "preserves AI_SETTINGS_CONFLICT as a proven pre-dispatch %s refusal",
+  async (kind) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({
+      code: "AI_SETTINGS_CONFLICT", message: "changed",
+    }, 409)));
+    if (kind === "probe") {
+      await expect(aiSettingsAPI.probe({
+        mode: "connection",
+        profileId: "llm-test",
+        endpoint: "https://models.example.test/v1",
+        settingsRevision: 1,
+      })).rejects.toMatchObject({ code: "AI_SETTINGS_CONFLICT" });
+    } else {
+      await expect(aiSettingsAPI.infer({
+        profileId: "llm-test",
+        model: "manual-model-id",
+        endpoint: "https://models.example.test/v1",
+        prompt: "hello",
+        settingsRevision: 1,
+      })).rejects.toMatchObject({ code: "AI_SETTINGS_CONFLICT" });
+    }
+  },
+);
+
+it.each(["STATE_CORRUPT", "STATE_UNAVAILABLE"] as const)(
+  "preserves %s as a pre-dispatch inference storage refusal",
+  async (code) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ code, message: "storage" }, 503)));
+    await expect(aiSettingsAPI.infer({
+      profileId: "llm-test",
+      model: "manual-model-id",
+      endpoint: "https://models.example.test/v1",
+      prompt: "hello",
+      settingsRevision: 1,
+    })).rejects.toMatchObject({ code });
+  },
+);
+
+it.each(["AI_INFER_EMPTY", "AI_INFER_PROTOCOL", "AI_INFER_TOO_LARGE"] as const)(
+  "normalizes legacy post-dispatch %s failure receipts to effect unknown",
+  async (code) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ code, message: "legacy" }, 502)));
+    await expect(aiSettingsAPI.infer({
+      profileId: "llm-test",
+      model: "manual-model-id",
+      endpoint: "https://models.example.test/v1",
+      prompt: "hello",
+      settingsRevision: 1,
+    })).rejects.toMatchObject({ code: "AI_INFER_EFFECT_UNKNOWN" });
+  },
+);

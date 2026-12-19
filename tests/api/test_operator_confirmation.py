@@ -80,3 +80,23 @@ def test_invalid_unicode_operator_identity_does_not_consume_validation():
         validated["validation_id"], confirmed=True, confirmed_by="operator"
     )
     assert receipt["confirmed_by"] == "operator"
+
+
+def test_expected_operator_identity_is_checked_without_consuming_validation():
+    registry = ConfirmationRegistry(limit=2, ttl_ms=1000, clock=lambda: 100)
+    validated = registry.validate(
+        kind="MCP_CONNECT",
+        binding="e" * 64,
+        summary={},
+        expected_confirmed_by="operator-a",
+    )
+    with pytest.raises(DraftError) as mismatch:
+        registry.confirm(
+            validated["validation_id"], confirmed=True, confirmed_by="operator-b"
+        )
+    assert mismatch.value.code == "OPERATOR_CONFIRMATION_MISMATCH"
+
+    receipt = registry.confirm(
+        validated["validation_id"], confirmed=True, confirmed_by="operator-a"
+    )
+    assert receipt["confirmed_by"] == "operator-a"

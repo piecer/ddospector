@@ -151,13 +151,13 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
     <div className="page-stack operations-page runs-page">
       <PageHeader
         eyebrow={t(
-          "Workspace / OFFLINE preparation",
-          "워크스페이스 / OFFLINE 준비",
+          "Workspace / OFFLINE and operator-gated LIVE",
+          "워크스페이스 / OFFLINE 및 운영자 게이트 LIVE",
         )}
         title={t("Runs", "실행")}
         description={t(
-          "Compile captured scenario declarations. Review durable progress without contacting equipment.",
-          "캡처한 시나리오 선언을 정리합니다. 장비에 접속하지 않고 영속 진행 상태를 확인합니다.",
+          "Review OFFLINE history or configure an operator-gated LIVE baseline. No traffic starts from navigation alone.",
+          "OFFLINE 이력을 검토하거나 운영자 게이트 LIVE 기준선을 구성합니다. 화면 이동만으로 트래픽이 시작되지 않습니다.",
         )}
         actions={
           data.capabilities.live_execution ? (
@@ -165,7 +165,7 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
               variant="primary"
               onClick={() => document.getElementById("live-run")?.scrollIntoView()}
             >
-              {t("Start LIVE baseline", "LIVE 기준선 시작")}
+              {t("Configure LIVE baseline", "LIVE 기준선 구성")}
             </Button>
           ) : (
             <LockedAction

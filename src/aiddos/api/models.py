@@ -13,6 +13,7 @@ from .ai_settings import (
     CredentialReference,
     credential_transport_safe,
     current_base_url_safe,
+    current_transport_safe,
 )
 from .catalog import (
     LEGACY_SAFETY_RULES,
@@ -29,7 +30,9 @@ from .validation import (
     Identifier,
     Instructions,
     Name,
+    PersistedEndpoint,
     endpoint_literal,
+    persisted_endpoint_literal,
     unique_ids,
 )
 
@@ -72,11 +75,20 @@ class McpServerInput(ClosedModel):
         return self
 
 
-class McpServer(McpServerInput):
+class McpServer(ClosedModel):
+    name: Name
+    endpoint: PersistedEndpoint
+    transport: Literal["streamable_http", "stdio"]
+    usage_instructions: Instructions
     id: Identifier
     status: Literal["draft"] = "draft"
     tools_count: Literal[0] = 0
     created_at: Timestamp
+
+    @model_validator(mode="after")
+    def endpoint_matches_persisted_transport(self):
+        persisted_endpoint_literal(self.endpoint, self.transport)
+        return self
 
 
 class LocalizedText(ClosedModel):
@@ -222,6 +234,7 @@ class AISettingsInput(ClosedModel):
             raise ValueError("Invalid model profile selection")
         if type(self) is AISettingsInput and any(
             not current_base_url_safe(profile.base_url)
+            or not current_transport_safe(profile.base_url)
             or profile.credential_env and not credential_transport_safe(profile.base_url)
             for profile in self.profiles
         ):
@@ -259,6 +272,13 @@ class AISettingsSnapshot(AISettingsInput):
 
 class ProbeInput(ClosedModel):
     profile_id: AIIdentifier
+    settings_revision: int = Field(ge=0, le=9007199254740991)
+
+
+class InferenceInput(ClosedModel):
+    profile_id: AIIdentifier
+    prompt: str = Field(min_length=1, max_length=4096)
+    settings_revision: int = Field(ge=0, le=9007199254740991)
 
 
 class LegacyDraftState(ClosedModel):

@@ -1,11 +1,13 @@
+import { BOUNDARY_REFUSALS } from "../../lib/effect-refusals";
 import type {
   AISettingsInput,
   AISettingsSnapshot,
+  InferenceDispatch,
   InferenceFailureCode,
   InferenceResult,
   ProbeCapability,
+  ProbeDispatch,
   ProbeFailureCode,
-  ProbeMode,
   ProbeResult,
 } from "./types";
 import {
@@ -125,10 +127,10 @@ export const aiSettingsAPI = {
   save: (input: AISettingsInput, signal?: AbortSignal) =>
     request("PUT", input, signal),
   capability: (signal?: AbortSignal) => probeCapability(signal),
-  probe: (mode: ProbeMode, profileId: string, signal?: AbortSignal) =>
-    probe(mode, profileId, signal),
-  infer: (profileId: string, prompt: string, signal?: AbortSignal) =>
-    infer(profileId, prompt, signal),
+  probe: (dispatch: ProbeDispatch, signal?: AbortSignal) =>
+    probe(dispatch, signal),
+  infer: (dispatch: InferenceDispatch, signal?: AbortSignal) =>
+    infer(dispatch, signal),
 };
 
 export class ProbeFailureError extends Error {
@@ -148,6 +150,16 @@ export class InferenceFailureError extends Error {
     this.code = code;
   }
 }
+
+const INFERENCE_PRE_DISPATCH_CODES = new Set<InferenceFailureCode>([
+  "AI_INFER_NOT_AVAILABLE", "AI_INFER_PROFILE_NOT_FOUND",
+  "AI_INFER_PROFILE_NOT_AUTHORIZED", "AI_PROFILE_ENDPOINT_INVALID",
+  "AI_INFER_INVALID", "AI_INFER_FORMAT_NOT_IMPLEMENTED", "AI_INFER_TIMEOUT",
+  "AI_INFER_UNAVAILABLE", "AI_INFER_RATE_LIMIT_REQUIRED", "AI_INFER_RATE_LIMITED",
+  "AI_OUTBOUND_BUSY", "AI_CREDENTIAL_TRANSPORT_UNSAFE", "AI_CREDENTIAL_UNAVAILABLE",
+  "AI_SETTINGS_CONFLICT", "STATE_CORRUPT", "STATE_UNAVAILABLE", "AI_INFER_REQUEST_TOO_LARGE",
+  ...BOUNDARY_REFUSALS,
+]);
 
 export const PROBE_TIMEOUT_MS = 15_000;
 const probeAbortMessage = "Probe request cancelled.";
@@ -222,34 +234,64 @@ export async function probeCapability(
 }
 
 export async function probe(
-  mode: ProbeMode,
-  profileId: string,
+  dispatch: ProbeDispatch,
   signal?: AbortSignal,
 ): Promise<ProbeResult> {
+  const { mode, profileId, endpoint, settingsRevision } = dispatch;
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(profileId))
     throw new Error("Invalid probe profile reference.");
   const parsed = await actionRequest(
     mode === "connection" ? "ai-settings/test" : "ai-settings/models",
-    JSON.stringify({ profile_id: profileId }),
+    JSON.stringify({ profile_id: profileId, settings_revision: settingsRevision }),
     signal,
   );
-  return parseProbeResult(parsed);
+  try {
+    const result = parseProbeResult(parsed);
+    if (result.probe !== mode || result.endpoint !== endpoint)
+      throw new Error("Probe binding mismatch");
+    return result;
+  } catch {
+    throw new ProbeFailureError("AI_PROBE_PROTOCOL");
+  }
 }
 
 export async function infer(
-  profileId: string,
-  prompt: string,
+  dispatch: InferenceDispatch,
   signal?: AbortSignal,
 ): Promise<InferenceResult> {
+  const { profileId, model, endpoint, prompt, settingsRevision } = dispatch;
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(profileId))
     throw new Error("Invalid inference profile reference.");
-  if (!prompt || prompt.length > 4096)
+  const promptChars = Array.from(prompt);
+  if (
+    !model || !endpoint || !prompt || promptChars.length > 4096 ||
+    promptChars.some((character) => {
+      const code = character.codePointAt(0)!;
+      return code >= 0xd800 && code <= 0xdfff;
+    })
+  )
     throw new Error("Invalid inference prompt.");
-  const parsed = await actionRequest(
-    "ai/inference",
-    JSON.stringify({ profile_id: profileId, prompt }),
-    signal,
-    "inference",
-  );
-  return parseInferenceResult(parsed);
+  let parsed: unknown;
+  try {
+    parsed = await actionRequest(
+      "ai/inference",
+      JSON.stringify({ profile_id: profileId, prompt, settings_revision: settingsRevision }),
+      signal,
+      "inference",
+    );
+  } catch (failure) {
+    if (
+      failure instanceof InferenceFailureError &&
+      INFERENCE_PRE_DISPATCH_CODES.has(failure.code)
+    ) throw failure;
+    throw new InferenceFailureError("AI_INFER_EFFECT_UNKNOWN");
+  }
+  try {
+    const result = parseInferenceResult(parsed);
+    if (result.profile !== profileId || result.model !== model || result.endpoint !== endpoint)
+      throw new Error("Inference binding mismatch");
+    return result;
+  } catch {
+    throw new InferenceFailureError("AI_INFER_EFFECT_UNKNOWN");
+  }
 }

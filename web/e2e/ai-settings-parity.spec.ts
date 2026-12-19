@@ -84,11 +84,11 @@ const corpus = [
     ],
   },
   {
-    id: "unicode-literal-boundaries",
+    id: "unicode-canonical-boundaries",
     profiles: () => [
       profile("한".repeat(119) + "🔬", {
         model: "🧪".repeat(200),
-        base_url: "https://예시.한국/모델",
+        base_url: "https://xn--vv4b11d.xn--3e0b707e/%EB%AA%A8%EB%8D%B8",
       }),
     ],
   },
@@ -200,6 +200,14 @@ test("producer still rejects unsafe endpoints, malformed IP syntax, controls and
 }, info) => {
   const before = await read(request);
   const invalid = [
+    {
+      id: "unicode-literal-needs-transport-canonical-form",
+      profiles: [profile("Invalid", { base_url: "https://예시.한국/모델" })],
+    },
+    {
+      id: "encoded-dot-segment",
+      profiles: [profile("Invalid", { base_url: "https://model.example/a/%2e%2e/v1" })],
+    },
     {
       id: "idna-compatible-dot-current-admission",
       profiles: [

@@ -5,6 +5,7 @@ import re
 from typing import Annotated
 from urllib.parse import urlsplit
 
+import httpx2
 import idna
 from pydantic import AfterValidator, StringConstraints
 
@@ -59,6 +60,34 @@ def current_base_url_safe(value: str) -> bool:
             idna.encode(authority[1], uts46=True, transitional=False)
         )
     except (idna.IDNAError, UnicodeError):
+        return False
+
+
+def transport_canonical_base_url(value: str) -> str:
+    """Require exact equality with the HTTPX URL used by the actual transport."""
+    path = urlsplit(value).path if value else ""
+    if (
+        not value
+        or re.search(r"%(?![0-9A-Fa-f]{2})", value)
+        or re.search(r"(?:^|/)(?:(?:\.|%2e)){1,2}(?:/|$)", path, re.IGNORECASE)
+    ):
+        raise ValueError("Invalid transport endpoint")
+    try:
+        canonical = str(httpx2.URL(value))
+    except httpx2.InvalidURL:
+        raise ValueError("Invalid transport endpoint") from None
+    if canonical != value:
+        raise ValueError("Endpoint must be transport-canonical")
+    return value
+
+
+def current_transport_safe(value: str) -> bool:
+    if not value:
+        return True
+    try:
+        transport_canonical_base_url(value)
+        return True
+    except ValueError:
         return False
 
 

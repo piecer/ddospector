@@ -8,11 +8,15 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { api } from "../../lib/api";
+import { effectJournal } from "../../lib/effect-journal";
 import type { McpServer, PageProps } from "../../lib/contracts";
 import { workspaceFixture } from "../../test/fixtures";
 import { McpServersPage } from "./index";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  effectJournal.resetForTest();
+});
 function props(overrides: Partial<PageProps> = {}): PageProps {
   return {
     data: workspaceFixture(),
@@ -48,6 +52,259 @@ function enterServer() {
 }
 
 describe("McpServersPage", () => {
+  it.each([
+    ["mcp-connect", "MCP_CONNECT_EFFECT_UNKNOWN"],
+    ["mcp-tool", "MCP_TOOL_EFFECT_UNKNOWN"],
+  ] as const)("fences every MCP effect workflow after remount for %s", async (kind, code) => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    await expect(effectJournal.dispatch(kind, { kind }, async () => {
+      throw new Error(code);
+    })).rejects.toThrow(code);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(<McpServersPage {...props({ data })} />);
+    expect(screen.getByText(/MCP connection or tool outcome is uncertain/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    expect(screen.getByRole("button", { name: "Validate connection" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("defaults to a guided connection decision and keeps JSON in advanced mode", () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    render(<McpServersPage {...props({ data })} />);
+
+    expect(screen.getByRole("button", { name: "Guided decision" })).toBeVisible();
+    expect(screen.queryByLabelText("Operator decision document")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    expect(screen.getByText("Decision generated from the selected draft")).toBeVisible();
+    expect(screen.getAllByText(server.endpoint)).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Validate connection" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Raw JSON" }));
+    expect(screen.getByLabelText("Operator decision document")).toBeVisible();
+  });
+
+  it("accepts 64 astral operator scalars in the actual input", () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    render(<McpServersPage {...props({ data })} />);
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    fireEvent.change(screen.getByLabelText("Operator name"), {
+      target: { value: "🌍".repeat(64) },
+    });
+    expect(screen.getByLabelText("Operator name")).toHaveValue("🌍".repeat(64));
+    expect(screen.getByRole("button", { name: "Validate connection" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Operator name"), {
+      target: { value: "🌍".repeat(65) },
+    });
+    expect(screen.getByRole("button", { name: "Validate connection" })).toBeDisabled();
+  });
+
+  it("discards a late connection validation after the operator identity changes", async () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    let release!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    const fetch = vi.fn().mockReturnValueOnce(pending);
+    vi.stubGlobal("fetch", fetch);
+    render(<McpServersPage {...props({ data })} />);
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
+    fireEvent.change(screen.getByLabelText("Operator name"), {
+      target: { value: "other-operator" },
+    });
+    release(new Response(JSON.stringify({
+      status: "VALIDATED",
+      validation_id: "00000000-0000-4000-8000-000000000001",
+      kind: "MCP_CONNECT",
+      summary: {
+        server_id: server.id,
+        endpoint: server.endpoint,
+        discovery_only: true,
+        requests_planned: 3,
+      },
+      expires_unix_ms: Date.now() + 60000,
+      confirmation_required: true,
+    }), { status: 200 }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Validate connection" })).toBeEnabled());
+    expect(screen.queryByText("Validation passed · confirmation required")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm and connect" })).toBeDisabled();
+  });
+
+  it("retires a single-use connection confirmation before an effect request can fail", async () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "VALIDATED",
+        validation_id: "00000000-0000-4000-8000-000000000001",
+        kind: "MCP_CONNECT",
+        summary: {
+          server_id: server.id,
+          endpoint: server.endpoint,
+          discovery_only: true,
+          requests_planned: 3,
+        },
+        expires_unix_ms: Date.now() + 60000,
+        confirmation_required: true,
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "CONFIRMED",
+        kind: "MCP_CONNECT",
+        confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
+        confirmed_by: "operator",
+        expires_unix_ms: Date.now() + 60000,
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: "MCP_UNAVAILABLE",
+        message: "unavailable",
+      }), { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<McpServersPage {...props({ data })} />);
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
+    await screen.findByText("Validation passed · confirmation required");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and connect" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("MCP_UNAVAILABLE");
+    expect(screen.queryByText("Validation passed · confirmation required")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm and connect" })).toBeDisabled();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("retires connection validation before a malformed confirmation response", async () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "VALIDATED",
+        validation_id: "00000000-0000-4000-8000-000000000001",
+        kind: "MCP_CONNECT",
+        summary: {
+          server_id: server.id,
+          endpoint: server.endpoint,
+          discovery_only: true,
+          requests_planned: 3,
+        },
+        expires_unix_ms: Date.now() + 60000,
+        confirmation_required: true,
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "BROKEN" })));
+    vi.stubGlobal("fetch", fetch);
+    render(<McpServersPage {...props({ data })} />);
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
+    await screen.findByText("Validation passed · confirmation required");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and connect" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid operator confirmation response");
+    expect(screen.queryByText("Validation passed · confirmation required")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm and connect" })).toBeDisabled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not dispatch a connection after confirmation resolves on an unmounted page", async () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    let release!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "VALIDATED",
+        validation_id: "00000000-0000-4000-8000-000000000001",
+        kind: "MCP_CONNECT",
+        summary: {
+          server_id: server.id, endpoint: server.endpoint,
+          discovery_only: true, requests_planned: 3,
+        },
+        expires_unix_ms: Date.now() + 60000,
+        confirmation_required: true,
+      })))
+      .mockReturnValueOnce(pending);
+    vi.stubGlobal("fetch", fetch);
+    const view = render(<McpServersPage {...props({ data })} />);
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
+    await screen.findByText("Validation passed · confirmation required");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and connect" }));
+    view.unmount();
+    release(new Response(JSON.stringify({
+      status: "CONFIRMED", kind: "MCP_CONNECT",
+      confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
+      confirmed_by: "operator", expires_unix_ms: Date.now() + 60000,
+    })));
+    await Promise.resolve();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a dispatched connection terminal receipt after the page unmounts", async () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, { mcp_connect: true });
+    data.mcp_servers = [server];
+    let release!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "VALIDATED", validation_id: "00000000-0000-4000-8000-000000000001",
+        kind: "MCP_CONNECT", summary: {
+          server_id: server.id, endpoint: server.endpoint,
+          discovery_only: true, requests_planned: 3,
+        }, expires_unix_ms: Date.now() + 60000, confirmation_required: true,
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "CONFIRMED", kind: "MCP_CONNECT",
+        confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
+        confirmed_by: "operator", expires_unix_ms: Date.now() + 60000,
+      })))
+      .mockReturnValueOnce(pending);
+    vi.stubGlobal("fetch", fetch);
+    const view = render(<McpServersPage {...props({ data })} />);
+    fireEvent.change(screen.getByLabelText("Server to connect"), {
+      target: { value: server.id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
+    await screen.findByText("Validation passed · confirmation required");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and connect" }));
+    await waitFor(() => expect(effectJournal.snapshot()["mcp-connect"]?.status).toBe("pending"));
+    view.unmount();
+    release(new Response(JSON.stringify({
+      status: "CONNECTED", endpoint: server.endpoint,
+      server_info: { name: "observer", version: "1" }, tools_discovered: 0,
+      tool_names: [], tools: [], requests_made: 3, session: null,
+      source: "ACTUAL_SERVER_RESPONSE", authority: "OPERATOR_CONFIRMED_CONNECTION",
+      device_control: "NOT_IMPLEMENTED",
+    })));
+    await waitFor(() => expect(effectJournal.snapshot()["mcp-connect"]).toMatchObject({
+      status: "success", snapshot: { kind: "MCP_CONNECT" },
+    }));
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     "",
     "ftp://mcp.test",
@@ -260,15 +517,8 @@ describe("McpServersPage", () => {
     const data = workspaceFixture();
     Object.assign(data.capabilities, { mcp_connect: true });
     data.mcp_servers = [server];
-    const decision = {
-      schema_version: 1,
-      kind: "MCP_CONNECT",
-      server_id: server.id,
-      endpoint: server.endpoint,
-      confirmed_by: "operator-1",
-      confirmed_unix_ms: 1770000000000,
-      discovery_only: true,
-    };
+    let releaseToolCall!: (value: Response) => void;
+    const pendingToolCall = new Promise<Response>((resolve) => { releaseToolCall = resolve; });
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         status: "VALIDATED",
@@ -287,7 +537,7 @@ describe("McpServersPage", () => {
         status: "CONFIRMED",
         kind: "MCP_CONNECT",
         confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
-        confirmed_by: "operator",
+        confirmed_by: "operator-1",
         expires_unix_ms: 1770000300000,
       })))
       .mockResolvedValueOnce(new Response(
@@ -297,6 +547,10 @@ describe("McpServersPage", () => {
           server_info: { name: "fixture-observer", version: "1.0.0" },
           tools_discovered: 1,
           tool_names: ["read_counter"],
+          tools: [{
+            name: "read_counter",
+            input_schema: { type: "object", properties: {}, additionalProperties: false },
+          }],
           requests_made: 3,
           session: "session-fixture",
           source: "ACTUAL_SERVER_RESPONSE",
@@ -323,29 +577,23 @@ describe("McpServersPage", () => {
         status: "CONFIRMED",
         kind: "MCP_TOOL_CALL",
         confirmation_token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
-        confirmed_by: "operator",
+        confirmed_by: "operator-1",
         expires_unix_ms: 1770000300000,
       })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        status: "CALLED",
-        endpoint: server.endpoint,
-        tool_name: "read_counter",
-        result: { content: [{ type: "text", text: "counter=0" }], isError: false },
-        requests_made: 4,
-        source: "ACTUAL_SERVER_RESPONSE",
-        authority: "OPERATOR_CONFIRMED_TOOL_CALL",
-        device_control: "OPERATOR_CONFIRMED",
-      })));
+      .mockReturnValueOnce(pendingToolCall);
     vi.stubGlobal("fetch", fetch);
     render(<McpServersPage {...props({ data })} />);
     fireEvent.change(screen.getByLabelText("Server to connect"), {
       target: { value: server.id },
     });
-    fireEvent.change(screen.getByLabelText("Operator decision document"), {
-      target: { value: JSON.stringify(decision) },
+    fireEvent.change(screen.getByLabelText("Operator name"), {
+      target: { value: "operator-1" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Validate connection" }));
     expect(await screen.findByText("Validation passed · confirmation required")).toBeVisible();
+    expect(screen.getByText("Handshake and tool discovery only")).toBeVisible();
+    expect(screen.getByText("Advanced · exact decision summary").closest("details"))
+      .not.toHaveAttribute("open");
     fireEvent.click(screen.getByRole("button", { name: "Confirm and connect" }));
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Connected to fixture-observer",
@@ -356,25 +604,48 @@ describe("McpServersPage", () => {
       `/api/v1/mcp/servers/${server.id}/validate`,
       expect.objectContaining({ method: "POST" }),
     );
-    expect(fetch).toHaveBeenNthCalledWith(
-      3,
-      `/api/v1/mcp/servers/${server.id}/connect`,
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          server_id: server.id,
-          decision,
-          confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
-        }),
-      }),
-    );
+    const connectBody = JSON.parse((fetch.mock.calls[2][1] as RequestInit).body as string);
+    expect(connectBody).toMatchObject({
+      server_id: server.id,
+      decision: {
+        schema_version: 1,
+        kind: "MCP_CONNECT",
+        server_id: server.id,
+        endpoint: server.endpoint,
+        confirmed_by: "operator-1",
+        discovery_only: true,
+      },
+      confirmation_token: "abcdefghijklmnopqrstuvwxyz0123456789_-",
+    });
+    expect(connectBody.decision.confirmed_unix_ms).toEqual(expect.any(Number));
     fireEvent.change(screen.getByLabelText("Tool"), {
       target: { value: "read_counter" },
     });
+    expect(screen.getByText("Advertised input contract")).toBeVisible();
+    expect(screen.getByText(/additionalProperties/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Validate tool call" }));
     expect(await screen.findByText("Tool call validated · confirmation required")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Confirm and call tool" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(6));
+    expect(screen.getByLabelText("Server to connect")).toBeDisabled();
+    expect(screen.getByLabelText("Operator name")).toBeDisabled();
+    expect(screen.getByLabelText("Tool")).toBeDisabled();
+    expect(screen.getByLabelText("Tool arguments JSON")).toBeDisabled();
+    releaseToolCall(new Response(JSON.stringify({
+        status: "CALLED",
+        endpoint: server.endpoint,
+        tool_name: "read_counter",
+        result: { content: [{ type: "text", text: "counter=0" }], isError: false },
+        requests_made: 4,
+        source: "ACTUAL_SERVER_RESPONSE",
+        authority: "OPERATOR_CONFIRMED_TOOL_CALL",
+        device_control: "OPERATOR_CONFIRMED",
+      })));
     expect(await screen.findByText("Actual tool result")).toBeVisible();
+    expect(effectJournal.snapshot()["mcp-tool"]).toMatchObject({
+      status: "success",
+      snapshot: { kind: "MCP_TOOL_CALL" },
+    });
     const result = screen.getByRole("group", { name: "Actual tool result" });
     expect(within(result).getByText("Endpoint")).toBeVisible();
     expect(within(result).getByText(server.endpoint)).toBeVisible();

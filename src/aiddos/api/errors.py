@@ -88,6 +88,10 @@ ERRORS = {
         "AI connection tests and model discovery are unavailable in this draft workspace.",
     ),
     "AI_PROFILE_NOT_FOUND": (404, "No such model profile."),
+    "AI_PROFILE_ENDPOINT_INVALID": (
+        409,
+        "The stored model endpoint is not transport-canonical; review and save it again.",
+    ),
     "AI_CREDENTIAL_UNAVAILABLE": (
         503,
         "The named credential reference is not available in the process environment.",
@@ -155,9 +159,18 @@ ERRORS = {
     "AUTHORITY_NOT_YET_VALID": (409, "LIVE authority is not valid yet."),
     "EXPIRED": (409, "The confirmed execution authority has expired."),
     "LIVE_STATE_UNAVAILABLE": (503, "LIVE state storage is unavailable or not owner-only."),
+    "LIVE_STATE_IDENTITY_UNSAFE": (
+        503,
+        "LIVE state identity cannot be represented safely by the browser and was retired.",
+    ),
     "LIVE_STATE_COMMIT_UNCERTAIN": (
         503,
         "LIVE state preparation failed and cleanup could not be confirmed.",
+    ),
+    "LIVE_EFFECT_UNKNOWN": (
+        503,
+        "The confirmed LIVE operation may have taken effect. Do not retry automatically; "
+        "reconcile the target and retained state first.",
     ),
     "AGENT_EXECUTION_NOT_AVAILABLE": (
         409,
@@ -184,6 +197,11 @@ ERRORS = {
     "MCP_TOOL_CALL_INVALID": (422, "Invalid MCP tool-call decision or arguments."),
     "MCP_TOOL_NOT_FOUND": (404, "The confirmed MCP tool was not advertised by the server."),
     "MCP_TOOL_RESULT_ERROR": (502, "The MCP tool reported an execution error."),
+    "MCP_CONNECT_EFFECT_UNKNOWN": (
+        503,
+        "The MCP connection may have created a peer session but no complete result was "
+        "received; do not retry automatically.",
+    ),
     "MCP_TOOL_EFFECT_UNKNOWN": (
         503,
         "The MCP tool request may have reached the device but no complete result was "
@@ -224,6 +242,11 @@ ERRORS = {
     "AI_INFER_TOO_LARGE": (413, "The model response exceeds the 65536-byte limit."),
     "AI_INFER_TIMEOUT": (504, "The model request exceeded its time limit."),
     "AI_INFER_UNAVAILABLE": (502, "The model request failed."),
+    "AI_INFER_EFFECT_UNKNOWN": (
+        503,
+        "The model request may have reached the provider. Do not retry automatically; "
+        "reconcile usage first.",
+    ),
 }
 
 

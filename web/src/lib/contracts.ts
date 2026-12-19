@@ -66,6 +66,7 @@ export type McpConnectResult = {
   server_info: { name: string; version: string };
   tools_discovered: number;
   tool_names: string[];
+  tools: { name: string; input_schema: Record<string, unknown> }[];
   requests_made: 3;
   session: string | null;
   source: "ACTUAL_SERVER_RESPONSE";
