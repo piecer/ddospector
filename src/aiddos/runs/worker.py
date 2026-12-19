@@ -18,7 +18,7 @@ from aiddos.startup import startup_setting
 from . import offline, schema, transitions
 from .config import driver, parameters
 from .contracts import identifier
-from .worker_connection import ConnectionOwner, Stopping, classify, diagnostic
+from .worker_connection import ConnectionOwner, Stopping, classify, classify_supervised, diagnostic
 
 
 class ControlRequested(Exception):
@@ -256,10 +256,10 @@ async def run(*, run_id=None):
             except (Stopping, Watchdog):
                 raise
             except Exception as error:
-                primary = classify(error, owner)
                 if run_id is not None:
-                    await dispose(owner, primary=primary)
+                    await dispose(owner, primary=classify_supervised(error, owner))
                     return 75
+                primary = classify(error, owner)
                 if primary == "COMMIT_UNCERTAIN":
                     reconcile_id = owner.affected
                 owned = None

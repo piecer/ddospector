@@ -5,9 +5,38 @@ import fcntl
 import os
 import sys
 
+import psycopg
 import pytest
 
 from aiddos.runs import worker
+from aiddos.runs.worker_connection import ConnectionOwner, classify, classify_supervised
+
+
+@pytest.mark.parametrize("state,before", [
+    ("08007", "CONNECTION_FAILURE"), ("40003", "REPOSITORY_UNEXPECTED"),
+    ("08006", "CONNECTION_FAILURE"), ("57P01", "CONNECTION_FAILURE"),
+    ("57P02", "REPOSITORY_UNEXPECTED"), ("57P04", "REPOSITORY_UNEXPECTED"),
+    ("57P05", "REPOSITORY_UNEXPECTED"), ("08P01", "CONNECTION_FAILURE"),
+])
+def test_ambiguous_driver_error_requires_a_commit_attempt(state, before):
+    owner = ConnectionOwner()
+    error = psycopg.errors.lookup(state)("fixture")
+    assert classify_supervised(error, owner) == classify(error, owner) == before
+    owner.commit_issued = True
+    assert classify_supervised(error, owner) == "COMMIT_UNCERTAIN"
+    assert classify(error, owner) == before
+
+
+@pytest.mark.parametrize("state,expected", [
+    ("55P03", "LOCK_NOT_AVAILABLE"), ("40P01", "DEADLOCK_DETECTED"),
+    ("40001", "SERIALIZATION_FAILURE"), ("57014", "QUERY_CANCELED"),
+    ("23505", "REPOSITORY_UNEXPECTED"),
+])
+def test_definitive_abort_does_not_become_uncertain(state, expected):
+    owner = ConnectionOwner()
+    owner.commit_issued = True
+    error = psycopg.errors.lookup(state)("fixture")
+    assert classify_supervised(error, owner) == classify(error, owner) == expected
 
 
 @pytest.mark.parametrize("value", ["not-an-id", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", ""])
@@ -133,6 +162,38 @@ def test_non_success_never_claims_again(monkeypatch, coordinator_model, stopped_
     assert asyncio.run(worker.run(run_id="b81c0a84-4c4a-441f-a969-afd548e700d0")) == 1
     assert calls.count("claim") == 1
     assert coordinator_model == ["connect"]
+
+
+@pytest.mark.parametrize("state", ["40003", "57P02", "57P04", "57P05"])
+@pytest.mark.parametrize("selected", [False, True], ids=["daemon", "supervised"])
+def test_claim_commit_diagnostic_never_enables_reconnect(
+    monkeypatch, coordinator_model, capfd, state, selected,
+):
+    import json
+
+    run_id = "b81c0a84-4c4a-441f-a969-afd548e700d0"
+
+    async def recover(owner):
+        coordinator_model.append("recover")
+
+    async def fail_commit():
+        raise psycopg.errors.lookup(state)("injected at claim commit")
+
+    async def claim(owner, **kwargs):
+        coordinator_model.append(("claim", kwargs))
+        if coordinator_model.count("connect") != 1:
+            raise RuntimeError("unexpected extra connection")
+        owner.affected = run_id
+        await owner.call(fail_commit, commit=True)
+
+    monkeypatch.setattr(worker.transitions, "recover", recover)
+    monkeypatch.setattr(worker.transitions, "claim", claim)
+    assert asyncio.run(worker.run(run_id=run_id if selected else None)) == 75
+    expected = ["connect"] if selected else ["connect", "recover"]
+    assert coordinator_model == [*expected, ("claim", {"run_id": run_id} if selected else {})]
+    diagnostic = json.loads(capfd.readouterr().err)
+    assert diagnostic["phase"] == "CLAIM" and diagnostic["outcome"] == "EXIT75"
+    assert diagnostic["primary"] == ("COMMIT_UNCERTAIN" if selected else "REPOSITORY_UNEXPECTED")
 
 
 def test_repository_error_exits_without_reconnect(monkeypatch, coordinator_model):

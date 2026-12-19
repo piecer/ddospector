@@ -136,6 +136,17 @@ def classify(error, owner):
     return "REPOSITORY_UNEXPECTED"
 
 
+def classify_supervised(error, owner):
+    # Only a supervised exit uses this diagnostic. The daemon uses classify()
+    # to decide whether to reconnect and must keep its original retry policy.
+    sqlstate = getattr(error, "sqlstate", None)
+    if owner.commit_issued and isinstance(sqlstate, str) and (
+        sqlstate.startswith("08") or sqlstate in {"40003", "57P01", "57P02", "57P04", "57P05"}
+    ):
+        return "COMMIT_UNCERTAIN"
+    return classify(error, owner)
+
+
 def diagnostic(owner, primary, work, outcome):
     value = {
         "schema_version": 1,

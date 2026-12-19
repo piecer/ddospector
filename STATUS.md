@@ -217,7 +217,13 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
-## 2026-12-19 · guided operator workflow release candidate
+## M1-3 · 감독형 OFFLINE 취소·완료 경합
+
+- [운영자 확인 절차](docs/PHASE1_WORKER.md#m1-3-when-cancellation-races-completion): 결과 불명은 실패나 롤백을 뜻하지 않는다. Run·원래 요청 ID와 이벤트를 대조한다. 승인 없는 자동 재시도는 하지 않는다.
+- 감독형 `--run-id` 종료 진단과 기존 데몬 재접속 정책을 분리했다. 격리 PostgreSQL에서 취소와 완료의 잠금 경합 11개를 확인했다. 성공 5개·취소 6개 모두 종료 이벤트는 한 번뿐이었다. 미결 취소 2개는 임대 만료 전 해소가 거절됐고 만료 후 운영자 명령으로 해소했다.
+- 정상 응답 증거는 `normal-wire-20261219-m1-3-final1`(schema 3, 255920 bytes, SHA-256 `d52cbbe883066f5e1966fdc45505499c2b58fc4e8eb4e27c23a18061017e8bcf`)이다. 경합 시험과 별개다. 아래 PR #7의 캡처는 당시 소스의 기록이다. 자세한 내용은 `docs/NORMAL_WIRE_VERIFICATION.md`를 참조한다.
+
+## 2026-12-19 · guided operator workflow (PR #7 병합 당시 기록)
 
 - LIVE 준비 상태 폐기와 실행, MCP 연결과 도구 호출은 각각 관련 작업 사이에 중복 실행을 차단하고 이력은 별도로 보존한다. 요청 처리 전의 명시적 거절과 결과 불명을 구분하며, 준비 상태 폐기 도중 화면을 떠나면 교체 요청을 시작하지 않는다.
 - `normal-wire-20261219-guided-final1`에서 115개 소스 항목을 확인하고 실제 PostgreSQL/worker 캡처를 원본 기록으로 재구성했다. 51개 사례(실제 응답 12개, 기존 거절 사례 39개)가 담긴 결과를 바이트 변경 없이 반영했다. 이 검증은 전체 릴리스 검증이나 운영 대상 실행 승인을 대체하지 않는다. 세부 근거는 `docs/NORMAL_WIRE_VERIFICATION.md`에 있다.
@@ -233,8 +239,8 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## 다음
 
-1. guided operator workflow PR을 생성하고 required check 2개 및 branch protection 연속성을 확인한다.
-2. `PLAN.md` §9 결정 사항(M2 오프라인 실측 평가 우선 여부, 배포 범위, Lab 사양)을 확정한 뒤 M2-1 판정 체계 계약을 시작한다.
+1. M1-4에서 고착된 OFFLINE Run을 운영자가 확인하고 해소한 뒤 새 Run이 진행되는지 E2E로 확인한다. 기존 Run 삭제나 자동 재실행으로 대체하지 않는다.
+2. M2-1 오프라인 증거 판정 계약은 초안이다. 실측 판정 구현 전에 선행 단계 수용과 평가 자료·배포 범위·Lab 사양에 대한 운영자 결정을 확인한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
 ## M0 체크리스트

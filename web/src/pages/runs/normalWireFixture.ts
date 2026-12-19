@@ -13,12 +13,12 @@ assert.equal(createHash("sha256").update(p0a).digest("hex"),
   "04fa85bd80ea052efb35c1fea781fe8dac01095da36addbc95fc1bca947877d2");
 const bytes = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wire-current.json"));
 // Genuine fresh portable capture (2026-12-19, evidence label
-// normal-wire-20261219-guided-final1) promoted byte-identically; the tooling
-// provenance gate replays this same logical projection without host paths.
-// Pre-promotion recorded value (guided-final3 fixture) was
-// e4f22b8b74ac500e95a3f4f397c4d2681f00773e852a96587d85d01f0071a9ed.
+// normal-wire-20261219-m1-3-final1) promoted byte-identically (255920 bytes);
+// the tooling gate replays this same logical projection without host paths.
+// Pre-promotion recorded value (guided-final1 fixture) was
+// 9ebea3beafb1157144c8f3f0d4b2ea6fde6c742fa2e6ddd688addad8e52cc217.
 assert.equal(createHash("sha256").update(bytes).digest("hex"),
-  "9ebea3beafb1157144c8f3f0d4b2ea6fde6c742fa2e6ddd688addad8e52cc217");
+  "d52cbbe883066f5e1966fdc45505499c2b58fc4e8eb4e27c23a18061017e8bcf");
 const paths = ["pyproject.toml", "uv.lock", "tests/api/scenario_producer.py",
   "tests/runs/phase1_probe.py", "tools/s02_harness.py", "tools/s02_web_probe.py",
   "tools/normal_wire.py", "tools/normal_wire_observer/sitecustomize.py"];
