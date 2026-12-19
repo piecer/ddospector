@@ -64,6 +64,32 @@ describe("honest initial overview", () => {
     expect(screen.getByTestId("target-count")).toHaveTextContent("1");
     expect(screen.getByText("구성도 · 실시간 계측 아님")).toBeInTheDocument();
   });
+  it("turns capability flags into clear next actions instead of claiming readiness", async () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, {
+      live_execution: true,
+      mcp_connect: true,
+      llm_inference: true,
+    });
+    const navigate = vi.fn();
+    render(
+      <OverviewPage
+        data={data}
+        locale="en"
+        navigate={navigate}
+        refresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Operational readiness" })).toBeVisible();
+    expect(screen.getAllByText("Available · setup required")).toHaveLength(3);
+    await userEvent.click(screen.getByRole("button", { name: "Open guided LIVE setup" }));
+    expect(navigate).toHaveBeenCalledWith("runs");
+    await userEvent.click(screen.getByRole("button", { name: "Add MCP server" }));
+    expect(navigate).toHaveBeenCalledWith("mcp-servers");
+    await userEvent.click(screen.getByRole("button", { name: "Configure AI profile" }));
+    expect(navigate).toHaveBeenCalledWith("ai-settings");
+  });
   it("shows the newest actual audit events when the producer returns oldest first", () => {
     const data = workspaceFixture();
     data.audit = Array.from({ length: 6 }, (_, i) => ({

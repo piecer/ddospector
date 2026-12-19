@@ -87,6 +87,23 @@ describe("SettingsPage", () => {
     expect(screen.getByText(/실제 모델 응답/)).toBeVisible();
   });
 
+  it("links admitted capabilities to their guided configuration pages", () => {
+    const data = workspaceFixture();
+    Object.assign(data.capabilities, {
+      live_execution: true,
+      mcp_connect: true,
+      llm_inference: true,
+    });
+    const page = props({ data });
+    render(<SettingsPage {...page} />);
+    fireEvent.click(screen.getByRole("button", { name: "Configure LIVE" }));
+    expect(page.navigate).toHaveBeenCalledWith("runs");
+    fireEvent.click(screen.getByRole("button", { name: "Add MCP server" }));
+    expect(page.navigate).toHaveBeenCalledWith("mcp-servers");
+    fireEvent.click(screen.getByRole("button", { name: "Configure AI" }));
+    expect(page.navigate).toHaveBeenCalledWith("ai-settings");
+  });
+
   it("refreshes actual workspace state and reports failures without success claims", async () => {
     const refresh = vi
       .fn()

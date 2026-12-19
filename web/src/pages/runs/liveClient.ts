@@ -1,6 +1,8 @@
 import { digest as canonicalDigest } from "../scenarios/json";
 import type { OperatorConfirmation, OperatorValidation } from "../../lib/contracts";
 import { parseOperatorConfirmation, parseOperatorValidation } from "../../lib/operator-wire";
+import { LIVE_EXECUTION_REFUSALS, LIVE_RETIREMENT_REFUSALS } from "../../lib/effect-refusals";
+import { encodeOperatorIdentity } from "../../lib/operator-identity";
 
 export type LivePrepared = {
   status: "PREPARED";
@@ -101,6 +103,72 @@ function validVerdictPlan(value: unknown): boolean {
     value.kind === "DETERMINISTIC_VERDICT_PLAN" &&
     value.enabled === true &&
     value.scope === "SERVICE_PROBE_ONLY";
+}
+
+function validSite(value: unknown): value is Record<string, unknown> {
+  return record(value) && exact(value, ["site_id", "dut_id", "sink_id", "isolation_ref"]) &&
+    Object.values(value).every((item) => typeof item === "string" && item.length > 0);
+}
+
+function validReviewBudget(value: unknown): value is Record<string, unknown> {
+  return record(value) && exact(value, [
+    "max_attempts", "min_interval_ms", "concurrency", "request_timeout_ms",
+    "overall_timeout_ms", "retries",
+  ]) && Object.values(value).every(integer);
+}
+
+function validReviewRequest(value: unknown): value is Record<string, unknown> {
+  if (!record(value) || !exact(value, [
+    "state_ref", "profile", "gate", "authority", "site_binding", "policy",
+    "instrument_acceptance", "test_load_plan", "verdict_plan",
+  ])) return false;
+  const profile = value.profile;
+  const gate = value.gate;
+  const authority = value.authority;
+  const instrument = value.instrument_acceptance;
+  if (!record(profile) || !exact(profile, ["schema_version", "kind", "target", "source", "budget", "expected"]) ||
+    !record(profile.target) || !exact(profile.target, [
+      "connect_ipv4", "port", "scheme", "http_host", "path", "ca_file",
+    ]) ||
+    !record(profile.source) || !exact(profile.source, ["bind_ipv4", "interface"]) ||
+    !validReviewBudget(profile.budget) ||
+    !record(profile.expected) || !exact(profile.expected, ["http_status", "body_sha256"]) ||
+    typeof value.state_ref !== "string" || !value.state_ref ||
+    typeof profile.target.connect_ipv4 !== "string" || !integer(profile.target.port) ||
+    typeof profile.target.scheme !== "string" || typeof profile.target.http_host !== "string" ||
+    typeof profile.target.path !== "string" ||
+    !(profile.target.ca_file === null || typeof profile.target.ca_file === "string") ||
+    !(profile.source.bind_ipv4 === null || typeof profile.source.bind_ipv4 === "string") ||
+    !(profile.source.interface === null || typeof profile.source.interface === "string") ||
+    !integer(profile.expected.http_status) ||
+    !(profile.expected.body_sha256 === null || digest(profile.expected.body_sha256)) ||
+    !validSite(value.site_binding)) return false;
+  if (!record(gate) || !exact(gate, [
+    "schema_version", "kind", "m3_accepted", "m5_passed", "decision_ref",
+    "decided_unix_ms", "site", "owned_targets", "approved_total_requests", "stage_order",
+  ]) || !validSite(gate.site) || gate.m3_accepted !== true ||
+    !Array.isArray(gate.m5_passed) || !gate.m5_passed.every((item) => typeof item === "string") ||
+    typeof gate.decision_ref !== "string" || !integer(gate.decided_unix_ms) ||
+    !Array.isArray(gate.owned_targets) || !gate.owned_targets.every((item) => typeof item === "string") ||
+    !integer(gate.approved_total_requests) ||
+    !Array.isArray(gate.stage_order) || !gate.stage_order.every((item) => typeof item === "string")) return false;
+  if (!record(authority) || !exact(authority, [
+    "schema_version", "scope", "profile_sha256", "site", "owner",
+    "not_before_unix_ms", "expires_unix_ms", "budget",
+  ]) || !digest(authority.profile_sha256) || !validSite(authority.site) ||
+    !record(authority.owner) || !exact(authority.owner, ["state_directory", "st_dev", "st_ino"]) ||
+    typeof authority.owner.state_directory !== "string" ||
+    !integer(authority.owner.st_dev) || !integer(authority.owner.st_ino) ||
+    !integer(authority.not_before_unix_ms) || !integer(authority.expires_unix_ms) ||
+    !validReviewBudget(authority.budget) || !policySupported(value.policy)) return false;
+  if (instrument !== null && (!record(instrument) || !exact(instrument, [
+    "schema_version", "kind", "site", "instrument_ref", "accepted_by",
+    "accepted_unix_ms", "test_load_allowed",
+  ]) || !validSite(instrument.site) || typeof instrument.instrument_ref !== "string" ||
+    typeof instrument.accepted_by !== "string" || !integer(instrument.accepted_unix_ms) ||
+    instrument.test_load_allowed !== true)) return false;
+  return (value.test_load_plan === null || validTestLoadPlan(value.test_load_plan)) &&
+    (value.verdict_plan === null || validVerdictPlan(value.verdict_plan));
 }
 
 function parsePrepared(value: unknown, expectedProfile: string): LivePrepared {
@@ -588,17 +656,102 @@ async function post(path: string, body: unknown, method = "POST"): Promise<unkno
   return value;
 }
 
-async function parseLiveValidation(value: unknown, request: object): Promise<OperatorValidation> {
+async function postEffect<T>(
+  path: string,
+  body: unknown,
+  parse: (value: unknown) => T,
+): Promise<T> {
+  const unknown = () => new Error("LIVE_EFFECT_UNKNOWN");
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      cache: "no-store",
+      redirect: "error",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw unknown();
+  }
+  let value: unknown;
+  try {
+    value = await response.json();
+  } catch {
+    throw unknown();
+  }
+  if (!response.ok) {
+    const code = record(value) && typeof value.code === "string"
+      ? value.code
+      : "LIVE_REQUEST_FAILED";
+    if (LIVE_EXECUTION_REFUSALS.has(code)) throw new Error(code);
+    throw unknown();
+  }
+  try {
+    return parse(value);
+  } catch {
+    throw unknown();
+  }
+}
+
+async function discardEffect(prepared: LivePrepared): Promise<void> {
+  const uncertain = () => new Error("RETIREMENT_UNCERTAIN");
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/v1/live/preflight/${encodeURIComponent(prepared.state_ref)}`,
+      {
+        method: "DELETE",
+        cache: "no-store",
+        redirect: "error",
+        credentials: "same-origin",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          state_ref: prepared.state_ref,
+          st_dev: prepared.st_dev,
+          st_ino: prepared.st_ino,
+        }),
+      },
+    );
+  } catch {
+    throw uncertain();
+  }
+  let value: unknown;
+  try {
+    value = await response.json();
+  } catch {
+    throw uncertain();
+  }
+  if (!response.ok) {
+    const code = record(value) && typeof value.code === "string"
+      ? value.code
+      : "LIVE_REQUEST_FAILED";
+    if (LIVE_RETIREMENT_REFUSALS.has(code)) throw new Error(code);
+    throw uncertain();
+  }
+  if (
+    !record(value) || !exact(value, ["status", "state_ref"]) ||
+    value.status !== "DISCARDED" || value.state_ref !== prepared.state_ref
+  ) throw uncertain();
+}
+
+async function parseLiveValidation(
+  value: unknown,
+  request: object,
+  confirmedBy: string,
+): Promise<OperatorValidation> {
   const parsed = parseOperatorValidation(value);
   if (parsed.kind !== "LIVE_EXECUTE" || !record(parsed.summary) ||
-    !exact(parsed.summary, ["request", "request_plan"]) ||
+    !exact(parsed.summary, ["confirmed_by", "request", "request_plan"]) ||
+    parsed.summary.confirmed_by !== confirmedBy ||
     !record(parsed.summary.request) || !record(parsed.summary.request_plan) ||
     !exact(parsed.summary.request_plan, [
       "baseline_attempts_reserved", "test_load_requests", "approved_total_requests",
       "deterministic_verdict",
     ]) ||
-    !record(request) || !record(request.profile) || !record(request.profile.budget) ||
-    !record(request.gate) ||
+    !validReviewRequest(request) || !validReviewRequest(parsed.summary.request) ||
+    !record(request.profile) || !record(request.profile.budget) || !record(request.gate) ||
     !integer(request.profile.budget.max_attempts) ||
     !integer(request.gate.approved_total_requests)
   ) throw new Error("Invalid LIVE validation response.");
@@ -628,8 +781,25 @@ export const liveAPI = {
     const expectedProfile = await canonicalDigest(profile);
     return parsePrepared(await post("/api/v1/live/preflight", { profile }), expectedProfile);
   },
-  validate: async (body: object): Promise<OperatorValidation> =>
-    parseLiveValidation(await post("/api/v1/live/validate", body), body),
+  validate: async (body: object, confirmedBy: string): Promise<OperatorValidation> => {
+    const response = await fetch("/api/v1/live/validate", {
+      method: "POST",
+      cache: "no-store",
+      redirect: "error",
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-DDoSpector-Confirmed-By": encodeOperatorIdentity(confirmedBy),
+      },
+      body: JSON.stringify(body),
+    });
+    const value: unknown = await response.json();
+    if (!response.ok) throw new Error(
+      record(value) && typeof value.code === "string" ? value.code : "LIVE_REQUEST_FAILED",
+    );
+    return parseLiveValidation(value, body, confirmedBy);
+  },
   confirm: async (validationId: string, confirmedBy: string): Promise<OperatorConfirmation> =>
     parseOperatorConfirmation(await post(`/api/v1/operator-confirmations/${encodeURIComponent(validationId)}`, {
       confirmed: true,
@@ -652,23 +822,11 @@ export const liveAPI = {
     const expectedInstrument = acceptance === null || acceptance === undefined
       ? null
       : await canonicalDigest(acceptance);
-    return parseResult(await post("/api/v1/runs", payload), context, expectedInstrument);
-  },
-  discard: async (prepared: LivePrepared) => {
-    const value = await post(
-      `/api/v1/live/preflight/${encodeURIComponent(prepared.state_ref)}`,
-      {
-        state_ref: prepared.state_ref,
-        st_dev: prepared.st_dev,
-        st_ino: prepared.st_ino,
-      },
-      "DELETE",
+    return postEffect(
+      "/api/v1/runs",
+      payload,
+      (value) => parseResult(value, context, expectedInstrument),
     );
-    if (
-      !record(value) ||
-      !exact(value, ["status", "state_ref"]) ||
-      value.status !== "DISCARDED" ||
-      value.state_ref !== prepared.state_ref
-    ) throw new Error("Invalid LIVE discard response.");
   },
+  discard: discardEffect,
 };

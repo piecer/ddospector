@@ -59,6 +59,8 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
             "The API does not admit live runs.",
             "API가 실제 실행을 허용하지 않습니다.",
           ),
+      action: c("Configure LIVE", "LIVE 구성"),
+      route: "runs" as const,
     },
     {
       name: c("MCP connection", "MCP 연결"),
@@ -72,6 +74,10 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
             "No server handshake, tool discovery, or device control.",
             "서버 핸드셰이크, 도구 검색, 장치 제어를 수행하지 않습니다.",
           ),
+      action: data.mcp_servers.length
+        ? c("Verify MCP", "MCP 검증")
+        : c("Add MCP server", "MCP 서버 추가"),
+      route: "mcp-servers" as const,
     },
     {
       name: "TEST_LOAD",
@@ -109,6 +115,8 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
             "No model requests or simulated model replies.",
             "모델에 요청하지 않으며 모델 응답을 모사하지 않습니다.",
           ),
+      action: c("Configure AI", "AI 구성"),
+      route: "ai-settings" as const,
     },
   ];
   return (
@@ -237,6 +245,7 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
                 <th>{c("Capability", "기능")}</th>
                 <th>{c("Availability", "가용성")}</th>
                 <th>{c("Scope", "범위")}</th>
+                <th>{c("Next action", "다음 작업")}</th>
               </tr>
             </thead>
             <tbody>
@@ -251,6 +260,14 @@ export function SettingsPage({ data, locale, refresh, navigate }: PageProps) {
                     </Badge>
                   </td>
                   <td>{item.detail}</td>
+                  <td>
+                    {"route" in item && item.route && (
+                      <Button onClick={() => navigate(item.route)}>
+                        {item.action}
+                        <ArrowRight size={15} aria-hidden="true" />
+                      </Button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -176,11 +176,18 @@ export function parseProbeResult(value: unknown): ProbeResult {
   if (!Array.isArray(value.models) || value.models.length > MAX_PROBE_MODELS)
     throw new Error("Invalid probe response.");
   result.models = value.models.map((entry) => {
+    const scalars = exact(entry, ["id"]) && typeof entry.id === "string"
+      ? Array.from(entry.id)
+      : [];
     if (
       !exact(entry, ["id"]) ||
       typeof entry.id !== "string" ||
-      !entry.id ||
-      entry.id.length > 200
+      scalars.length < 1 ||
+      scalars.length > 200 ||
+      scalars.some((character) => {
+        const code = character.codePointAt(0)!;
+        return code >= 0xd800 && code <= 0xdfff;
+      })
     )
       throw new Error("Invalid probe response.");
     return { id: entry.id };
@@ -197,6 +204,14 @@ export function parseProbeFailure(value: unknown): ProbeFailureCode {
 }
 
 export function parseInferenceResult(value: unknown): InferenceResult {
+  const scalarText = (candidate: unknown, min: number, max: number): candidate is string => {
+    if (typeof candidate !== "string") return false;
+    const scalars = Array.from(candidate);
+    return scalars.length >= min && scalars.length <= max && !scalars.some((character) => {
+      const code = character.codePointAt(0)!;
+      return code >= 0xd800 && code <= 0xdfff;
+    });
+  };
   const keys = [
     "status",
     "profile",
@@ -216,15 +231,18 @@ export function parseInferenceResult(value: unknown): InferenceResult {
     value.status !== "GENERATED" ||
     value.source !== "ACTUAL_MODEL_RESPONSE" ||
     value.authority !== "NONE" ||
+    value.authority_note !== "Model output is not an approval, a measurement or a verdict." ||
     !["reference_resolved", "none"].includes(value.credential as string) ||
-    !integer(value.status_code, 100, 599) ||
+    !integer(value.status_code, 200, 299) ||
     !integer(value.elapsed_ms, 0, Number.MAX_SAFE_INTEGER)
   )
     throw new Error("Invalid inference response.");
-  for (const key of ["profile", "model", "endpoint", "text", "authority_note"])
-    if (typeof value[key] !== "string" || !value[key])
+  for (const key of ["profile", "model", "endpoint"])
+    if (!scalarText(value[key], 1, 65536))
       throw new Error("Invalid inference response.");
-  if (value.finish_reason !== null && typeof value.finish_reason !== "string")
+  if (!scalarText(value.text, 1, 65536) || new TextEncoder().encode(value.text).length > 65536)
+    throw new Error("Invalid inference response.");
+  if (value.finish_reason !== null && !scalarText(value.finish_reason, 0, 64))
     throw new Error("Invalid inference response.");
   return value as InferenceResult;
 }

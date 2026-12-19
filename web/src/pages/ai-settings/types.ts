@@ -1,3 +1,5 @@
+import { BOUNDARY_REFUSALS } from "../../lib/effect-refusals";
+
 export type AIProtocol = "anthropic" | "openai" | "openai-responses";
 export type RetryRule = { attempts: number; interval_ms: number };
 export type AIModelProfile = {
@@ -35,6 +37,12 @@ export type ProbeResult = {
   latency_ms?: number;
   models?: ProbeModelEntry[];
 };
+export type ProbeDispatch = Readonly<{
+  mode: ProbeMode;
+  profileId: string;
+  endpoint: string;
+  settingsRevision: number;
+}>;
 export type InferenceResult = {
   status: "GENERATED";
   profile: string;
@@ -49,9 +57,18 @@ export type InferenceResult = {
   authority: "NONE";
   authority_note: string;
 };
+export type InferenceDispatch = Readonly<{
+  profileId: string;
+  model: string;
+  endpoint: string;
+  prompt: string;
+  settingsRevision: number;
+}>;
 export const INFERENCE_FAILURE_CODES = [
   "AI_INFER_NOT_AVAILABLE",
   "AI_INFER_PROFILE_NOT_FOUND",
+  "AI_INFER_PROFILE_NOT_AUTHORIZED",
+  "AI_PROFILE_ENDPOINT_INVALID",
   "AI_INFER_INVALID",
   "AI_INFER_FORMAT_NOT_IMPLEMENTED",
   "AI_INFER_EMPTY",
@@ -59,17 +76,23 @@ export const INFERENCE_FAILURE_CODES = [
   "AI_INFER_TOO_LARGE",
   "AI_INFER_TIMEOUT",
   "AI_INFER_UNAVAILABLE",
+  "AI_INFER_EFFECT_UNKNOWN",
   "AI_INFER_RATE_LIMIT_REQUIRED",
   "AI_INFER_RATE_LIMITED",
   "AI_OUTBOUND_BUSY",
   "AI_CREDENTIAL_TRANSPORT_UNSAFE",
   "AI_CREDENTIAL_UNAVAILABLE",
-  "VALIDATION_ERROR",
+  "AI_SETTINGS_CONFLICT",
+  "STATE_CORRUPT",
+  "STATE_UNAVAILABLE",
+  "AI_INFER_REQUEST_TOO_LARGE",
+  ...BOUNDARY_REFUSALS,
 ] as const;
 export type InferenceFailureCode = (typeof INFERENCE_FAILURE_CODES)[number];
 export const PROBE_FAILURE_CODES = [
   "AI_CONNECTION_NOT_AVAILABLE",
   "AI_PROFILE_NOT_FOUND",
+  "AI_PROFILE_ENDPOINT_INVALID",
   "AI_CREDENTIAL_UNAVAILABLE",
   "AI_CREDENTIAL_TRANSPORT_UNSAFE",
   "AI_OUTBOUND_BUSY",
@@ -77,6 +100,9 @@ export const PROBE_FAILURE_CODES = [
   "AI_PROBE_PROTOCOL",
   "AI_PROBE_TOO_LARGE",
   "AI_PROBE_TIMEOUT",
+  "AI_SETTINGS_CONFLICT",
+  "STATE_CORRUPT",
+  "STATE_UNAVAILABLE",
   "VALIDATION_ERROR",
 ] as const;
 export type ProbeFailureCode = (typeof PROBE_FAILURE_CODES)[number];

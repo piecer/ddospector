@@ -192,6 +192,66 @@ export function OverviewPage({ data, locale, navigate }: PageProps) {
             : c("SETUP MODE", "구성 모드")}
         </Badge>
       </div>
+      <Panel
+        title={c("Operational readiness", "실행 준비 상태")}
+        description={c(
+          "Availability opens a guarded path; it does not mean a target, server, or provider has been verified. Complete the next action for each capability.",
+          "가용성은 보호된 경로가 열렸다는 뜻이며 대상, 서버, 제공자 검증 완료를 의미하지 않습니다. 각 기능의 다음 작업을 완료하세요.",
+        )}
+      >
+        <div className="readiness-grid">
+          {[
+            {
+              title: c("LIVE baseline", "LIVE 기준선"),
+              available: data.capabilities.live_execution,
+              detail: c(
+                "Build the target, ownership declaration, safety checklist, and exact confirmation request.",
+                "대상, 소유권 선언, 안전 점검표, 정확한 확인 요청을 구성합니다.",
+              ),
+              action: c("Open guided LIVE setup", "안내식 LIVE 구성 열기"),
+              route: "runs" as RouteId,
+            },
+            {
+              title: c("MCP connection", "MCP 연결"),
+              available: data.capabilities.mcp_connect,
+              detail: data.mcp_servers.length
+                ? c(`${data.mcp_servers.length} server drafts · validate one before connecting.`,
+                    `서버 초안 ${data.mcp_servers.length}개 · 연결 전에 하나를 검증하세요.`)
+                : c("No MCP server draft is configured.", "구성된 MCP 서버 초안이 없습니다."),
+              action: data.mcp_servers.length
+                ? c("Verify MCP connection", "MCP 연결 검증")
+                : c("Add MCP server", "MCP 서버 추가"),
+              route: "mcp-servers" as RouteId,
+            },
+            {
+              title: c("Model provider", "모델 제공자"),
+              available: data.capabilities.llm_inference,
+              detail: c(
+                "Save an exact endpoint binding, then run a bounded connection probe before inference.",
+                "정확한 엔드포인트 바인딩을 저장한 뒤 추론 전에 제한된 연결 프로브를 실행하세요.",
+              ),
+              action: c("Configure AI profile", "AI 프로필 구성"),
+              route: "ai-settings" as RouteId,
+            },
+          ].map((item) => (
+            <section className="readiness-card" key={item.title}>
+              <div className="readiness-card-heading">
+                <strong>{item.title}</strong>
+                <Badge tone={item.available ? "warning" : "neutral"}>
+                  {item.available
+                    ? c("Available · setup required", "사용 가능 · 구성 필요")
+                    : c("Unavailable", "사용 불가")}
+                </Badge>
+              </div>
+              <p>{item.detail}</p>
+              <Button onClick={() => navigate(item.route)}>
+                {item.action}
+                <ChevronRight size={15} aria-hidden="true" />
+              </Button>
+            </section>
+          ))}
+        </div>
+      </Panel>
       <div className="metric-grid">
         {metrics.map((metric) => (
           <section className="metric-card" key={metric.label}>

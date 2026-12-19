@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
 
-from .ai_probe import authority, resolve_credential
+from .ai_probe import request_authority, resolve_credential
 from .chat_models import encoded, valid_text
 from .encoding import strict_json
 from .errors import DraftError
@@ -133,7 +133,7 @@ async def receive_text(profile, endpoint, payload):
         "Accept-Encoding": "identity",
         "Accept": "application/json",
     }
-    if authority().outbound_enabled and profile["credential_env"]:
+    if profile["credential_env"] and request_authority().outbound_enabled:
         headers["Authorization"] = f"Bearer {resolve_credential(profile)}"
     try:
         async with (

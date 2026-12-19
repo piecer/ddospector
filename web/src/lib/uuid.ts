@@ -1,4 +1,4 @@
-/** UUID v4 for both HTTPS/localhost and explicit HTTP LAN development. */
+/** UUID v4 for localhost and the authenticated HTTPS development ingress. */
 export function randomUUID(): string {
   const source = globalThis.crypto;
   if (typeof source?.randomUUID === "function") return source.randomUUID();

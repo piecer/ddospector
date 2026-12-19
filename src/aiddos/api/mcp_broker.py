@@ -24,10 +24,17 @@ from .errors import DraftError
 from .outbound_deadline import outbound_deadline
 from .outbound_target import resolved_target
 from .outbound_target import stream as outbound_stream
+from .validation import canonical_http_endpoint
 
-MAX_DECISION_BYTES = 4096
-MAX_TOOL_SUMMARY_BYTES = 20 * 1024
+MAX_PERSISTED_ENDPOINT_BYTES = 6144
+MAX_ARGUMENT_BYTES = 16384
+MAX_CONNECT_BODY_BYTES = 12 * 1024
+MAX_TOOL_BODY_BYTES = 32 * 1024
+MAX_CONNECT_SUMMARY_BYTES = 8 * 1024
+MAX_TOOL_SUMMARY_BYTES = 28 * 1024
 MAX_RESPONSE_BYTES = 65536
+MAX_PEER_RESPONSE_BYTES = 512 * 1024
+MAX_PEER_RESPONSE_DEPTH = 68
 MAX_TOOL_ENTRIES = 200
 MAX_NAME_CHARS = 64
 MAX_SESSION_CHARS = 256
@@ -88,7 +95,61 @@ def _canonical(value, code: str) -> bytes:
 
 
 def _encoded_size(value, code: str) -> int:
-    return len(_canonical(value, code))
+    try:
+        return _portable_json_size(value)
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise DraftError(code) from None
+
+
+def _portable_string_size(value: str) -> int:
+    size = 2
+    for character in value:
+        codepoint = ord(character)
+        if 0xD800 <= codepoint <= 0xDFFF:
+            raise UnicodeError("JSON strings require Unicode scalar values")
+        if character in {'"', "\\"}:
+            size += 2
+        elif codepoint <= 0x1F:
+            size += 6
+        else:
+            size += len(character.encode("utf-8"))
+    return size
+
+
+def _portable_json_size(value, depth=0) -> int:
+    if depth > 64:
+        raise ValueError("Portable JSON nesting limit exceeded")
+    if value is None:
+        return 4
+    if type(value) is bool:
+        return 4 if value else 5
+    if type(value) is int:
+        if not -(2**53 - 1) <= value <= 2**53 - 1:
+            raise ValueError("Unsafe JSON integer")
+        return len(str(value))
+    if type(value) is float:
+        if value != value or value in {float("inf"), float("-inf")}:
+            raise ValueError("Non-finite JSON number")
+        if value.is_integer():
+            integer = int(value)
+            if not -(2**53 - 1) <= integer <= 2**53 - 1:
+                raise ValueError("Unsafe JSON integer")
+            return len(str(integer))
+        return 24
+    if type(value) is str:
+        return _portable_string_size(value)
+    if isinstance(value, list):
+        return 2 + max(0, len(value) - 1) + sum(
+            _portable_json_size(item, depth + 1) for item in value
+        )
+    if isinstance(value, dict):
+        if not all(type(key) is str for key in value):
+            raise ValueError("JSON object keys must be strings")
+        return 2 + max(0, len(value) - 1) + sum(
+            _portable_string_size(key) + 1 + _portable_json_size(item, depth + 1)
+            for key, item in value.items()
+        )
+    raise ValueError("Unsupported JSON value")
 
 
 def _decision(value: object) -> dict:
@@ -152,6 +213,9 @@ def _tool_binding(server_id: str, decision: dict) -> str:
 
 
 def _stored_server(store, server_id: str) -> dict:
+    effect_lookup = getattr(store, "effect_mcp_server", None)
+    if effect_lookup is not None:
+        return effect_lookup(server_id)
     server = next(
         (entry for entry in store.snapshot()["mcp_servers"] if entry["id"] == server_id),
         None,
@@ -165,7 +229,7 @@ def validate_connect(store, raw: bytes, route_server_id: str, confirmations) -> 
     """Validate locally and return a confirmation request; perform no network I/O."""
     if not authority():
         raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
-    if len(raw) > MAX_DECISION_BYTES:
+    if len(raw) > MAX_CONNECT_BODY_BYTES:
         raise DraftError("MCP_DECISION_TOO_LARGE")
     try:
         envelope = strict_json(raw)
@@ -184,6 +248,8 @@ def validate_connect(store, raw: bytes, route_server_id: str, confirmations) -> 
     return confirmations.validate(
         kind="MCP_CONNECT",
         binding=_binding(route_server_id, decision),
+        expected_confirmed_by=decision["confirmed_by"],
+        max_summary_bytes=MAX_CONNECT_SUMMARY_BYTES,
         summary={
             "server_id": route_server_id,
             "endpoint": server["endpoint"],
@@ -196,7 +262,7 @@ def validate_connect(store, raw: bytes, route_server_id: str, confirmations) -> 
 def validate_tool_call(store, raw: bytes, route_server_id: str, confirmations) -> dict:
     if not authority():
         raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
-    if len(raw) > MAX_DECISION_BYTES + 16384:
+    if len(raw) > MAX_TOOL_BODY_BYTES:
         raise DraftError("MCP_DECISION_TOO_LARGE")
     try:
         envelope = strict_json(raw)
@@ -215,6 +281,7 @@ def validate_tool_call(store, raw: bytes, route_server_id: str, confirmations) -
     return confirmations.validate(
         kind="MCP_TOOL_CALL",
         binding=_tool_binding(route_server_id, decision),
+        expected_confirmed_by=decision["confirmed_by"],
         max_summary_bytes=MAX_TOOL_SUMMARY_BYTES,
         summary={
             "server_id": route_server_id,
@@ -230,7 +297,7 @@ def handle(store, raw: bytes, route_server_id: str | None = None, confirmations=
     """The authority check precedes any storage read, so a closed path touches nothing."""
     if not authority():
         raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
-    if len(raw) > MAX_DECISION_BYTES:
+    if len(raw) > MAX_CONNECT_BODY_BYTES:
         raise DraftError("MCP_DECISION_TOO_LARGE")
     try:
         envelope = strict_json(raw)
@@ -295,13 +362,16 @@ def message(raw: bytes, content_type: str) -> dict:
     neither is guessed."""
     try:
         if content_type == "application/json":
-            data = strict_json(raw)
+            data = strict_json(raw, max_depth=MAX_PEER_RESPONSE_DEPTH)
         else:
             text = raw.decode("utf-8", errors="strict")
             events = [line for line in text.split("\n") if line.startswith("data:")]
             if len(events) != 1:
                 raise ValueError
-            data = strict_json(events[0][5:].strip().encode("utf-8"))
+            data = strict_json(
+                events[0][5:].strip().encode("utf-8"),
+                max_depth=MAX_PEER_RESPONSE_DEPTH,
+            )
     except (ValueError, RecursionError, UnicodeError):
         raise DraftError("MCP_PROTOCOL") from None
     if not isinstance(data, dict) or data.get("jsonrpc") != "2.0":
@@ -359,7 +429,7 @@ def request(origin: str, body: dict, expected_id: int | None, session: str | Non
                 total = 0
                 for chunk in response.iter_bytes():
                     total += len(chunk)
-                    if total > MAX_RESPONSE_BYTES:
+                    if total > MAX_PEER_RESPONSE_BYTES:
                         raise DraftError("MCP_RESPONSE_TOO_LARGE")
                     chunks.append(chunk)
                 status, content_type = response.status_code, response.headers.get(
@@ -396,6 +466,10 @@ def _open_session(
         raise DraftError("MCP_DECISION_MISMATCH")
     if server["transport"] != "streamable_http":
         raise DraftError("MCP_TRANSPORT_NOT_IMPLEMENTED")
+    try:
+        canonical_http_endpoint(server["endpoint"])
+    except ValueError:
+        raise DraftError("MCP_DECISION_INVALID") from None
     origin = pinned_origin(server["endpoint"])
     resolved = resolved_target(origin, "MCP_TIMEOUT", "MCP_UNAVAILABLE")
     if before_initialize is not None:
@@ -494,25 +568,55 @@ def connect(
 def _connected_response(
     store, server_id: str, endpoint: str, *, stored_server=None, before_initialize=None
 ) -> dict:
-    origin, _resolved, session, reported_server_info, names, _advertised = _open_session(
-        store,
-        server_id,
-        endpoint,
-        stored_server=stored_server,
-        before_initialize=before_initialize,
-    )
-    return {
-        "status": "CONNECTED",
-        "endpoint": origin,
-        "server_info": reported_server_info,
-        "tools_discovered": len(names),
-        "tool_names": names,
-        "requests_made": 3,
-        "session": session,
-        "source": "ACTUAL_SERVER_RESPONSE",
-        "authority": "OPERATOR_CONFIRMED_CONNECTION",
-        "device_control": "NOT_IMPLEMENTED",
-    }
+    consumed = False
+
+    def dispatch_boundary():
+        nonlocal consumed
+        if before_initialize is not None:
+            before_initialize()
+            consumed = True
+
+    try:
+        origin, _resolved, session, reported_server_info, names, advertised = _open_session(
+            store,
+            server_id,
+            endpoint,
+            stored_server=stored_server,
+            before_initialize=dispatch_boundary if before_initialize is not None else None,
+        )
+    except Exception as failure:
+        if consumed:
+            raise DraftError("MCP_CONNECT_EFFECT_UNKNOWN") from None
+        if isinstance(failure, DraftError):
+            raise
+        raise
+    try:
+        supported = all(_schema_supported(schema) for schema in advertised.values())
+        if not supported:
+            raise DraftError("MCP_PROTOCOL")
+        response = {
+            "status": "CONNECTED",
+            "endpoint": origin,
+            "server_info": reported_server_info,
+            "tools_discovered": len(names),
+            "tool_names": names,
+            "tools": [
+                {"name": name, "input_schema": advertised[name]}
+                for name in names
+            ],
+            "requests_made": 3,
+            "session": session,
+            "source": "ACTUAL_SERVER_RESPONSE",
+            "authority": "OPERATOR_CONFIRMED_CONNECTION",
+            "device_control": "NOT_IMPLEMENTED",
+        }
+        if _encoded_size(response, "MCP_PROTOCOL") > MAX_RESPONSE_BYTES:
+            raise DraftError("MCP_RESPONSE_TOO_LARGE")
+        return response
+    except Exception:
+        if consumed:
+            raise DraftError("MCP_CONNECT_EFFECT_UNKNOWN") from None
+        raise
 
 
 _SCHEMA_METADATA = {"title", "description", "default", "examples"}
@@ -567,6 +671,88 @@ def _bounded_integer(value, minimum=0):
     return type(value) is int and minimum <= value <= 16384
 
 
+def _portable_schema_value(value, depth=0):
+    if depth > 8:
+        return False
+    if value is None or type(value) is bool:
+        return True
+    if type(value) is int:
+        return -(2**53 - 1) <= value <= 2**53 - 1
+    if type(value) is float:
+        return (
+            value == value
+            and value not in {float("inf"), float("-inf")}
+            and (not value.is_integer() or -(2**53 - 1) <= value <= 2**53 - 1)
+        )
+    if type(value) is str:
+        try:
+            value.encode("utf-8")
+        except UnicodeError:
+            return False
+        return True
+    if isinstance(value, list):
+        return all(_portable_schema_value(item, depth + 1) for item in value)
+    if isinstance(value, dict):
+        return all(
+            isinstance(key, str)
+            and _portable_schema_value(key, depth + 1)
+            and _portable_schema_value(item, depth + 1)
+            for key, item in value.items()
+        )
+    return False
+
+
+def _portable_result_value(value, depth=0):
+    if depth > 64:
+        return False
+    if value is None or type(value) is bool:
+        return True
+    if type(value) is int:
+        return -(2**53 - 1) <= value <= 2**53 - 1
+    if type(value) is float:
+        return (
+            value == value
+            and value not in {float("inf"), float("-inf")}
+            and (not value.is_integer() or -(2**53 - 1) <= value <= 2**53 - 1)
+        )
+    if type(value) is str:
+        try:
+            value.encode("utf-8")
+        except UnicodeError:
+            return False
+        return True
+    if isinstance(value, list):
+        return all(_portable_result_value(item, depth + 1) for item in value)
+    if isinstance(value, dict):
+        return all(
+            type(key) is str
+            and _portable_result_value(key, depth + 1)
+            and _portable_result_value(item, depth + 1)
+            for key, item in value.items()
+        )
+    return False
+
+
+def _schema_metadata_supported(schema, depth: int) -> bool:
+    if any(
+        key in schema and (
+            type(schema[key]) is not str
+            or not _portable_schema_value(schema[key], depth + 1)
+        )
+        for key in ("title", "description")
+    ):
+        return False
+    if "examples" in schema and (
+        not isinstance(schema["examples"], list)
+        or not all(_portable_schema_value(item, depth + 1) for item in schema["examples"])
+    ):
+        return False
+    return all(
+        key not in schema or _portable_schema_value(schema[key], depth + 1)
+        for key in ("default", "enum", "const")
+    )
+
+
 def _schema_supported(schema, depth=0) -> bool:
     if depth > 8 or not isinstance(schema, dict):
         return False
@@ -581,9 +767,14 @@ def _schema_supported(schema, depth=0) -> bool:
         or not 1 <= len(schema["enum"]) <= 128
     ):
         return False
+    if not _schema_metadata_supported(schema, depth):
+        return False
     if expected in {"number", "integer"}:
         return all(
-            key not in schema or type(schema[key]) in {int, float}
+            key not in schema or (
+                type(schema[key]) in {int, float}
+                and _portable_schema_value(schema[key], depth + 1)
+            )
             for key in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
         )
     if expected == "string":
@@ -603,11 +794,15 @@ def _schema_supported(schema, depth=0) -> bool:
         properties = schema.get("properties", {})
         required = schema.get("required", [])
         additional = schema.get("additionalProperties", True)
+        valid_required = (
+            isinstance(required, list)
+            and all(type(name) is str and _portable_schema_value(name) for name in required)
+        )
         if (
             not isinstance(properties, dict)
-            or not isinstance(required, list)
+            or not valid_required
             or len(required) != len(set(required))
-            or not all(isinstance(name, str) and name in properties for name in required)
+            or not all(name in properties for name in required)
             or type(additional) is not bool
             or any(
                 key in schema and not _bounded_integer(schema[key])
@@ -630,6 +825,8 @@ def _schema_match(schema, value, depth=0) -> bool:
         return False
     allowed = _SCHEMA_KEYS[expected] | _SCHEMA_METADATA | {"enum", "const"}
     if not set(schema) <= allowed:
+        return False
+    if not _schema_metadata_supported(schema, depth):
         return False
     if "enum" in schema:
         if not isinstance(schema["enum"], list) or not schema["enum"]:
@@ -695,11 +892,15 @@ def _schema_match(schema, value, depth=0) -> bool:
     additional = schema.get("additionalProperties", True)
     minimum = schema.get("minProperties", 0)
     maximum = schema.get("maxProperties", 128)
+    valid_required = (
+        isinstance(required, list)
+        and all(type(name) is str and _portable_schema_value(name) for name in required)
+    )
     if (
         not isinstance(properties, dict)
-        or not isinstance(required, list)
+        or not valid_required
         or len(required) != len(set(required))
-        or not all(isinstance(name, str) and name in properties for name in required)
+        or not all(name in properties for name in required)
         or type(additional) is not bool
         or not _bounded_integer(minimum)
         or not _bounded_integer(maximum)
@@ -726,10 +927,16 @@ def _arguments_match(schema: dict, arguments: dict) -> bool:
 def _tool_result(value) -> dict:
     if not isinstance(value, dict) or not set(value) <= {"content", "structuredContent", "isError"}:
         raise DraftError("MCP_TOOL_EFFECT_UNKNOWN")
+    if not _portable_result_value(value):
+        raise DraftError("MCP_TOOL_EFFECT_UNKNOWN")
     if "isError" in value and type(value["isError"]) is not bool:
         raise DraftError("MCP_TOOL_EFFECT_UNKNOWN")
     if value.get("isError") is True:
         raise DraftError("MCP_TOOL_RESULT_ERROR")
+    if ("content" in value and value["content"] is None) or (
+        "structuredContent" in value and value["structuredContent"] is None
+    ):
+        raise DraftError("MCP_TOOL_EFFECT_UNKNOWN")
     content = value.get("content")
     structured = value.get("structuredContent")
     if content is None and structured is None:
@@ -748,10 +955,11 @@ def _tool_result(value) -> dict:
             ):
                 raise DraftError("MCP_TOOL_EFFECT_UNKNOWN")
     if structured is not None and (
-        not isinstance(structured, dict) or len(canonical(structured)) > 32768
+        not isinstance(structured, dict)
+        or _encoded_size(structured, "MCP_TOOL_EFFECT_UNKNOWN") > 32768
     ):
         raise DraftError("MCP_TOOL_EFFECT_UNKNOWN")
-    if len(canonical(value)) > MAX_RESPONSE_BYTES:
+    if _encoded_size(value, "MCP_TOOL_EFFECT_UNKNOWN") > MAX_RESPONSE_BYTES:
         raise DraftError("MCP_TOOL_EFFECT_UNKNOWN")
     return value
 
@@ -759,7 +967,7 @@ def _tool_result(value) -> dict:
 def handle_tool_call(store, raw: bytes, route_server_id: str, confirmations) -> dict:
     if not authority():
         raise DraftError("MCP_CONNECTION_NOT_AVAILABLE")
-    if len(raw) > MAX_DECISION_BYTES + 16384:
+    if len(raw) > MAX_TOOL_BODY_BYTES:
         raise DraftError("MCP_DECISION_TOO_LARGE")
     try:
         envelope = strict_json(raw)
@@ -782,6 +990,12 @@ def handle_tool_call(store, raw: bytes, route_server_id: str, confirmations) -> 
     origin, resolved, session, _info, names, advertised = _open_session(
         store, route_server_id, decision["endpoint"]
     )
+    try:
+        supported = all(_schema_supported(schema) for schema in advertised.values())
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise DraftError("MCP_PROTOCOL") from None
+    if not supported:
+        raise DraftError("MCP_PROTOCOL")
     if decision["tool_name"] not in names:
         raise DraftError("MCP_TOOL_NOT_FOUND")
     if not _arguments_match(advertised[decision["tool_name"]], decision["arguments"]):
@@ -807,23 +1021,16 @@ def handle_tool_call(store, raw: bytes, route_server_id: str, confirmations) -> 
             session,
             resolved,
         )
-    except DraftError as failure:
-        if failure.code in {
-            "MCP_TIMEOUT", "MCP_UNAVAILABLE", "MCP_RESPONSE_TOO_LARGE", "MCP_PROTOCOL"
-        }:
-            raise DraftError("MCP_TOOL_EFFECT_UNKNOWN") from None
-        raise
-    try:
         result = _tool_result(called.get("result"))
-    except (TypeError, ValueError, UnicodeError, RecursionError):
+        return {
+            "status": "CALLED",
+            "endpoint": origin,
+            "tool_name": decision["tool_name"],
+            "result": result,
+            "requests_made": 4,
+            "source": "ACTUAL_SERVER_RESPONSE",
+            "authority": "OPERATOR_CONFIRMED_TOOL_CALL",
+            "device_control": "OPERATOR_CONFIRMED",
+        }
+    except Exception:
         raise DraftError("MCP_TOOL_EFFECT_UNKNOWN") from None
-    return {
-        "status": "CALLED",
-        "endpoint": origin,
-        "tool_name": decision["tool_name"],
-        "result": result,
-        "requests_made": 4,
-        "source": "ACTUAL_SERVER_RESPONSE",
-        "authority": "OPERATOR_CONFIRMED_TOOL_CALL",
-        "device_control": "OPERATOR_CONFIRMED",
-    }

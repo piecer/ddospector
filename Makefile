@@ -31,7 +31,7 @@ worker-once:
 test-phase1:
 	uv run --frozen pytest tests/runs/test_supervised_worker.py tests/runs/test_phase1_postgres.py tests/runs/test_offline_failures.py tests/runs/test_offline_manifest.py tests/tooling -q
 api:
-	.venv/bin/python -m uvicorn ddospector.api.app:app --host 127.0.0.1 --port 5180
+	.venv/bin/python -m uvicorn ddospector.api.app:app --host 127.0.0.1 --port 5180 --workers 1 --no-proxy-headers
 web:
 	npm --prefix web run dev
 test: test-api test-chat test-web test-tooling test-runs test-evidence test-phase3-config

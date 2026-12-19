@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import stat
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import suppress
 from pathlib import Path
 from time import time, time_ns
@@ -28,6 +29,7 @@ MAX_REQUEST_BYTES = 64 * 1024
 MAX_CONFIRMATION_SUMMARY_BYTES = MAX_REQUEST_BYTES + 4096
 MAX_PREPARED_STATES = 16
 MAX_PREPARED_AGE_SECONDS = 300
+MAX_BROWSER_INTEGER = (1 << 53) - 1
 _UUID_REF = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _LEGACY_STATE_REF = re.compile(_UUID_REF)
 _STATE_REF = re.compile(
@@ -153,8 +155,8 @@ def _prepared_count(root_fd: int) -> int:
             empty = not os.listdir(child)
             if value.st_uid == os.geteuid() and empty:
                 if legacy or time() - value.st_mtime > MAX_PREPARED_AGE_SECONDS:
-                    os.close(child)
-                    child = None
+                    retiring, child = child, None
+                    os.close(retiring)
                     os.rmdir(name, dir_fd=root_fd)
                     os.fsync(root_fd)
                 else:
@@ -215,6 +217,8 @@ def preflight(raw: bytes) -> dict:
         directory_created = True
         os.fsync(fd)
         created = os.stat(state_ref, dir_fd=fd, follow_symlinks=False)
+        if created.st_dev > MAX_BROWSER_INTEGER or created.st_ino > MAX_BROWSER_INTEGER:
+            failure = "LIVE_STATE_IDENTITY_UNSAFE"
     except OSError:
         failure = "LIVE_STATE_UNAVAILABLE"
     try:
@@ -276,8 +280,8 @@ def discard(raw: bytes, route_state_ref: str | None = None) -> dict:
             raise DraftError("LIVE_STATE_MISMATCH")
         if os.listdir(child_fd):
             raise DraftError("LIVE_STATE_NOT_EMPTY")
-        os.close(child_fd)
-        child_fd = None
+        retiring, child_fd = child_fd, None
+        os.close(retiring)
         os.rmdir(state_ref, dir_fd=root_fd)
         os.fsync(root_fd)
     except DraftError:
@@ -336,9 +340,31 @@ def _bundle_binding(value: dict) -> str:
         raise DraftError("LIVE_REQUEST_INVALID") from None
 
 
-def validate_execution(raw: bytes, confirmations) -> dict:
+def _confirmed_actor(value: str | None) -> str:
+    if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,342}", value):
+        raise DraftError("LIVE_REQUEST_INVALID")
+    try:
+        encoded = value + "=" * ((4 - len(value) % 4) % 4)
+        raw = urlsafe_b64decode(encoded.encode("ascii"))
+        if len(raw) > 256:
+            raise ValueError
+        canonical = urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+        if canonical != value:
+            raise ValueError
+        actor = raw.decode("utf-8", errors="strict")
+    except (ValueError, UnicodeError):
+        raise DraftError("LIVE_REQUEST_INVALID") from None
+    if not 1 <= len(actor) <= 64 or any(
+        0xD800 <= ord(character) <= 0xDFFF for character in actor
+    ):
+        raise DraftError("LIVE_REQUEST_INVALID")
+    return actor
+
+
+def validate_execution(raw: bytes, confirmations, confirmed_by: str | None = None) -> dict:
     if not request_authority():
         raise DraftError("LIVE_NOT_AVAILABLE")
+    confirmed_by = _confirmed_actor(confirmed_by)
     value = _parse(raw, VALIDATE_KEYS)
     raw_profile = _document(value["profile"])
     raw_gate = _document(value["gate"])
@@ -395,7 +421,9 @@ def validate_execution(raw: bytes, confirmations) -> dict:
     return confirmations.validate(
         kind="LIVE_EXECUTE",
         binding=_bundle_binding(value),
+        expected_confirmed_by=confirmed_by,
         summary={
+            "confirmed_by": confirmed_by,
             "request": value,
             "request_plan": {
                 "baseline_attempts_reserved": request_plan["baseline_attempts_reserved"],
@@ -499,7 +527,10 @@ def execute(raw: bytes, confirmations=None):
             binding=confirmation_binding,
         )
 
+    confirmation_consumed = False
+
     def consume_confirmation():
+        nonlocal confirmation_consumed
         if confirmation_token is not None:
             if confirmations is None or confirmation_binding is None:
                 raise DraftError("OPERATOR_CONFIRMATION_INVALID")
@@ -508,11 +539,13 @@ def execute(raw: bytes, confirmations=None):
                 kind="LIVE_EXECUTE",
                 binding=confirmation_binding,
             )
+            confirmation_consumed = True
 
     owner = None
     finished = False
     failure = None
     cleanup_confirmed = True
+    execution_response = None
     try:
         owner = session.SessionOwner.admit(
             raw_profile,
@@ -568,18 +601,35 @@ def execute(raw: bytes, confirmations=None):
             or not (ordinary or terminal)
         ):
             raise live.LiveError("RETIREMENT_UNCERTAIN")
+        execution_response = {"status": "EXECUTED", "session": settlement, **result}
         finished = True
-    except (session.SessionError, live.LiveError) as caught:
-        failure = (
-            live.LiveError("RETIREMENT_UNCERTAIN")
-            if isinstance(caught, session.SessionError) and caught.cleanup_uncertain
-            else caught
-        )
+    except Exception as caught:
+        if confirmation_consumed:
+            failure = live.LiveError("RETIREMENT_UNCERTAIN")
+        elif isinstance(caught, (session.SessionError, live.LiveError)):
+            failure = (
+                live.LiveError("RETIREMENT_UNCERTAIN")
+                if isinstance(caught, session.SessionError) and caught.cleanup_uncertain
+                else caught
+            )
+        else:
+            raise
     finally:
         if owner is not None and not finished:
-            cleanup_confirmed = owner.close()
+            try:
+                cleanup_confirmed = owner.close()
+            except Exception:
+                if confirmation_consumed:
+                    cleanup_confirmed = False
+                else:
+                    raise
     if failure is not None:
         if not cleanup_confirmed:
             failure = live.LiveError("RETIREMENT_UNCERTAIN")
+        if confirmation_consumed:
+            return JSONResponse(
+                status_code=503,
+                content={"status": "REFUSED", "code": "LIVE_EFFECT_UNKNOWN"},
+            )
         return _refusal(failure)
-    return {"status": "EXECUTED", "session": settlement, **result}
+    return execution_response

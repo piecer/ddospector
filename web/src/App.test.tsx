@@ -1,10 +1,11 @@
 import type { ComponentType } from "react";
 import { useState } from "react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Application } from "./App";
 import { api } from "./lib/api";
+import { effectJournal } from "./lib/effect-journal";
 import { navigation } from "./lib/navigation";
 import type { RouteId } from "./lib/navigation";
 import type { PageProps } from "./lib/contracts";
@@ -26,7 +27,69 @@ beforeEach(() => {
   localStorage.clear();
   window.history.replaceState(null, "", "/overview");
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  effectJournal.resetForTest();
+});
+
+it("keeps a terminal effect receipt visible outside the originating route", async () => {
+  vi.spyOn(api, "getWorkspace").mockResolvedValue(workspaceFixture());
+  await effectJournal.dispatch("live", { decision: "DEC-1" }, async () => ({
+    status: "EXECUTED",
+  }));
+  render(<Application pages={pages} />);
+  expect(await screen.findByText("LIVE effect · success")).toBeVisible();
+  fireEvent.click(screen.getByText("Effect receipt"));
+  expect(screen.getByText(/DEC-1/)).toBeVisible();
+  expect(screen.getByText(/EXECUTED/)).toBeVisible();
+});
+
+it("shows the immutable effect snapshot while the effect is pending", async () => {
+  vi.spyOn(api, "getWorkspace").mockResolvedValue(workspaceFixture());
+  let release!: (value: { status: string }) => void;
+  const pending = new Promise<{ status: string }>((resolve) => { release = resolve; });
+  void effectJournal.dispatch("mcp-tool", {
+    kind: "MCP_TOOL_CALL", confirmed_by: "operator",
+    decision: { endpoint: "https://mcp.example.test/mcp", tool_name: "write" },
+  }, () => pending);
+  render(<Application pages={pages} />);
+  expect(await screen.findByText("MCP tool effect · pending")).toBeVisible();
+  fireEvent.click(screen.getByText("Effect receipt"));
+  expect(screen.getByText(/MCP_TOOL_CALL/)).toBeVisible();
+  expect(screen.getByText(/mcp\.example\.test/)).toBeVisible();
+  release({ status: "CALLED" });
+});
+
+it("keeps separate terminal MCP connection and tool receipts after route unmount", async () => {
+  vi.spyOn(api, "getWorkspace").mockResolvedValue(workspaceFixture());
+  await effectJournal.dispatch("mcp-connect", { kind: "MCP_CONNECT" }, async () => ({
+    status: "CONNECTED",
+  }));
+  await effectJournal.dispatch("mcp-tool", { kind: "MCP_TOOL_CALL" }, async () => ({
+    status: "CALLED",
+  }));
+  window.history.replaceState(null, "", "/overview");
+  render(<Application pages={pages} />);
+  expect(await screen.findByText("MCP connection effect · success")).toBeVisible();
+  expect(screen.getByText("MCP tool effect · success")).toBeVisible();
+  const receipts = screen.getAllByText("Effect receipt");
+  fireEvent.click(receipts[0]);
+  fireEvent.click(receipts[1]);
+  expect(screen.getByText(/MCP_CONNECT/)).toBeVisible();
+  expect(screen.getByText(/MCP_TOOL_CALL/)).toBeVisible();
+});
+
+it("renders every repeated same-kind terminal receipt", async () => {
+  vi.spyOn(api, "getWorkspace").mockResolvedValue(workspaceFixture());
+  await effectJournal.dispatch("ai-inference", { sequence: 1 }, async () => ({ receipt: 1 }));
+  await effectJournal.dispatch("ai-inference", { sequence: 2 }, async () => ({ receipt: 2 }));
+  render(<Application pages={pages} />);
+  expect(await screen.findAllByText("AI inference effect · success")).toHaveLength(2);
+  for (const receipt of screen.getAllByText("Effect receipt")) fireEvent.click(receipt);
+  expect(screen.getByText(/"sequence": 1/)).toBeVisible();
+  expect(screen.getByText(/"sequence": 2/)).toBeVisible();
+});
+
 describe("real workspace startup boundary", () => {
   for (const item of [
     {

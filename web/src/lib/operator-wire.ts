@@ -1,4 +1,5 @@
 import type { OperatorConfirmation, OperatorValidation } from "./contracts";
+import { validOperatorIdentity } from "./operator-identity";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -36,8 +37,7 @@ export function parseOperatorConfirmation(value: unknown): OperatorConfirmation 
     typeof value.kind !== "string" || !value.kind ||
     typeof value.confirmation_token !== "string" ||
     !/^[A-Za-z0-9_-]{32,128}$/.test(value.confirmation_token) ||
-    typeof value.confirmed_by !== "string" || !value.confirmed_by ||
-    value.confirmed_by.length > 64 ||
+    typeof value.confirmed_by !== "string" || !validOperatorIdentity(value.confirmed_by) ||
     !integer(value.expires_unix_ms)
   ) throw new Error("Invalid operator confirmation response.");
   return value as OperatorConfirmation;

@@ -488,6 +488,9 @@ def exercise(config, mode, reservation, node):
                     "aiddos.api.app:app",
                     "--fd",
                     str(listener.fileno()),
+                    "--workers",
+                    "1",
+                    "--no-proxy-headers",
                     "--no-access-log",
                 ],
                 {

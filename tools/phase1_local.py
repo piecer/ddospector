@@ -263,6 +263,9 @@ def launch_servers(workspace, output, native, reservation, node):
                 "ddospector.api.app:app",
                 "--fd",
                 str(listener.fileno()),
+                "--workers",
+                "1",
+                "--no-proxy-headers",
                 "--no-access-log",
             ],
             {

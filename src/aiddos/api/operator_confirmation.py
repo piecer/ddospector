@@ -40,6 +40,7 @@ class ConfirmationRegistry:
         binding: str,
         summary: dict,
         max_summary_bytes: int = MAX_SUMMARY_BYTES,
+        expected_confirmed_by: str | None = None,
     ) -> dict:
         if (
             type(kind) is not str
@@ -49,6 +50,10 @@ class ConfirmationRegistry:
             or type(summary) is not dict
             or type(max_summary_bytes) is not int
             or not 1 <= max_summary_bytes <= MAX_EXTENDED_SUMMARY_BYTES
+            or (expected_confirmed_by is not None and (
+                type(expected_confirmed_by) is not str
+                or not 1 <= len(expected_confirmed_by) <= 64
+            ))
         ):
             raise DraftError("OPERATOR_CONFIRMATION_INVALID")
         try:
@@ -70,6 +75,7 @@ class ConfirmationRegistry:
                 "kind": kind,
                 "binding": binding,
                 "summary": dict(summary),
+                "expected_confirmed_by": expected_confirmed_by,
                 "expires_unix_ms": expires,
             }
         return {
@@ -93,9 +99,13 @@ class ConfirmationRegistry:
         now = int(self._clock())
         with self._lock:
             self._prune(now)
-            value = self._validations.pop(validation_id, None)
+            value = self._validations.get(validation_id)
             if value is None:
                 raise DraftError("OPERATOR_CONFIRMATION_INVALID")
+            expected = value.get("expected_confirmed_by")
+            if expected is not None and confirmed_by != expected:
+                raise DraftError("OPERATOR_CONFIRMATION_MISMATCH")
+            self._validations.pop(validation_id, None)
             token = secrets.token_urlsafe(32)
             self._tokens[token] = value
         return {

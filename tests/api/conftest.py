@@ -28,5 +28,6 @@ def client(state_path):
         create_app(state_path=state_path),
         base_url="http://localhost",
         raise_server_exceptions=False,
+        headers={"X-DDoSpector-Confirmed-By": "b3BlcmF0b3I"},
     ) as connection:
         yield connection

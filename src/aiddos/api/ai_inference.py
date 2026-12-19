@@ -18,12 +18,13 @@ from weakref import WeakKeyDictionary
 
 import httpx2
 
-from .ai_probe import pinned_origin, request_authority, resolve_credential
-from .ai_settings import credential_transport_safe
+from .ai_probe import request_authority, resolve_credential
+from .ai_settings import credential_transport_safe, transport_canonical_base_url
 from .encoding import strict_json
 from .errors import DraftError
+from .models import InferenceInput
 from .outbound_deadline import outbound_deadline
-from .outbound_target import stream as outbound_stream
+from .outbound_target import resolved_target
 
 REQUEST_BYTES = 64 * 1024
 RESPONSE_BYTES = 65536
@@ -33,7 +34,7 @@ WRITE_SECONDS = 5
 READ_SECONDS = 10
 OVERALL_SECONDS = 12
 IMPLEMENTED_FORMATS = {"openai"}
-ENVELOPE_KEYS = {"profile_id", "prompt"}
+
 CREDENTIAL_BINDINGS_ENV = "DDOSPECTOR_AI_CREDENTIAL_BINDINGS"
 _LIMIT_LOCK = Lock()
 _LIMITERS = WeakKeyDictionary()
@@ -89,6 +90,11 @@ def _credential_binding_admitted(profile: dict) -> bool:
     return credential_binding_sha256(profile) in values
 
 
+def pinned_origin(base_url: str) -> str:
+    """Return the exact transport-canonical endpoint without DNS or secret access."""
+    return transport_canonical_base_url(base_url)
+
+
 def handle(store, raw: bytes) -> dict:
     """The authority check precedes any storage read, so a closed path touches nothing."""
     if not request_authority().outbound_enabled:
@@ -99,12 +105,19 @@ def handle(store, raw: bytes) -> dict:
         envelope = strict_json(raw)
     except (ValueError, RecursionError, UnicodeError):
         raise DraftError("AI_INFER_INVALID") from None
-    if not isinstance(envelope, dict) or set(envelope) != ENVELOPE_KEYS:
-        raise DraftError("AI_INFER_INVALID")
-    return generate(store, envelope["profile_id"], envelope["prompt"])
+    try:
+        value = InferenceInput.model_validate(envelope)
+    except Exception:
+        raise DraftError("AI_INFER_INVALID") from None
+    return generate(
+        store,
+        value.profile_id,
+        value.prompt,
+        value.settings_revision,
+    )
 
 
-def generate(store, profile_id: str, prompt: str) -> dict:
+def generate(store, profile_id: str, prompt: str, settings_revision: int | None = None) -> dict:
     if not request_authority().outbound_enabled:
         raise DraftError("AI_INFER_NOT_AVAILABLE")
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= MAX_PROMPT_CHARS:
@@ -113,17 +126,24 @@ def generate(store, profile_id: str, prompt: str) -> dict:
         prompt.encode("utf-8")
     except UnicodeError:
         raise DraftError("AI_INFER_INVALID") from None
-    profile = next(
-        (entry for entry in store.ai_snapshot()["profiles"] if entry["id"] == profile_id),
-        None,
-    )
-    if profile is None:
-        raise DraftError("AI_INFER_PROFILE_NOT_FOUND")
+    if settings_revision is None:
+        snapshot = store.ai_snapshot()
+        settings_revision = snapshot.get("revision", 0)
+    try:
+        profile = store.bound_ai_profile(profile_id, settings_revision)
+    except DraftError as failure:
+        if failure.code == "AI_PROFILE_NOT_FOUND":
+            raise DraftError("AI_INFER_PROFILE_NOT_FOUND") from None
+        raise
     if profile["format"] not in IMPLEMENTED_FORMATS:
         raise DraftError("AI_INFER_FORMAT_NOT_IMPLEMENTED")
+    try:
+        transport_canonical_base_url(profile["base_url"])
+    except ValueError:
+        raise DraftError("AI_PROFILE_ENDPOINT_INVALID") from None
     if not _credential_binding_admitted(profile):
         raise DraftError("AI_INFER_PROFILE_NOT_AUTHORIZED")
-    origin, _ = pinned_origin(profile["base_url"])
+    origin = pinned_origin(profile["base_url"])
     headers = {
         "Accept": "application/json",
         "Accept-Encoding": "identity",
@@ -148,50 +168,48 @@ def generate(store, profile_id: str, prompt: str) -> dict:
     if profile["max_tokens"]:
         body[profile["max_tokens_field"] or "max_tokens"] = min(profile["max_tokens"], 1024)
     started = time.monotonic()
+    target = origin + ("chat/completions" if origin.endswith("/") else "/chat/completions")
+    resolved, host, extensions = resolved_target(
+        target, "AI_INFER_TIMEOUT", "AI_INFER_UNAVAILABLE"
+    )
     limit = _acquire_limit(store, profile)
     try:
-        try:
-            response = send(origin, body, headers)
-        except httpx2.TimeoutException:
-            raise DraftError("AI_INFER_TIMEOUT") from None
-        except httpx2.HTTPError:
-            raise DraftError("AI_INFER_UNAVAILABLE") from None
-    finally:
-        _release_limit(limit)
-    elapsed_ms = int((time.monotonic() - started) * 1000)
-    if not 200 <= response.status_code < 300:
-        raise DraftError("AI_INFER_UNAVAILABLE")
-    if len(response.content) > RESPONSE_BYTES:
-        raise DraftError("AI_INFER_TOO_LARGE")
-    if response.headers.get("content-type", "").split(";")[0] != "application/json":
-        raise DraftError("AI_INFER_PROTOCOL")
-    try:
+        response = send(resolved, body, {**headers, **host}, extensions)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        if not 200 <= response.status_code < 300:
+            raise DraftError("AI_INFER_EFFECT_UNKNOWN")
+        if len(response.content) > RESPONSE_BYTES:
+            raise DraftError("AI_INFER_EFFECT_UNKNOWN")
+        if response.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise DraftError("AI_INFER_EFFECT_UNKNOWN")
         data = strict_json(response.content)
-    except (ValueError, RecursionError, UnicodeError):
-        raise DraftError("AI_INFER_PROTOCOL") from None
-    text, finish_reason = completion(data)
-    result = {
-        "status": "GENERATED",
-        "profile": profile["id"],
-        "model": profile["model"],
-        "endpoint": origin,
-        "status_code": response.status_code,
-        "elapsed_ms": elapsed_ms,
-        "credential": "reference_resolved" if credential is not None else "none",
-        "text": text,
-        "finish_reason": finish_reason,
-        "source": "ACTUAL_MODEL_RESPONSE",
-        "authority": "NONE",
-        "authority_note": "Model output is not an approval, a measurement or a verdict.",
-    }
-    try:
+        text, finish_reason = completion(data)
+        result = {
+            "status": "GENERATED",
+            "profile": profile["id"],
+            "model": profile["model"],
+            "endpoint": origin,
+            "status_code": response.status_code,
+            "elapsed_ms": elapsed_ms,
+            "credential": "reference_resolved" if credential is not None else "none",
+            "text": text,
+            "finish_reason": finish_reason,
+            "source": "ACTUAL_MODEL_RESPONSE",
+            "authority": "NONE",
+            "authority_note": "Model output is not an approval, a measurement or a verdict.",
+        }
         json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError, UnicodeError, RecursionError):
-        raise DraftError("AI_INFER_PROTOCOL") from None
-    return result
+        return result
+    except Exception:
+        raise DraftError("AI_INFER_EFFECT_UNKNOWN") from None
+    finally:
+        try:
+            _release_limit(limit)
+        except Exception:
+            raise DraftError("AI_INFER_EFFECT_UNKNOWN") from None
 
 
-def send(origin: str, body: dict, headers: dict) -> httpx2.Response:
+def send(target: str, body: dict, headers: dict, extensions: dict | None = None) -> httpx2.Response:
     """One owned request, capped during transfer: no environment trust, proxy, redirect, retry."""
     limits = httpx2.Limits(max_connections=1, max_keepalive_connections=0)
     transport = httpx2.HTTPTransport(trust_env=False, retries=0, limits=limits)
@@ -200,14 +218,8 @@ def send(origin: str, body: dict, headers: dict) -> httpx2.Response:
     )
     with httpx2.Client(
         transport=transport, trust_env=False, timeout=timeout, follow_redirects=False
-    ) as client, outbound_deadline(client, OVERALL_SECONDS), outbound_stream(
-        client,
-        "POST",
-        f"{origin}/chat/completions",
-        headers=headers,
-        json=body,
-        timeout_code="AI_INFER_TIMEOUT",
-        unavailable_code="AI_INFER_UNAVAILABLE",
+    ) as client, outbound_deadline(client, OVERALL_SECONDS), client.stream(
+        "POST", target, headers=headers, json=body, extensions=extensions or {}
     ) as response:
         chunks = []
         total = 0

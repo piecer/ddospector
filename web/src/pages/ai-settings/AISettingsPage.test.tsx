@@ -10,8 +10,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AISettingsPage } from "./index";
+import { inferenceFailureHelp } from "./AISettingsPage";
 import { workspaceFixture } from "../../test/fixtures";
 import { assertSettingsInput, parseSettingsSnapshot } from "./wire";
+import { effectJournal } from "../../lib/effect-journal";
 
 const props = () => ({
   data: workspaceFixture(),
@@ -76,6 +78,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  effectJournal.resetForTest();
+});
+
+it("explains exact profile binding failures without exposing a credential value", () => {
+  const message = inferenceFailureHelp("AI_INFER_PROFILE_NOT_AUTHORIZED", "en");
+  expect(message).toContain("endpoint and credential reference");
+  expect(message).toContain("server-side binding");
+  expect(message).not.toContain("DDOSPECTOR_AI_CRED=");
 });
 
 it("creates a stable draft with exact defaults and adopts only the PUT receipt", async () => {
@@ -816,6 +826,7 @@ it("sends exactly one bounded probe per click and shows only the actual response
   expect(probeCall[1]).toMatchObject({ method: "POST" });
   expect(JSON.parse((probeCall[1] as RequestInit).body as string)).toEqual({
     profile_id: "llm-test",
+    settings_revision: 0,
   });
   expect(fetcher.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST")).toHaveLength(1);
   // The saved settings status is not rewritten by a probe result.
@@ -833,7 +844,7 @@ it("runs one admitted inference request and displays only the actual model answe
       return response({
         status: "GENERATED",
         profile: "llm-test",
-        model: "vendor/model",
+        model: "manual-model-id",
         endpoint: "https://models.example.test/v1",
         status_code: 200,
         elapsed_ms: 17,
@@ -863,7 +874,148 @@ it("runs one admitted inference request and displays only the actual model answe
   expect(JSON.parse((call[1] as RequestInit).body as string)).toEqual({
     profile_id: "llm-test",
     prompt: "Summarize the retained evidence",
+    settings_revision: 0,
   });
+  expect(effectJournal.snapshot()["ai-inference"]).toMatchObject({
+    status: "success",
+    snapshot: {
+      profile_id: "llm-test",
+      model: "manual-model-id",
+      endpoint: "https://models.example.test/v1",
+    },
+  });
+  expect(within(result).getByText(/^[0-9a-f]{64}$/)).toBeVisible();
+});
+
+it("keeps inference controls and profile mutations locked while dispatch is pending", async () => {
+  const held = deferred<Response>();
+  const settings = {
+    ...empty(),
+    profiles: [profile({ rate_per_second: 1, rate_per_minute: 60 })],
+  };
+  const fetcher = vi.fn((url: string, init?: RequestInit) => {
+    if (String(url).endsWith("/capability")) return Promise.resolve(response(admittedCapability));
+    if (String(url).endsWith("/ai/inference")) return held.promise;
+    if (init?.method === "GET") return Promise.resolve(response(settings));
+    throw new Error("unexpected request");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.change(screen.getByLabelText("Inference prompt"), { target: { value: "held" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run inference" }));
+  await waitFor(() => expect(effectJournal.snapshot()["ai-inference"]?.status).toBe("pending"));
+  expect(screen.getByLabelText("Inference profile")).toBeDisabled();
+  expect(screen.getByLabelText("Inference prompt")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Edit Review model" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Discover models" })).toBeDisabled();
+  held.resolve(response({
+    status: "GENERATED", profile: "llm-test", model: "manual-model-id",
+    endpoint: "https://models.example.test/v1", status_code: 200, elapsed_ms: 1,
+    credential: "reference_resolved", text: "held answer", finish_reason: "stop",
+    source: "ACTUAL_MODEL_RESPONSE", authority: "NONE",
+    authority_note: "Model output is not an approval, a measurement or a verdict.",
+  }));
+  expect(await screen.findByText("held answer")).toBeVisible();
+});
+
+it("keeps probes fenced after route remount while an inference journal entry is pending", async () => {
+  let release!: (value: { status: string }) => void;
+  const pending = new Promise<{ status: string }>((resolve) => { release = resolve; });
+  void effectJournal.dispatch("ai-inference", {
+    profile_id: "llm-test",
+    model: "manual-model-id",
+    endpoint: "https://models.example.test/v1",
+    prompt_sha256: "a".repeat(64),
+    settings_revision: 0,
+  }, () => pending);
+  const settings = { ...empty(), profiles: [profile()] };
+  const fetcher = probeRouter(settings, admittedCapability, {
+    probe: "connection", endpoint: "https://models.example.test/v1",
+    status: 200, credential: "none", latency_ms: 1,
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const first = render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  first.unmount();
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  fireEvent.click(screen.getByRole("button", { name: "Read probe authority" }));
+  await screen.findByText("Probe authority: admitted");
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Discover models" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/test"))).toHaveLength(0);
+  release({ status: "GENERATED" });
+});
+
+it.each([
+  ["STATE_CORRUPT", 503], ["STATE_UNAVAILABLE", 503], ["AI_SETTINGS_CONFLICT", 409],
+  ["AI_INFER_REQUEST_TOO_LARGE", 413], ["REQUEST_TIMEOUT", 408],
+] as const)("journals %s without claiming a provider effect or retrying", async (code, status) => {
+  const settings = { ...empty(), profiles: [profile({ rate_per_second: 1, rate_per_minute: 60 })] };
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith("/capability")) return response(admittedCapability);
+    if (url.endsWith("/ai/inference")) return response({ code, message: "refused" }, status);
+    return response(settings);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  editField("Inference prompt", "test");
+  fireEvent.click(screen.getByRole("button", { name: "Run inference" }));
+  const group = await screen.findByRole("group", { name: "Inference result" });
+  expect(within(group).getByText(code)).toBeVisible();
+  expect(effectJournal.snapshot()["ai-inference"]).toMatchObject({ status: "error", error: code });
+  expect(screen.queryByText(/reconcile provider usage/i)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Test connection" })).toBeEnabled();
+  expect(fetcher.mock.calls.filter(([url]) => url.endsWith("/ai/inference"))).toHaveLength(1);
+});
+
+it("keeps an uncertain inference receipt after unmount and fences another dispatch", async () => {
+  const settings = {
+    ...empty(),
+    profiles: [profile({ rate_per_second: 1, rate_per_minute: 60 })],
+  };
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith("/capability")) return response(admittedCapability);
+    if (String(url).endsWith("/ai/inference")) throw new TypeError("lost acknowledgement");
+    if (init?.method === "GET") return response(settings);
+    throw new Error("unexpected request");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const view = render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.change(screen.getByLabelText("Inference prompt"), { target: { value: "uncertain" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run inference" }));
+  await waitFor(() => expect(effectJournal.snapshot()["ai-inference"]).toMatchObject({
+    status: "error", error: "AI_INFER_EFFECT_UNKNOWN",
+  }));
+  expect(screen.getByRole("button", { name: "Run inference" })).toBeDisabled();
+  expect(screen.getByText(/will not dispatch another request/)).toBeVisible();
+  view.unmount();
+  expect(effectJournal.snapshot()["ai-inference"]?.error).toBe("AI_INFER_EFFECT_UNKNOWN");
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/ai/inference"))).toHaveLength(1);
+});
+
+it("discards a probe completion whose returned endpoint differs from dispatch", async () => {
+  const settings = { ...empty(), profiles: [profile()] };
+  const fetcher = probeRouter(settings, admittedCapability, {
+    probe: "connection", endpoint: "https://other.example.test/v1",
+    status: 200, credential: "none", latency_ms: 1,
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<AISettingsPage {...props()} />);
+  await screen.findByRole("heading", { name: "Review model" });
+  await readOpenAuthority();
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  const result = await screen.findByRole("group", { name: "Probe result" });
+  expect(within(result).getByText("AI_PROBE_PROTOCOL")).toBeVisible();
+  expect(within(result).queryByText("other.example.test")).not.toBeInTheDocument();
 });
 
 it("keeps inference disabled for a profile whose stored rates are zero", async () => {

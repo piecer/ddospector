@@ -1,6 +1,7 @@
 """FastAPI application wiring."""
 
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from threading import BoundedSemaphore
 
@@ -250,7 +251,12 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
         if not runtime.admitted("DDOSPECTOR_LIVE_OUTBOUND"):
             raise DraftError("LIVE_NOT_AVAILABLE")
         body = await request.body()
-        return await run_in_threadpool(live_api.validate_execution, body, confirmations)
+        return await run_in_threadpool(partial(
+            live_api.validate_execution,
+            body,
+            confirmations,
+            request.headers.get("x-ddospector-confirmed-by"),
+        ))
 
     @application.delete("/api/v1/live/preflight/{state_ref}")
     async def discard_live_preflight(state_ref: str, request: Request):

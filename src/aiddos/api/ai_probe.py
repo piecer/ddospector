@@ -10,16 +10,16 @@ import logging
 import os
 import time
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urlunsplit
+from typing import cast
 
 import httpx2
 
-from .ai_settings import credential_transport_safe
+from .ai_settings import credential_transport_safe, transport_canonical_base_url
 from .encoding import strict_json
 from .errors import DraftError
 from .models import ProbeInput
 from .outbound_deadline import outbound_deadline
-from .outbound_target import stream as outbound_stream
+from .outbound_target import resolved_target
 
 MAX_CREDENTIAL_CHARS = 256
 MAX_MODEL_ENTRIES = 200
@@ -73,7 +73,7 @@ def resolve_credential(profile: dict, environ: dict | None = None) -> str | None
     return value
 
 
-def send(target: str, headers: dict) -> httpx2.Response:
+def send(target: str, headers: dict, extensions: dict | None = None) -> httpx2.Response:
     """One owned request, capped during transfer: no environment trust, proxy, redirect, retry."""
     limits = httpx2.Limits(max_connections=1, max_keepalive_connections=0)
     transport = httpx2.HTTPTransport(trust_env=False, retries=0, limits=limits)
@@ -82,13 +82,8 @@ def send(target: str, headers: dict) -> httpx2.Response:
     )
     with httpx2.Client(
         transport=transport, trust_env=False, timeout=timeout, follow_redirects=False
-    ) as client, outbound_deadline(client, OVERALL_SECONDS), outbound_stream(
-        client,
-        "GET",
-        target,
-        headers=headers,
-        timeout_code="AI_PROBE_TIMEOUT",
-        unavailable_code="AI_PROBE_UNAVAILABLE",
+    ) as client, outbound_deadline(client, OVERALL_SECONDS), client.stream(
+        "GET", target, headers=headers, extensions=extensions or {}
     ) as response:
         chunks = []
         total = 0
@@ -104,10 +99,8 @@ def send(target: str, headers: dict) -> httpx2.Response:
 
 def pinned_origin(base_url: str) -> tuple[str, str]:
     """Return the stored literal origin and its single bounded models target."""
-    url = urlsplit(base_url)
-    path = url.path.rstrip("/")
-    origin = urlunsplit((url.scheme, url.netloc, path, "", ""))
-    return origin, f"{origin}/models"
+    origin = transport_canonical_base_url(base_url)
+    return origin, origin + ("models" if origin.endswith("/") else "/models")
 
 
 def model_entries(data: object) -> list[dict]:
@@ -125,7 +118,12 @@ def model_entries(data: object) -> list[dict]:
             or not 1 <= len(entry["id"]) <= 200
         ):
             raise DraftError("AI_PROBE_PROTOCOL")
-        result.append({"id": entry["id"]})
+        model_id = cast(str, entry.get("id"))
+        try:
+            model_id.encode("utf-8", errors="strict")
+        except UnicodeError:
+            raise DraftError("AI_PROBE_PROTOCOL") from None
+        result.append({"id": model_id})
     return result
 
 
@@ -141,26 +139,30 @@ def handle(store, body: bytes, mode: str) -> dict:
         value = ProbeInput.model_validate(data)
     except Exception:
         raise DraftError("VALIDATION_ERROR") from None
-    return probe(store, value.profile_id, mode)
+    return probe(store, value.profile_id, mode, value.settings_revision)
 
 
-def probe(store, profile_id: str, mode: str) -> dict:
-    profile = next(
-        (entry for entry in store.ai_snapshot()["profiles"] if entry["id"] == profile_id),
-        None,
-    )
-    if profile is None:
-        raise DraftError("AI_PROFILE_NOT_FOUND")
-    origin, target = pinned_origin(profile["base_url"])
+def probe(store, profile_id: str, mode: str, settings_revision: int | None = None) -> dict:
+    if settings_revision is None:
+        snapshot = store.ai_snapshot()
+        settings_revision = snapshot.get("revision", 0)
+    profile = store.bound_ai_profile(profile_id, settings_revision)
+    try:
+        origin, target = pinned_origin(profile["base_url"])
+    except ValueError:
+        raise DraftError("AI_PROFILE_ENDPOINT_INVALID") from None
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     credential = resolve_credential(profile)
     if credential is not None:
         if not credential_transport_safe(profile["base_url"]):
             raise DraftError("AI_CREDENTIAL_TRANSPORT_UNSAFE")
         headers["Authorization"] = f"Bearer {credential}"
+    resolved, host, extensions = resolved_target(
+        target, "AI_PROBE_TIMEOUT", "AI_PROBE_UNAVAILABLE"
+    )
     started = time.monotonic()
     try:
-        response = send(target, headers)
+        response = send(resolved, {**headers, **host}, extensions)
     except httpx2.TimeoutException:
         raise DraftError("AI_PROBE_TIMEOUT") from None
     except httpx2.HTTPError:

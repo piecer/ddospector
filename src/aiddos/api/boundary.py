@@ -18,14 +18,15 @@ from .dev_access import DevelopmentAccess
 from .encoding import strict_json
 from .errors import DraftError, error_response
 from .live_api import MAX_REQUEST_BYTES as LIVE_BODY_BYTES
-from .mcp_broker import MAX_DECISION_BYTES as MCP_DECISION_BODY_BYTES
+from .mcp_broker import MAX_CONNECT_BODY_BYTES as MCP_DECISION_BODY_BYTES
+from .mcp_broker import MAX_TOOL_BODY_BYTES as MCP_TOOL_REQUEST_BYTES
 
 LOCAL_ACCESS = DevelopmentAccess()
 MAX_BODY_BYTES = 256 * 1024
 MAX_BODY_FRAMES = 4096
 BODY_TIMEOUT_SECONDS = 5.0
 OPERATOR_CONFIRMATION_BODY_BYTES = 1024
-MCP_TOOL_BODY_BYTES = MCP_DECISION_BODY_BYTES + 16384
+
 # Shared by all app instances; no queued body readers or per-loop locks.
 _EVIDENCE_UPLOAD = threading.BoundedSemaphore(1)
 ALLOWED_ORIGINS = frozenset(
@@ -44,6 +45,7 @@ SECURITY_HEADERS = frozenset(
         "sec-fetch-site",
         "access-control-request-method",
         "access-control-request-headers",
+        "x-ddospector-confirmed-by",
     }
 )
 DENIAL_PATHS = frozenset(
@@ -173,6 +175,10 @@ class DevelopmentBoundary:
             headers = checked_headers(scope, self.access)
             origin = headers.get("origin")
             if scope["method"] == "OPTIONS":
+                requested_method = headers.get("access-control-request-method")
+                allowed_methods = {"GET", "POST", "PUT"}
+                if LIVE_DISCARD_PATH.fullmatch(scope["path"]):
+                    allowed_methods.add("DELETE")
                 requested_headers = {
                     value.strip().lower()
                     for value in headers.get("access-control-request-headers", "").split(",")
@@ -180,15 +186,15 @@ class DevelopmentBoundary:
                 }
                 if (
                     origin is None
-                    or headers.get("access-control-request-method") not in {"GET", "POST", "PUT"}
-                    or not requested_headers <= {"content-type"}
+                    or requested_method not in allowed_methods
+                    or not requested_headers <= {"content-type", "x-ddospector-confirmed-by"}
                 ):
                     raise DraftError("ORIGIN_NOT_ALLOWED")
                 await Response(
                     status_code=204,
                     headers={
-                        "Access-Control-Allow-Methods": "GET, POST, PUT",
-                        "Access-Control-Allow-Headers": "Content-Type",
+                        "Access-Control-Allow-Methods": ", ".join(sorted(allowed_methods)),
+                        "Access-Control-Allow-Headers": "Content-Type, X-DDoSpector-Confirmed-By",
                     },
                 )(scope, receive, protected_send)
                 return
@@ -214,7 +220,7 @@ class DevelopmentBoundary:
             if MCP_DECISION_PATH.fullmatch(scope["path"]):
                 limit, excess = MCP_DECISION_BODY_BYTES, "MCP_DECISION_TOO_LARGE"
             if MCP_TOOL_PATH.fullmatch(scope["path"]):
-                limit, excess = MCP_TOOL_BODY_BYTES, "MCP_DECISION_TOO_LARGE"
+                limit, excess = MCP_TOOL_REQUEST_BYTES, "MCP_DECISION_TOO_LARGE"
             if scope["path"] == AI_INFERENCE_PATH:
                 limit, excess = AI_INFERENCE_BODY_BYTES, "AI_INFER_REQUEST_TOO_LARGE"
             chat = scope["path"].startswith("/api/v1/chat/")

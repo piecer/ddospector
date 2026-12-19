@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   Locale,
   PageProps,
@@ -33,6 +33,7 @@ import { choose, text } from "./lib/i18n";
 import { AgentPage } from "./pages/ai/AgentPage";
 import { WorkspaceShell } from "./components/WorkspaceShell";
 import { Button, Notice, PageHeader, Panel } from "./components/ui";
+import { effectJournal } from "./lib/effect-journal";
 export type ApplicationProps = {
   pages: Record<RouteId, ComponentType<PageProps>>;
 };
@@ -68,6 +69,7 @@ export function Application({ pages }: ApplicationProps) {
     return navigator.language.startsWith("ko") ? "ko" : "en";
   });
   const [data, setData] = useState<WorkspaceSnapshot | null>(null);
+  const effects = useSyncExternalStore(effectJournal.subscribe, effectJournal.getSnapshot);
   const [connection, setConnection] = useState<"loading" | "ready" | "error">(
     "loading",
   );
@@ -212,6 +214,23 @@ export function Application({ pages }: ApplicationProps) {
           )}
         </Notice>
       )}
+      {effects.history.map((entry) => {
+        const kind = entry.kind;
+        return (
+          <Notice key={entry.lifecycle_id} tone={entry.status === "error" ? "danger" : "warning"}>
+            <strong>{kind === "live" ? "LIVE" : kind === "live-retirement" ? "LIVE state retirement" : kind === "mcp-connect" ? "MCP connection" : kind === "mcp-tool" ? "MCP tool" : "AI inference"} effect · {entry.status}</strong>
+            {entry.error && <p className="mono">{entry.error}</p>}
+            <details>
+              <summary>{choose(locale, "Effect receipt", "효과 영수증")}</summary>
+              <pre className="mono">{JSON.stringify({
+                snapshot: entry.snapshot,
+                result: entry.result,
+                error: entry.error,
+              }, null, 2)}</pre>
+            </details>
+          </Notice>
+        );
+      })}
       {route === "profiles" && scenarioSelection && (
         <SelectedScenarioReadback locale={locale} readback={scenarioReadback} />
       )}

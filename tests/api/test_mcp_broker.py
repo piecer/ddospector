@@ -12,6 +12,7 @@ import pytest
 
 from aiddos.api import mcp_broker
 from aiddos.api.errors import DraftError
+from aiddos.api.operator_confirmation import ConfirmationRegistry
 
 SEEN = []
 SEEN_PATHS = []
@@ -202,6 +203,75 @@ def confirmed_tool_call(client, server, endpoint, *, arguments=None):
     return decision, receipt["confirmation_token"]
 
 
+def nested_result(depth: int) -> dict:
+    value: object = "leaf"
+    for _ in range(depth):
+        value = {"value": value}
+    return {"structuredContent": value}
+
+
+def exact_result_bytes(size: int) -> dict:
+    result = {
+        "content": [
+            {"type": "text", "text": ""},
+            {"type": "text", "text": ""},
+        ]
+    }
+    remaining = size - mcp_broker._portable_json_size(result)
+    first = min(32768, remaining)
+    second = remaining - first
+    assert 0 <= second <= 32768
+    result["content"][0]["text"] = "x" * first
+    result["content"][1]["text"] = "x" * second
+    assert mcp_broker._portable_json_size(result) == size
+    return result
+
+
+class SnapshotStore:
+    def __init__(self, server):
+        self.server = server
+
+    def snapshot(self):
+        return {"mcp_servers": [self.server]}
+
+
+def test_expanded_persisted_endpoint_fits_connect_and_tool_validation_limits(monkeypatch):
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    endpoint = "http://example.test/" + "%F0%9F%98%80" * 480
+    server_id = "00000000-0000-4000-8000-000000000001"
+    store = SnapshotStore({
+        "id": server_id,
+        "endpoint": endpoint,
+        "transport": "streamable_http",
+    })
+    confirmations = ConfirmationRegistry()
+    connect_decision = {
+        "schema_version": 1, "kind": "MCP_CONNECT", "server_id": server_id,
+        "endpoint": endpoint, "confirmed_by": "operator-1",
+        "confirmed_unix_ms": int(time.time_ns() // 1_000_000), "discovery_only": True,
+    }
+    connect_body = mcp_broker.canonical({"server_id": server_id, "decision": connect_decision})
+    assert len(connect_body) <= mcp_broker.MAX_CONNECT_BODY_BYTES
+    connected = mcp_broker.validate_connect(store, connect_body, server_id, confirmations)
+    assert connected["summary"]["endpoint"] == endpoint
+
+    arguments = {"value": ""}
+    arguments["value"] = "x" * (
+        mcp_broker.MAX_ARGUMENT_BYTES - mcp_broker._portable_json_size(arguments)
+    )
+    tool_decision = {
+        "schema_version": 1, "kind": "MCP_TOOL_CALL", "server_id": server_id,
+        "endpoint": endpoint, "tool_name": "read_counter", "arguments": arguments,
+        "confirmed_by": "operator-1",
+        "confirmed_unix_ms": int(time.time_ns() // 1_000_000),
+    }
+    tool_body = mcp_broker.canonical({"server_id": server_id, "decision": tool_decision})
+    assert len(tool_body) <= mcp_broker.MAX_TOOL_BODY_BYTES
+    validated = mcp_broker.validate_tool_call(store, tool_body, server_id, confirmations)
+    assert validated["summary"]["endpoint"] == endpoint
+    assert validated["summary"]["arguments"] == arguments
+
+
 def test_direct_validation_then_operator_confirmation_replaces_manual_hash(
         client, endpoint, monkeypatch):
     server = register(client, endpoint)
@@ -250,6 +320,124 @@ def test_direct_validation_then_operator_confirmation_replaces_manual_hash(
     )
     assert replay.status_code == 409
     assert replay.json()["code"] == "OPERATOR_CONFIRMATION_INVALID"
+
+
+def test_portable_mcp_byte_model_is_stable_for_non_integral_numbers():
+    assert mcp_broker._portable_json_size({"value": 0.1, "other": 3.141592653589793}) == 67
+    assert mcp_broker._portable_json_size({"value": 1, "other": -12}) == 23
+
+
+@pytest.mark.parametrize("code", [
+    "MCP_TIMEOUT", "MCP_UNAVAILABLE", "MCP_RESPONSE_TOO_LARGE", "MCP_PROTOCOL",
+])
+def test_connection_failure_after_token_consumption_is_effect_unknown(monkeypatch, code):
+    consumed = []
+
+    def failed_open(*_args, before_initialize=None, **_kwargs):
+        assert before_initialize is not None
+        before_initialize()
+        raise DraftError(code)
+
+    monkeypatch.setattr(mcp_broker, "_open_session", failed_open)
+    with pytest.raises(DraftError, match="^MCP_CONNECT_EFFECT_UNKNOWN$"):
+        mcp_broker._connected_response(
+            object(), "server", "https://mcp.example.test/mcp",
+            before_initialize=lambda: consumed.append(True),
+        )
+    assert consumed == [True]
+
+
+def test_connection_failure_before_token_consumption_retains_stable_code(monkeypatch):
+    monkeypatch.setattr(
+        mcp_broker,
+        "_open_session",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(DraftError("MCP_TIMEOUT")),
+    )
+    with pytest.raises(DraftError, match="^MCP_TIMEOUT$"):
+        mcp_broker._connected_response(
+            object(), "server", "https://mcp.example.test/mcp",
+            before_initialize=lambda: pytest.fail("must not consume"),
+        )
+
+
+def test_unexpected_connection_exception_after_token_consumption_is_effect_unknown(monkeypatch):
+    def failed_open(*_args, before_initialize=None, **_kwargs):
+        assert before_initialize is not None
+        before_initialize()
+        raise RuntimeError("fixture post-consumption failure")
+
+    monkeypatch.setattr(mcp_broker, "_open_session", failed_open)
+    with pytest.raises(DraftError, match="^MCP_CONNECT_EFFECT_UNKNOWN$"):
+        mcp_broker._connected_response(
+            object(), "server", "https://mcp.example.test/mcp",
+            before_initialize=lambda: None,
+        )
+
+
+def test_unexpected_connection_tail_exception_after_consumption_is_effect_unknown(monkeypatch):
+    def opened(*_args, before_initialize=None, **_kwargs):
+        assert before_initialize is not None
+        before_initialize()
+        return "https://mcp.example.test/mcp", None, None, {}, [], {"tool": {}}
+
+    monkeypatch.setattr(mcp_broker, "_open_session", opened)
+    monkeypatch.setattr(
+        mcp_broker,
+        "_schema_supported",
+        lambda *_: (_ for _ in ()).throw(RuntimeError("fixture schema failure")),
+    )
+    with pytest.raises(DraftError, match="^MCP_CONNECT_EFFECT_UNKNOWN$"):
+        mcp_broker._connected_response(
+            object(), "server", "https://mcp.example.test/mcp",
+            before_initialize=lambda: None,
+        )
+
+
+def test_unexpected_tool_result_exception_after_consumption_is_effect_unknown(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    monkeypatch.setattr(
+        mcp_broker,
+        "_tool_result",
+        lambda *_: (_ for _ in ()).throw(RuntimeError("fixture result failure")),
+    )
+    response = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_TOOL_EFFECT_UNKNOWN"
+
+
+def test_connection_confirmation_actor_mismatch_consumes_no_validation_or_network(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, _ = document(server["id"], endpoint)
+    validated = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/validate",
+        json={"server_id": server["id"], "decision": decision},
+    ).json()
+    SEEN.clear()
+
+    mismatch = client.post(
+        f"/api/v1/operator-confirmations/{validated['validation_id']}",
+        json={"confirmed": True, "confirmed_by": "other-operator"},
+    )
+    assert mismatch.status_code == 409
+    assert mismatch.json()["code"] == "OPERATOR_CONFIRMATION_MISMATCH"
+    assert SEEN == []
+
+    confirmed = client.post(
+        f"/api/v1/operator-confirmations/{validated['validation_id']}",
+        json={"confirmed": True, "confirmed_by": decision["confirmed_by"]},
+    )
+    assert confirmed.status_code == 200
+    assert SEEN == []
 
 
 def test_confirmed_endpoint_path_is_preserved_byte_for_byte(client, endpoint, monkeypatch):
@@ -430,8 +618,8 @@ def test_mcp_discovery_invalid_unicode_is_protocol_error(
     SERVER_INFO["value"] = {"name": "\ud800", "version": "1.0.0"}
     SEEN.clear()
     invalid_info = validated_connect(client, server, decision)
-    assert invalid_info.status_code == 502
-    assert invalid_info.json()["code"] == "MCP_PROTOCOL"
+    assert invalid_info.status_code == 503
+    assert invalid_info.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize"]
 
     SERVER_INFO["value"] = {"name": "fixture-observer", "version": "1.0.0"}
@@ -447,8 +635,8 @@ def test_mcp_discovery_invalid_unicode_is_protocol_error(
     decision["confirmed_unix_ms"] = int(time.time_ns() // 1_000_000)
     SEEN.clear()
     invalid_schema = validated_connect(client, server, decision)
-    assert invalid_schema.status_code == 502
-    assert invalid_schema.json()["code"] == "MCP_PROTOCOL"
+    assert invalid_schema.status_code == 503
+    assert invalid_schema.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
 
 
@@ -545,6 +733,49 @@ def test_tool_validation_preserves_the_full_admitted_argument_boundary(
     assert refused.json()["code"] == "MCP_TOOL_CALL_INVALID"
 
 
+@pytest.mark.parametrize("framing", ["json", "sse"])
+def test_tool_result_depth_and_size_contract_is_reachable_on_the_actual_wire(
+        client, endpoint, monkeypatch, framing):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    FRAMING["mode"] = framing
+
+    TOOL_CALL_RESULT["value"] = nested_result(63)
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    accepted_depth = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert accepted_depth.status_code == 200, accepted_depth.json()
+
+    TOOL_CALL_RESULT["value"] = nested_result(64)
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    rejected_depth = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert rejected_depth.status_code == 503
+    assert rejected_depth.json()["code"] == "MCP_TOOL_EFFECT_UNKNOWN"
+
+    TOOL_CALL_RESULT["value"] = exact_result_bytes(mcp_broker.MAX_RESPONSE_BYTES)
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    accepted_size = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert accepted_size.status_code == 200, accepted_size.json()
+
+    TOOL_CALL_RESULT["value"] = exact_result_bytes(mcp_broker.MAX_RESPONSE_BYTES + 1)
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    rejected_size = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert rejected_size.status_code == 503
+    assert rejected_size.json()["code"] == "MCP_TOOL_EFFECT_UNKNOWN"
+
+
 def test_tool_call_fails_closed_on_schema_constraints_and_incomplete_result(
         client, endpoint, monkeypatch):
     server = register(client, endpoint)
@@ -622,8 +853,8 @@ def test_tool_call_fails_closed_on_schema_constraints_and_incomplete_result(
                 "confirmation_token": malformed_token,
             },
         )
-        assert malformed_schema.status_code == 422
-        assert malformed_schema.json()["code"] == "MCP_TOOL_CALL_INVALID"
+        assert malformed_schema.status_code == 502
+        assert malformed_schema.json()["code"] == "MCP_PROTOCOL"
         assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
 
     TOOLS_RESULT["value"] = {"tools": [{
@@ -690,8 +921,8 @@ def test_tool_call_fails_closed_on_schema_constraints_and_incomplete_result(
         f"/api/v1/mcp/servers/{server['id']}/tools/call",
         json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
     )
-    assert unsupported.status_code == 422
-    assert unsupported.json()["code"] == "MCP_TOOL_CALL_INVALID"
+    assert unsupported.status_code == 502
+    assert unsupported.json()["code"] == "MCP_PROTOCOL"
     assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
 
     TOOLS_RESULT["value"] = {"tools": [{
@@ -746,6 +977,71 @@ def test_tool_call_fails_closed_on_schema_constraints_and_incomplete_result(
     assert SEEN == [
         "initialize", "notifications/initialized", "tools/list", "tools/call"
     ]
+
+    for invalid_result in (
+        {"content": None, "structuredContent": {"value": "ok"}},
+        {"structuredContent": {"value": 2**53}},
+    ):
+        TOOL_CALL_RESULT["value"] = invalid_result
+        decision, token = confirmed_tool_call(client, server, endpoint)
+        SEEN.clear()
+        rejected = client.post(
+            f"/api/v1/mcp/servers/{server['id']}/tools/call",
+            json={
+                "server_id": server["id"],
+                "decision": decision,
+                "confirmation_token": token,
+            },
+        )
+        assert rejected.status_code == 503
+        assert rejected.json()["code"] == "MCP_TOOL_EFFECT_UNKNOWN"
+        assert SEEN == [
+            "initialize", "notifications/initialized", "tools/list", "tools/call"
+        ]
+
+
+@pytest.mark.parametrize("invalid_index", [0, 1])
+@pytest.mark.parametrize("invalid_schema", [
+    {"type": "object", "properties": {}, "required": [[]]},
+    {"type": "object", "properties": {}, "title": 1},
+    {"type": "object", "properties": {}, "examples": {}},
+])
+def test_effect_rediscovery_rejects_any_invalid_schema_before_token_consumption(
+        client, endpoint, monkeypatch, invalid_index, invalid_schema):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    decision, token = confirmed_tool_call(client, server, endpoint)
+    valid = {
+        "name": "read_counter",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    }
+    invalid = {
+        "name": "other_tool" if invalid_index else "read_counter",
+        "inputSchema": invalid_schema,
+    }
+    TOOLS_RESULT["value"] = {
+        "tools": [invalid, valid] if invalid_index == 0 else [valid, invalid],
+    }
+    SEEN.clear()
+
+    refused = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+
+    assert refused.status_code == 502
+    assert refused.json()["code"] == "MCP_PROTOCOL"
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
+
+    TOOLS_RESULT["value"] = {"tools": [valid]}
+    SEEN.clear()
+    retried = client.post(
+        f"/api/v1/mcp/servers/{server['id']}/tools/call",
+        json={"server_id": server["id"], "decision": decision, "confirmation_token": token},
+    )
+    assert retried.status_code == 200, retried.json()
+    assert SEEN == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
 
 
 def test_closed_authority_denies_before_any_storage_or_network_read(client, state_path, endpoint):
@@ -822,8 +1118,8 @@ def test_invalid_server_info_is_not_reported_as_connected(client, endpoint, monk
     decision, confirmation = document(server["id"], endpoint)
     SEEN.clear()
     response = connect(client, server, decision, confirmation)
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize"]
 
 
@@ -835,14 +1131,14 @@ def test_malformed_initialize_or_tools_result_is_a_protocol_refusal(client, endp
 
     CAPABILITIES["value"] = []
     response = connect(client, server, decision, confirmation)
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
 
     CAPABILITIES["value"] = {"tools": {}}
     TOOLS_RESULT["value"] = []
     response = connect(client, server, decision, confirmation)
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
 
 
 @pytest.mark.parametrize("session_id", ["", "é", "x" * 257])
@@ -855,8 +1151,8 @@ def test_invalid_mcp_session_id_is_a_protocol_refusal_before_follow_on_requests(
     decision, confirmation = document(server["id"], endpoint)
     SEEN.clear()
     response = connect(client, server, decision, confirmation)
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize"]
 
 
@@ -872,8 +1168,8 @@ def test_follow_on_response_cannot_replace_the_initialized_session(
 
     response = connect(client, server, decision, confirmation)
 
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
 
 
@@ -889,8 +1185,8 @@ def test_follow_on_response_cannot_introduce_a_session_after_stateless_initializ
 
     response = connect(client, server, decision, confirmation)
 
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
 
 
@@ -903,8 +1199,8 @@ def test_boolean_jsonrpc_response_id_is_not_integer_request_id(
     decision, confirmation = document(server["id"], endpoint)
     SEEN.clear()
     response = connect(client, server, decision, confirmation)
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize"]
 
 
@@ -921,8 +1217,8 @@ def test_initialized_notification_error_body_is_not_ignored(client, endpoint, mo
     decision, confirmation = document(server["id"], endpoint)
     SEEN.clear()
     response = connect(client, server, decision, confirmation)
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize", "notifications/initialized"]
 
 
@@ -941,8 +1237,8 @@ def test_malformed_or_paginated_tool_list_is_not_connected(client, endpoint, mon
     ):
         TOOLS_RESULT["value"] = result
         response = connect(client, server, decision, confirmation)
-        assert response.status_code == 502
-        assert response.json()["code"] == "MCP_PROTOCOL"
+        assert response.status_code == 503
+        assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
 
 
 def test_optional_reference_metadata_is_accepted_but_not_reflected(
@@ -987,12 +1283,67 @@ def test_admitted_connection_reads_the_actual_server_answers(client, endpoint, m
     assert data["source"] == "ACTUAL_SERVER_RESPONSE"
     assert data["server_info"] == {"name": "fixture-observer", "version": "1.0.0"}
     assert data["tool_names"] == ["read_counter"]
+    assert data["tools"] == [{
+        "name": "read_counter",
+        "input_schema": {
+            "type": "object", "properties": {}, "additionalProperties": False,
+        },
+    }]
     assert data["requests_made"] == 3
     assert data["device_control"] == "NOT_IMPLEMENTED"
     assert SEEN == ["initialize", "notifications/initialized", "tools/list"]
     assert resolved == [endpoint]
     # Discovery is not written back: the stored draft still reports no tools.
     assert client.get("/api/v1/workspace").json()["mcp_servers"][0]["tools_count"] == 0
+
+
+@pytest.mark.parametrize("schema", [
+    {"type": "integer", "maximum": 2**60},
+    {"type": "number", "maximum": float(2**53)},
+    {"type": "number", "default": float(2**53)},
+    {"type": "object", "properties": {}, "required": [[]]},
+    {"type": "object", "properties": {}, "required": [{}]},
+    {"type": "string", "description": "\ud800"},
+    {"type": "object", "properties": {"x": {"type": "string", "default": "\ud800"}}},
+])
+def test_discovery_refuses_schemas_that_cannot_be_reflected_exactly(
+        client, endpoint, monkeypatch, schema):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    TOOLS_RESULT["value"] = {"tools": [{"name": "unsafe", "inputSchema": schema}]}
+    decision, confirmation = document(server["id"], endpoint)
+
+    response = connect(client, server, decision, confirmation)
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
+
+
+def test_discovery_refuses_a_normalized_connection_response_over_the_public_cap(
+        client, endpoint, monkeypatch):
+    server = register(client, endpoint)
+    monkeypatch.undo()
+    monkeypatch.setenv("DDOSPECTOR_MCP_OUTBOUND", "1")
+    tools = []
+    for index in range(mcp_broker.MAX_TOOL_ENTRIES):
+        prefix = f"tool_{index:03d}_"
+        tools.append({
+            "name": prefix + "n" * (mcp_broker.MAX_NAME_CHARS - len(prefix)),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+                "description": "x" * 90,
+            },
+        })
+    TOOLS_RESULT["value"] = {"tools": tools}
+    decision, confirmation = document(server["id"], endpoint)
+
+    response = connect(client, server, decision, confirmation)
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
 
 
 def test_sse_framed_answer_is_read_as_the_servers_message(client, endpoint, monkeypatch):
@@ -1016,8 +1367,8 @@ def test_answer_outside_the_agreed_framing_is_a_refusal(client, endpoint, monkey
     decision, confirmation = document(server["id"], endpoint)
     SEEN.clear()
     response = connect(client, server, decision, confirmation)
-    assert response.status_code == 502
-    assert response.json()["code"] == "MCP_PROTOCOL"
+    assert response.status_code == 503
+    assert response.json()["code"] == "MCP_CONNECT_EFFECT_UNKNOWN"
     assert SEEN == ["initialize"]
 
 

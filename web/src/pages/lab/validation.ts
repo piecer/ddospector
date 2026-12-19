@@ -18,20 +18,27 @@ export function validEndpoint(
     value.length > 512 ||
     hasControl(value) ||
     /[\s\\#?]/.test(value) ||
-    !/^https?:\/\//i.test(value)
+    /%(?![\da-f]{2})/i.test(value) ||
+    !/^https?:\/\//.test(value)
   )
     return false;
   // Reject even empty userinfo (https://@host), which URL parsing normalizes away.
-  const authority = /^https?:\/\/([^/?#]+)/i.exec(value)?.[1];
+  const authority = /^https?:\/\/([^/?#]+)/.exec(value)?.[1];
   if (!authority || authority.includes("@")) return false;
   try {
     const url = new URL(value);
+    if (/(?:^|\/)(?:(?:\.|%2e)){1,2}(?:\/|$)/i.test(url.pathname)) return false;
+    let canonical = url.toString();
+    const afterAuthority = value.slice(value.indexOf("//") + 2);
+    if (!afterAuthority.includes("/") && canonical.endsWith("/"))
+      canonical = canonical.slice(0, -1);
     return (
       Boolean(url.hostname) &&
       (url.protocol === "http:" || url.protocol === "https:") &&
       !url.username &&
       !url.password &&
-      !url.hash
+      !url.hash &&
+      canonical === value
     );
   } catch {
     return false;
