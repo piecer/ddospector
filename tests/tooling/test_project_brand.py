@@ -34,6 +34,21 @@ def test_public_make_commands_use_ddospector_entrypoints():
     assert "DDoSpector · local UI workspace" in makefile
     assert ".venv/bin/python -m uvicorn ddospector.api.app:app" in makefile
     assert ".venv/bin/python -m ddospector.runs.migrate" in makefile
+    assert "--workers 1 --no-proxy-headers" in makefile
+
+
+def test_all_owned_uvicorn_cli_paths_pin_one_worker():
+    sources = [
+        (ROOT / "Makefile").read_text(),
+        (ROOT / "web/playwright.config.ts").read_text(),
+        (ROOT / "tools/phase1_local.py").read_text(),
+        (ROOT / "tools/s02_web_probe.py").read_text(),
+        (ROOT / "tests/api/smoke_loopback.py").read_text(),
+        (ROOT / "docs/NAMING.md").read_text(),
+    ]
+    for source in sources:
+        assert "--workers" in source
+        assert '"1"' in source or "--workers 1" in source
 
 
 def test_setup_installs_the_browser_used_by_playwright():
@@ -58,3 +73,27 @@ def test_default_browser_suite_has_hosted_runner_headroom():
     match = re.search(r"globalTimeout:\s*([0-9_]+)", config)
     assert match is not None
     assert int(match.group(1).replace("_", "")) >= 300_000
+
+
+def test_live_deployment_docs_pin_the_authenticated_tls_ingress():
+    development = (ROOT / "docs/DEVELOPMENT_ACCESS.md").read_text()
+    for text in (
+        "인증된 TLS reverse proxy",
+        "127.0.0.1:5173",
+        "WebSocket upgrade",
+        "browser의 외부 `Origin`은 그대로",
+        "Vite upstream의 `Host`는 `127.0.0.1:5173`으로 재작성",
+        "직접 5173/5180 접근",
+    ):
+        assert text in development
+    for path in (
+        ROOT / "README.md",
+        ROOT / "docs/UI_IMPLEMENTATION_CONTRACT.md",
+        ROOT / "docs/CHAT_TOOLS_CONTRACT.md",
+    ):
+        source = path.read_text()
+        assert "authenticated TLS reverse" in source
+        assert "loopback" in source
+    assert "explicit unauthenticated development\nLAN exception" not in (
+        ROOT / "docs/UI_IMPLEMENTATION_CONTRACT.md"
+    ).read_text()

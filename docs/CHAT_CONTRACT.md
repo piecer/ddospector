@@ -1,8 +1,15 @@
 # CHAT-01: explicit local-model text chat
 
-Development LAN access is an explicit exception to the default loopback browser
-boundary; see `DEVELOPMENT_ACCESS.md`. It does not widen model endpoint support,
-session consent, execution permissions or tool approval authority.
+External development access is an explicit exception to the default loopback browser
+boundary and is supported only through the authenticated TLS ingress in
+`DEVELOPMENT_ACCESS.md`. It does not create application authentication, model endpoint
+support, session consent, execution permissions or tool approval authority, but every
+client admitted by that ingress can exercise the same unauthenticated chat consent and
+history APIs.
+For a credential-free supported local profile, CHAT-01 requires no
+`DDOSPECTOR_AI_OUTBOUND` process flag: an admitted client can read retained chat,
+create a session and turn, and trigger the server host's local model request. Neither
+`/api/v1/chat/runtime` nor exact session/endpoint consent is user authentication.
 
 Acceptance is recorded per exact source revision and requires feature tests, independent implementation review and real-model browser verification before promotion. This contract is distinct from historical AI-02 draft/preview acceptance and from later configuration-tool/device stages; the contract itself is not an acceptance receipt.
 
@@ -14,11 +21,11 @@ The Agent screen supports a conversation with an explicitly selected local model
 
 The selected model is the AI settings `agent_profile_id`, or `default_profile_id` when the agent binding is null. No first-profile fallback. The operator sees and confirms the literal model and complete completion endpoint when creating a conversation. Saving configuration does not activate a session. A supported configuration is not proof that its model server is healthy or that its model ID exists.
 
-The first adapter is local, unauthenticated OpenAI-compatible Chat Completions: `format=openai`, `http`, host `localhost`, `127.0.0.1` or `::1`, path `/v1` or `/v1/`, optional valid port. The completion path appends `/chat/completions`. `localhost` dials `127.0.0.1` directly while preserving Host. There is no DNS fallback, proxy/environment inheritance, redirect, alternate endpoint, retry or automatic model discovery. Credential references are not resolved by default: a nonempty `credential_env` fails before dispatch. Only when the operator has admitted the outbound authority for the process (`docs/AI_SETTINGS_CONTRACT.md`, "Admitted outbound probe") is the named reference resolved for the single owned request and sent as `Authorization: Bearer` — the value is never stored, returned, logged or reflected. Authentication therefore stays on the loopback endpoint; remote HTTPS support is not claimed. Other schemes/hosts/paths/formats fail before dispatch.
+The first adapter is local, unauthenticated OpenAI-compatible Chat Completions: `format=openai`, `http`, host `localhost`, `127.0.0.1` or `::1`, path `/v1` or `/v1/`, optional valid port. The completion path appends `/chat/completions`. `localhost` dials `127.0.0.1` directly while preserving Host. There is no DNS fallback, proxy/environment inheritance, redirect, alternate endpoint, retry or automatic model discovery. Credential references are not resolved by default: a nonempty `credential_env` fails before dispatch. Only when the operator has admitted the outbound authority for the process (`docs/AI_SETTINGS_CONTRACT.md`, "Admitted outbound requests (2026-12-12)") is the named reference resolved for the single owned request and sent as `Authorization: Bearer` — the value is never stored, returned, logged or reflected. Authentication therefore stays on the loopback endpoint; remote HTTPS support is not claimed. Other schemes/hosts/paths/formats fail before dispatch.
 
-`streaming` is honored; false is one response, not fake token streaming. `max_tokens=0` omits the field; positive values through4096 use the configured `max_tokens`/`max_completion_tokens` field. Empty thinking/effort, unspecified zero rate and retry attempts -1/0 are supported; positive rate/retry overrides or nonempty thinking/effort are rejected, not ignored. Context capacity remains configuration metadata, not automatic compression. Provider reasoning fields are not persisted/displayed; tool/function calls are never executed.
+`streaming` is honored; false is one response, not fake token streaming. `max_tokens=0` omits the field; positive values through 4096 use the configured `max_tokens`/`max_completion_tokens` field. Empty thinking/effort, unspecified zero rate and retry attempts -1/0 are supported; positive rate limits, positive retry attempts or nonempty thinking/effort are rejected, not ignored. A positive retry interval is inert when attempts remain -1/0. Context capacity remains configuration metadata, not automatic compression. Provider reasoning fields are not persisted/displayed; tool/function calls are never executed.
 
-Legacy workspace OFFLINE mode refers to test execution. Existing workspace/AI-settings false/not_tested flags describe the legacy draft surface; `/api/v1/chat/runtime` is the separate chat capability authority. Existing `/runs`, `/agent/execute`, `/ai-settings/test` and `/ai-settings/models` denials remain unconditional. This remains a single-operator loopback application, not production authentication/RBAC or remote deployment.
+Legacy workspace OFFLINE mode refers to test execution. Existing workspace/AI-settings false/not_tested flags describe the legacy draft surface; `/api/v1/chat/runtime` is separate chat capability metadata, not authentication. CHAT-01 itself grants no authority to `/runs`, AI settings probes or agent execution. `/agent/execute` remains unconditionally denied; `/runs` and the two AI probe routes are default-denied and open only under their separate exact process authorities documented in the LIVE and AI settings contracts. The default deployment is single-operator loopback; enabling the external development ingress makes chat history and local-model dispatch remotely reachable without production application authentication/RBAC and therefore requires the authenticated ingress controls described in `DEVELOPMENT_ACCESS.md`.
 
 ## Limits and persistence
 
@@ -62,7 +69,7 @@ Snapshot: type=snapshot, full Turn, text=null. Delta: type=delta, turn=null, non
 
 Capture the initial snapshot and register its subscriber under the same publication lock; then emit only revisions greater than that snapshot. Initial snapshot repairs old cursors; future cursors are rejected. Clients replace on snapshots, append each contiguous delta exactly once and reject mismatched turn/order/schema. Terminal snapshot closes the stream. EOF alone is never completion.
 
-Decoded text caps differ from serialization caps: compact ensure_ascii=false JSON responses and downstream SSE data records allow1MiB, including escape-heavy controls. Incomplete downstream frame buffer adds only128 framing bytes. Upstream frame cap remains64KiB; cumulative upstream/downstream data is2MiB each. Downstream budget exhaustion detaches observation, not provider work, and requires GET readback. Event ring<=1024 records/512KiB; at most2 subscribers, each queue<=16 records and1MiB; slow/overflow observers close without blocking Stop/provider cleanup. Stream lifetime<=125s.
+Decoded text caps differ from serialization caps: compact ensure_ascii=false JSON responses and downstream SSE data records allow1MiB, including escape-heavy controls. Incomplete downstream frame buffer adds only128 framing bytes. Upstream frame cap remains64KiB; cumulative upstream/downstream data is2MiB each. Downstream budget exhaustion detaches observation, not provider work, and requires GET readback. There is no retained event replay ring: subscription starts with the authoritative current snapshot. At most2 subscribers are active, each queue<=16 records and1MiB; slow/overflow observers close without blocking Stop/provider cleanup. Stream lifetime<=125s.
 
 Resource byte caps precede UTF-8/JSON interpretation: an oversized upstream raw
 frame, cumulative upstream bytes or decoded assistant output produces

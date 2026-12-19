@@ -12,7 +12,7 @@ These identity strings follow the operator's `NAME.md`. They describe the projec
 
 ```sh
 uv sync --frozen
-.venv/bin/python -m uvicorn ddospector.api.app:app --host 127.0.0.1 --port 5180
+.venv/bin/python -m uvicorn ddospector.api.app:app --host 127.0.0.1 --port 5180 --workers 1 --no-proxy-headers
 .venv/bin/python -m ddospector.api.scenario_recovery --help
 .venv/bin/python -m ddospector.runs.migrate
 .venv/bin/python -m ddospector.runs.worker

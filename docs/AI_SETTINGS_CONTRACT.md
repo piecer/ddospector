@@ -9,8 +9,9 @@ CHAT-01 text-chat runtime. See `CHAT_CONTRACT.md` for explicit chat-session cons
 supported local providers, durable conversations and runtime capability/status.
 The stored `execution_enabled=false` and `connection_status=not_tested` fields
 describe configuration drafts; they are not a measurement of an active chat.
-Saving a profile still performs no inference, and all legacy denial endpoints below
-remain denied. CHAT-01 does not resolve credential environment references.
+Saving a profile still performs no inference. The outbound routes remain default-closed
+and become active only under the exact process authority below. CHAT-01 has its own
+credential-free local-profile contract.
 
 Included: multiple named profiles; protocol is distinct from vendor; manual model ID and Base URL; explicit default; independent streaming/context/output/thinking/effort controls; profile-level connect/empty/stream retry overrides.
 
@@ -61,7 +62,7 @@ UI states "not read" and keeps the actions locked.
 - `name`: 1..120 characters, nonblank, no surrounding whitespace or control characters; unique using casefold comparison.
 - `format`: `anthropic` | `openai` | `openai-responses`. `openai` means Chat Completions, not a vendor restriction.
 - `model`: 1..200 characters, nonblank, no surrounding whitespace or control characters. Preserve the literal identifier.
-- `base_url`: empty or an absolute HTTP(S) URL, <=512 characters; valid hostname/port; no userinfo (including empty userinfo), query, fragment, backslash, whitespace/control characters or percent-encoded authority. Saving performs no DNS or connection. When `credential_env` is nonempty, a newly admitted PUT requires HTTPS or a literal loopback HTTP address; an older unsafe stored profile remains readable/editable but all requests are refused until corrected.
+- `base_url`: empty or an absolute HTTP(S) URL, <=512 characters; valid hostname/port; no userinfo (including empty userinfo), query, fragment, backslash, whitespace/control characters or percent-encoded authority. A new PUT additionally requires byte equality with the actual HTTPX transport URL: lowercase canonical scheme/host, no explicit default or noncanonical port, no literal or percent-encoded dot-segment aliases, valid percent escapes and already encoded non-ASCII host/path bytes. Saving performs no DNS or connection. Historical noncanonical bytes remain readable but cannot be republished or used by probe/inference until the operator reviews and saves a canonical endpoint. When `credential_env` is nonempty, a newly admitted PUT also requires HTTPS or a literal loopback HTTP address.
 - `credential_env`: empty or `[A-Z][A-Z0-9_]{0,63}`. This is a server environment-variable reference, not a key. Every inference requires the SHA-256 of canonical `{profile_id, base_url, credential_env}` to be present in the operator-owned `DDOSPECTOR_AI_CREDENTIAL_BINDINGS` comma-separated allowlist, including profiles with an empty credential reference. The binding is checked before DNS, socket access or credential resolution. A named value is resolved only for the one admitted request that needs it; it is never stored, returned, logged or reflected, and responses carry only `reference_resolved` or `none`.
 - `rate_per_second`: integer 0..1000000; 0 disables inference for this profile, positive values cap one-second admissions.
 - `rate_per_minute`: integer 0..1000000; 0 disables inference for this profile, positive values cap one-minute admissions.
@@ -93,12 +94,36 @@ Transport uses no environment trust, proxy, redirect or retry, one connection wi
 `Accept-Encoding: identity`, a 65536-byte response cap during transfer and a 12-second absolute
 response deadline. Credentials require HTTPS except for a literal loopback HTTP address.
 
-Probe input is strict `{profile_id}` and returns the established probe response shapes. Inference
-input is strict `{profile_id,prompt}` (prompt 1..4096) and currently supports `format=openai` Chat
-Completions only. Both stored rate limits must be positive; server-side per-profile one-second,
-one-minute and concurrency gates run before the provider request. The inference response reports
-actual provider text only with `source=ACTUAL_MODEL_RESPONSE`, `authority=NONE`; empty or malformed
-provider answers are refusals, never substituted text.
+Probe input is strict `{profile_id,settings_revision}` and returns the established probe response
+shapes. Inference input is strict `{profile_id,prompt,settings_revision}`. Under the store lock the
+server compares the supplied settings revision and copies that exact profile before allowlist,
+credential, DNS or network access. A same-ID profile edit therefore fails with
+`AI_SETTINGS_CONFLICT` before any effect. The browser
+binds each request to an immutable selected profile/endpoint snapshot and discards a response whose
+mode or endpoint does not match. The prompt is 1..4096 Unicode scalars; lone surrogates are refused
+before dispatch. Inference currently supports `format=openai` Chat Completions only. Both stored rate limits must be
+positive; server-side per-profile one-second, one-minute and concurrency gates run before the
+provider request. The browser publishes an immutable document-lifetime effect snapshot containing
+profile, model, endpoint and prompt SHA-256 before dispatch, then accepts a success receipt only when
+its profile/model/endpoint match that snapshot. Controls and settings mutations are locked while the
+effect is pending; stale completions are discarded.
+
+After provider dispatch, timeout, transport loss, non-2xx provider response, oversized/unreadable or
+malformed provider data, browser response loss and invalid success receipts all become
+`AI_INFER_EFFECT_UNKNOWN`. The receipt is retained across route unmount with explicit no-retry
+guidance, and the current application session fences another inference until the operator reconciles
+provider usage/billing and deliberately reloads the application. Proven pre-dispatch refusals such as
+closed authority, invalid input, missing profile, noncanonical endpoint, failed allowlist, unavailable
+credential or rate admission retain their exact stable codes. The API's request-body timeout
+(`REQUEST_TIMEOUT`) and oversized input (`AI_INFER_REQUEST_TOO_LARGE`) occur before the provider
+request; a browser-side timeout without a verified refusal does not prove this. Model output remains
+`source=ACTUAL_MODEL_RESPONSE`, `authority=NONE` and grants no approval, measurement or verdict.
+`settings_revision` is a strict JSON integer in `0..9007199254740991`; booleans, integral/fractional
+floats, negatives and oversized values are refused before profile, allowlist, credential, DNS,
+limiter or network access. `AI_SETTINGS_CONFLICT` is likewise a proven pre-dispatch refusal and is
+never relabeled as effect uncertainty.
+Model-discovery IDs are bounded Unicode-scalar UTF-8 strings. Escaped lone surrogates are classified
+as `AI_PROBE_PROTOCOL`; valid astral scalar characters remain literal model-ID data.
 
 The routes write no model/probe results to draft storage. `connection_status` remains `not_tested`
 and `execution_enabled` remains false because those fields describe configuration/agent execution,
@@ -121,6 +146,7 @@ GET must return a fresh projection; modifying a prior response cannot mutate sto
 - Close during a pending mutation remains possible; late settlement must not reopen a dialog or move focus into newer work. Do not relax the App's existing stale-workspace fieldset boundary or portal unsaved forms around it.
 - Clear form state between profiles; no stale advanced values from another profile. Changing away from Chat Completions explicitly resets the incompatible max_tokens_field control, with visible protocol guidance.
 - Existing workspace audit refresh may happen after acknowledged save, but must not turn a successful settings save into a claimed failed mutation or permit a duplicate PUT.
+- Changing the selected profile, prompt or saved settings invalidates prior page-local probe/inference display. A terminal effect receipt remains in the application shell for inspection; mutable form state never relabels it.
 
 ## Verification/ownership
 
