@@ -93,13 +93,13 @@ make lint
 make build
 ```
 
-`test-phase1` collects the new coordinator/CLI/locking tests, one real private-PG
-normal execution with a separate one-shot process, retained pure compiler tests,
-and tooling tests. Docker and the already-cached PostgreSQL image required by the
-owned test harness must be available. It does not execute the deferred W2 outage,
+`test-phase1` collects the coordinator/CLI/locking tests, the private PostgreSQL
+normal and supervised recovery cases, pure compiler tests and tooling tests.
+Docker and the already-cached PostgreSQL image required by the owned test
+harness must be available. It does not execute the deferred W2 outage,
 restart, failover or retry-exhaustion campaign. The original full targets remain.
 
-The database proof uses real in-process ASGI HTTP responses and separate worker/operator
+The normal database proof uses real in-process ASGI HTTP responses and separate worker/operator
 processes, not a network API or browser. It checks selected-run completion, untouched
 queued work, repeat refusal, raw stored-result/HTTP agreement, a real claimed lease
 that is inspected before and after expiry, exact compare-and-set requeue, stale
@@ -108,8 +108,34 @@ while another real unexecuted claim exists. The prior-attempt row is an admissio
 fixture; the operator recovery path uses the real PostgreSQL transition and event
 transaction.
 
-The current normal-wire corpus is freshly captured from that ASGI/PG/worker path;
+The current normal-wire corpus was captured from that normal ASGI/PG/worker path;
 its 39 synthetic consumer negatives are retained unchanged. Producer-source and
 response-byte checks remain enforced. Historical TCP/browser capture evidence is
 preserved in Git and campaign artifacts, not relabeled as fresh Phase-1 browser
 verification. The owned network API/UI operator workflow is a separate milestone.
+
+### M1-2: supervised lease recovery
+
+`test_supervised_recovery_fences_late_completion` exercises a different path in a
+fresh, isolated database. A separate supervised worker commits the two preparation
+steps. The test injects a cooperative stop immediately before publication, not a
+process crash or a database failure. At that checkpoint the probe starts a
+competing worker and independently checks that operator inspection returns
+`BUSY` while the first holds the directory lock. Both workers are direct children
+of the probe in its process group. A timeout test checks cleanup using two
+blocked child processes without a database. After interruption the probe waits for
+the actual lease to expire; it does not rewrite job rows or seed the clock.
+
+The test inspects the Run and reconciles it only with its exact observed state
+and generation. It checks that the transition happens once, leaves the sibling
+untouched and releases the leased slot. **REQUEUED does not make this previously
+attempted Run eligible for the supervised worker.** It remains unfinished. A
+separate, never-attempted Run can now finish exactly once when explicitly selected.
+
+The probe reconstructs the old claim in memory and submits a heartbeat and a
+validated completion through the production transitions, both after expiration
+and after the sibling succeeds. It checks refusal against unchanged PostgreSQL
+rows, events, quota and results. While the lease is valid it also varies the
+attempt, generation and owner token one at a time. These are controlled stale
+writes, not an old OS process returning after exit. Restart tests remain separate;
+this proof does not authorize automatic recovery or close full S02/W2.
