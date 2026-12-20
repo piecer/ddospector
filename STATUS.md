@@ -224,14 +224,18 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - `p204-next-X07eny7A`: 격리 PostgreSQL과 별도 평가 프로세스로 OFFLINE Run 4건의 보고서 13건을 생성했다. 원본 재조회·재평가·저장 결과가 일치했다. 같은 파일명과 100% 일치율도 등록된 합성 쌍이 아니면 출처 `UNVERIFIED`, 결과 `UNKNOWN`이었다.
 - 실제 ASGI 응답 바이트를 Node와 Chromium에서 재생했다. 수정 전 유효한 보고서 7건(차단 3·탐지 필수 4)이 거절됐고, 수정 후 13건 모두 표시됐다. 영·한 JSON은 같은 내용과 바이트를 유지했고 독립 HTML에도 단일 기준 결과와 방어 미평가 상태가 표시됐다. 운영 서비스 연동 시험이나 실측 평가 수용은 아니다.
 
-## M2-1 · 오프라인 판정 기준 검토 (2026-12-20)
+## M2-1 · 오프라인 판정 계약 확정 (2026-12-20)
+
+운영자는 [M2-1 계약](docs/stages/S04_OFFLINE_EVALUATION.md)에서 기존 파일의 오프라인 평가를 우선하고(D1), 비식별 입·출력 PCAP과 서비스 관측, 정책상 필요한 장비 이벤트·자원 지표를 대상으로 정했다(D2). 기준별 결과·근거와 여섯 분류 중 해당하는 요약 하나를 함께 표시한다(D3). 근거 또는 시각 경계가 불명확하면 보류하며, 반입한 원본·판정 근거·실패 기록은 자동 삭제하지 않는다.
+
+결정 범위는 계약이다. [S02~S04 잔여 작업](docs/IMPLEMENTATION_CAMPAIGN.md#m2-1)과 G3는 미완료다. 새 자료 반입·실측 판정·운영 변경은 없으며 `defense_verdict`는 계속 `null`이다.
 
 `c6e2914`에서 [기존 합성 평가](docs/PHASE2_ACCEPTANCE.md)를 다시 확인했다. 입·출력 기록이 10건 중 9건 일치한 두 예제는 같은 95~100% 정책에서 서로 다른 결과를 냈다. 수집 범위가 확인된 예제는 `VIOLATED`, 범위를 모르는 예제는 `UNKNOWN`이었다. 세 예제 모두 재조회한 보고서가 최초 결과와 같았고 `defense_verdict`는 `null`이었다.
 
 - **보정 전(`7cf6a51`)**: 탐지가 필수인 합성 대조에서 분석기와 보고서는 `UNKNOWN`이었지만 `rules.criteria()`는 빈 장비 이벤트 객체에도 탐지를 `SATISFIED`로 표시했다. 저장 보고서에서 탐지 성공이 발행된 문제는 아니다.
 - **[기존 P2-04 보조표 보정](docs/PHASE2_EVALUATION.md#p2-04-correction-capture-only-criteria)**: 캡처만으로 확인할 수 없는 탐지와 전체 필수 자료 충족 여부는 `UNKNOWN`으로 유지한다. 사실 분리 항목은 비교 사실이 있고 양쪽 관측값이 분석 기록과 자료형까지 일치할 때만 충족이다. 별도 `defense_gate`는 역할 값의 존재만 확인하며 실측 판정 권한을 주지 않는다.
-- [M2-1 계약 초안](docs/stages/S04_OFFLINE_EVALUATION.md) §4에서 현행 단일 규칙과 실측 평가 제안을 분리했다. 예를 들어 탐지가 필수가 아닌 차단 정책에서 전달 상한이 양수이거나 장비 이벤트를 별도로 요구하면, 선언은 유효해도 v1 보고서를 만들 수 없다. [합성 보고서 시험](tests/evidence/test_report_codec.py)은 이 차이를 확인한다.
-- **결정 대기**: D1~D3(우선순위·자료 범위·요약 용어와 순서), §2.2의 품질·보존 조건과 §4.2의 시각 오차 기준은 미확정이다. [S02의 잔여 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward)과 [S03·S04 수용 절차](docs/IMPLEMENTATION_CAMPAIGN.md)는 그대로다. 실측 판정 구현이나 운영 변경은 없다.
+- **v1 회귀(`edf254c`)**: [합성 보고서 시험](tests/evidence/test_report_codec.py)은 유효한 선언과 v1 보고서 생성 가능 여부를 구별한다. 탐지 비필수 차단 정책의 전달 상한이 양수이거나 장비 이벤트를 별도로 요구하면 선언이 유효해도 적용할 v1 규칙은 없다.
+- **검증 범위**: 커밋 전 동일 트리에서 전체 직렬 검증을 실행했다. Web의 Chat 재캡처 승인 대기 항목은 통과로 세지 않았다. 커밋 후 별도 체크아웃에서 `make doctor`, `make lint`, `make build`, `make test-phase2-evaluation`과 합성 보고서 재조회·Run/이벤트 불변·시험 DB 정리를 확인했다. 이는 실측 계약 구현 검증이 아니다.
 
 ## G2 · 감독형 OFFLINE 상태 보존 판정 (2026-12-20)
 
@@ -273,7 +277,7 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## 다음
 
-1. M2-1의 오프라인 평가 자료와 판정 용어를 운영자와 확정하고, S02·S03의 미충족 선행 조건을 명시한다. G2 판정만으로 실측 자료 처리나 실행 권한을 열지 않는다.
+1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A03 원본 읽기 도중 요청 취소와 늦은 등록 방지를 우선 확인한다. 시한 초과·서버 종료 시험으로 대체하지 않는다. W2는 별도 보류다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
