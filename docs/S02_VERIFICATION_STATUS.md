@@ -2,12 +2,49 @@
 
 The original full S02 remains **unaccepted/deferred**. The separately approved
 supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` and
-`PHASE1_LOCAL.md`. The checkpoint evidence below predates that scope change and
-is preserved as historical S02 evidence, not the current Phase-1 acceptance list.
+`PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
+the narrower follow-up checks. They are not the Phase 1 acceptance list.
+
+## S02 closure order
+
+The [M2-1 decision](IMPLEMENTATION_CAMPAIGN.md#m2-1) sets the order of work,
+not a waiver. Start with the admission evidence below. The groups organize
+the [open proofs](#what-carries-forward); the [original acceptance matrix](stages/S02_RUNS.md#10-acceptance-matrix--all-required-no-inherited-substitutions)
+still governs each row. Do not count a partial witness as a closed row.
+
+| Review in order | Rows | What a reviewer still needs |
+|---|---|---|
+| Source and admission | A01, A02, A03, A04, A12 | Preserve the S01 source and denials. Correlate real HTTP, snapshot bytes, queue and reservation through capture cancellation, late reads, lost acknowledgements and same-key replay. |
+| Ownership and publication | A05, A06, A07, A08, A09, A10, A14 | Separate the supervised cases from the deferred W2 proofs. Show claim exclusivity, stale-owner rejection, terminal atomicity, real outage and retry/deadline behavior, and repeatable worker results. |
+| Capacity and storage | A11, A13, A15 | Account for retained and in-flight work through cleanup. Verify bounded concurrent reads, unavailable versus empty state, privilege limits, corruption refusal and disposal failures. |
+| Client and integration | A16, A17, A18, A19 | Bind final HTTP bytes to Node and Chromium, including negative cases. Cover browser mutations, lost replies, receipt recovery, degraded storage, maximum content, keyboard access and both locales. |
+| Release | A20 | Review the integrated candidate and verify drain, ownership and cleanup, all required gates, committed bytes and separately authorized active checks. |
+
+**Later G2 evidence:** the [supervised durability check](PHASE1_WORKER.md#g2-supervised-offline-state-retention)
+compared stored rows across a PostgreSQL restart **after clients and workers
+exited**. This supplements the API-only restart evidence below. It does not
+cover a lost database during commit, every terminal state or automated
+recovery. The [W2 limits](#non-waived-limits) still apply. Ordinary browser
+tests exclude `runs.spec.ts` (`web/playwright.config.ts:22`); neither their
+success nor historical replay replaces the dedicated integration cases.
+
+### Admission evidence at `edf254c` (2026-12-20)
+
+In a clean detached checkout, `uv run --offline --frozen pytest tests/runs/test_offline_boundary.py tests/runs/test_offline_repository.py -q`
+passed. The `m21-approved-tqDgOhFY` receipt retains the JUnit results and
+owned database cleanup journals. These are [I1 checks](stages/S02_I1_ADMISSION.md#verification-and-evidence-boundaries), not W2.
+
+| Observed | Still missing from this check |
+|---|---|
+| [Durability probe](../tests/runs/offline_probe.py) compared the queued detail over HTTP after API restart, saw 503 while PostgreSQL was stopped, then read by request ID and replayed on the same volume. | Decoded HTTP equality is not an independent raw SQL byte comparison for that same request. No worker was publishing during the restart. |
+| A controlled hold inside the registry reader exercised timeout and incomplete shutdown. After release the source bytes were unchanged and the independent input count had not grown. | The hold is test instrumentation. Shutdown is not ASGI cancellation at that read. The next gap is to distinguish cancellation from expiry and establish original-thread lock/descriptor release and absence of late writes in both paths. |
+| Concurrent identical requests yielded one 202 and three 200 responses. A separate injected error after a real commit yielded `RUN_COMMIT_UNCERTAIN` and a successful by-request read. | Neither case combines a dropped browser acknowledgement, unavailable maximum source and both 404/commit orders. |
+| [Boundary tests](../tests/runs/test_offline_boundary.py) rejected malformed requests and denied LIVE before driver access. | Driver guards do not prove all malformed, legacy and cleanup cases against a real store. |
 
 ## M1-5 evidence and deferrals
 
 The scope here is post-recovery **observation**, not full S02 acceptance.
+“No new” and “prior” in this section refer to the M1-5 checkpoint only.
 The local check uses the supervised worker from `d91a2d6` and the operator
 handoff from `4684f35`. [Reproduction and limits](S02_RUNS_UI.md#m1-5-read-only-history-after-operator-recovery).
 
