@@ -48,7 +48,10 @@ export type Facts = {
 export type Report = Provenance & {
   schema_version: 1;
   kind: "offline_capture_criterion";
-  rule_id: "TCP_ALLOW_CAPTURE_V1";
+  rule_id:
+    | "TCP_ALLOW_CAPTURE_V1"
+    | "TCP_BLOCK_EXPECTATION_V1"
+    | "DETECTION_EXPECTATION_V1";
   scope: "CAPTURE_RECORDSET_ONLY";
   evidence_id: string;
   run_id: string;

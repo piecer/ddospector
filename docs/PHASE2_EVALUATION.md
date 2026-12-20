@@ -1,5 +1,9 @@
 # P2-02 frozen implementation contract
 
+The original P2-02 contract below describes the first ALLOW-only release.
+For the current v1 rule IDs, issue checks and report consumer, see
+[Web and stored report agreement](#p2-04-web-and-stored-report-agreement).
+
 Base: f8a8a9b1d263299260092e9905ce447c81db84ab. P2-01 backend accepted;
 final Evidence UI/TCP/ordinary-open acceptance remains P2-03. Files/retained bytes
 only: no packet transmission/capture/DUT, LIVE, AI/MCP, W2 or recovery campaign.
@@ -199,3 +203,22 @@ respective analyzer records, including scalar types, and matching facts must
 exist. This is a consistency check, not proof of capture coverage or origin.
 The separate `defense_gate` reports non-null role presence,
 not evidence quality. Neither the gate nor its callers change in this correction.
+
+### P2-04 web and stored report agreement
+
+The Web client derives the v1 rule from the validated policy and rejects any
+other ID. `UNSUPPORTED_SCENARIO` can describe an analysis without a matching
+rule. It cannot make a report with the wrong ID valid. Stored issues are
+`CAPTURE_COVERAGE_UNKNOWN` and `NO_INGRESS_RECORDS`, in that order when both
+apply. Detail and export still require the original Run and snapshot binding.
+
+| Rule | Policy selection | Result from the capture pair |
+| --- | --- | --- |
+| `TCP_ALLOW_CAPTURE_V1` | IPv4 TCP replay, ALLOW, detection not required | Compare the exact match ratio to the inclusive delivery range. |
+| `TCP_BLOCK_EXPECTATION_V1` | IPv4 TCP replay, BLOCK, both bounds zero, detection not required, no `dut_events` requirement | Satisfied only with zero matches. |
+| `DETECTION_EXPECTATION_V1` | Detection required with `dut_events`, including policies that also declare a delivery expectation | Always `UNKNOWN`; a match count cannot establish detection. |
+
+Both delivery rules return `UNKNOWN` without complete synthetic coverage, a
+nonempty ingress and parsed matching facts. A valid report remains a single
+criterion. `NOT_EVALUATED` and a null `defense_verdict` are required for all
+three rules. The consumer neither evaluates a new Run nor adds input roles.

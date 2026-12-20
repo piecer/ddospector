@@ -168,6 +168,26 @@ function policy(v: unknown): Policy {
   );
   return v as Policy;
 }
+
+// Mirror the v1 producer registry after policy() has validated the declaration.
+// A stored report requires a matching rule, even when the outcome is UNKNOWN.
+function ruleFor(p: Policy): Report["rule_id"] {
+  if (p.detection_required) return "DETECTION_EXPECTATION_V1";
+  check(
+    p.profile_id === "tcpreplay-policy" &&
+      p.ip_version === 4 &&
+      p.protocol === "TCP",
+  );
+  if (p.expected_action === "ALLOW") return "TCP_ALLOW_CAPTURE_V1";
+  check(
+    p.expected_action === "BLOCK" &&
+      p.minimum_delivery_pct === 0 &&
+      p.maximum_delivery_pct === 0 &&
+      !p.evidence_requirements.includes("dut_events"),
+  );
+  return "TCP_BLOCK_EXPECTATION_V1";
+}
+
 const stats = [
   "packet_count",
   "wire_bytes",
@@ -261,10 +281,11 @@ export async function report(value: unknown, s: Summary): Promise<Report> {
       "digest",
     ]),
   );
+  const p = policy(v.policy);
   check(
     v.schema_version === 1 &&
       v.kind === "offline_capture_criterion" &&
-      v.rule_id === "TCP_ALLOW_CAPTURE_V1" &&
+      v.rule_id === ruleFor(p) &&
       v.scope === "CAPTURE_RECORDSET_ONLY" &&
       v.scenario_evaluation === "NOT_EVALUATED" &&
       v.defense_verdict === null,
@@ -276,7 +297,6 @@ export async function report(value: unknown, s: Summary): Promise<Report> {
       sha256(v.digest),
   );
   moment(v.created_at);
-  const p = policy(v.policy);
   check(exact(v.captures, ["ingress", "egress"]));
   const i = sideFacts(v.captures.ingress),
     e = sideFacts(v.captures.egress);
@@ -316,26 +336,15 @@ export async function report(value: unknown, s: Summary): Promise<Report> {
     );
   }
   const issues: string[] = [];
-  if (!(
-    p.profile_id === "tcpreplay-policy" &&
-    p.ip_version === 4 &&
-    p.protocol === "TCP" &&
-    p.expected_action === "ALLOW" &&
-    p.delivery_expectation === "ALLOW" &&
-    !p.detection_required
-  ))
-    issues.push("UNSUPPORTED_SCENARIO");
   if (v.coverage !== "COMPLETE_SYNTHETIC")
     issues.push("CAPTURE_COVERAGE_UNKNOWN");
   if (i.packet_count === 0) issues.push("NO_INGRESS_RECORDS");
-  strings(
-    v.issues,
-    ["UNSUPPORTED_SCENARIO", "CAPTURE_COVERAGE_UNKNOWN", "NO_INGRESS_RECORDS"],
-    3,
-  );
+  strings(v.issues, ["CAPTURE_COVERAGE_UNKNOWN", "NO_INGRESS_RECORDS"], 2);
   check(canonical(v.issues) === canonical(issues));
   let outcome = "UNKNOWN";
-  if (!issues.length && f !== null) {
+  // Both delivery rules use inclusive bounds (0..0 for BLOCK). Capture
+  // correspondence alone can never settle the detection rule.
+  if (!issues.length && f !== null && v.rule_id !== "DETECTION_EXPECTATION_V1") {
     const m = (f as Record<string, number>).matched_packets,
       n = i.packet_count!;
     outcome =
