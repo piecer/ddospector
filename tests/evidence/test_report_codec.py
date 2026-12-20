@@ -5,11 +5,13 @@ import importlib.util
 from copy import deepcopy
 
 import pytest
+from scenario_producer import definition
 from test_evaluation import policy
 from test_retained_validation import value
 
 from aiddos.api.errors import DraftError
-from aiddos.api.scenarios import canonical, record_digest
+from aiddos.api.scenarios import ScenarioDefinition, canonical, record_digest
+from aiddos.evidence.analysis import analyze
 from aiddos.evidence.contracts import MAX_REPORT
 from aiddos.evidence.samples import make_sample
 from aiddos.evidence.validation import descriptor, provenance
@@ -20,13 +22,74 @@ def codec():
     return importlib.import_module("aiddos.evidence.report")
 
 
-def inputs():
-    pair = make_sample("complete")
+def inputs(sample="complete"):
+    pair = make_sample(sample)
     summary = value()
     for side in ("ingress", "egress"):
         summary[side] = descriptor(side, getattr(pair, side))
     summary.update(provenance(summary["ingress"], summary["egress"]))
     return summary, pair
+
+
+def scenario(action, delivery, detection):
+    data = definition([{"id": "dut"}, {"id": "sink"}])
+    data.update(expected_action=action, delivery_expectation=delivery, detection_required=detection)
+    low, high = (95, 100) if delivery == "ALLOW" else (0, 0)
+    data["success_criteria"].update(minimum_delivery_pct=low, maximum_delivery_pct=high,
+                                    detection_deadline_ms=100 if detection else None)
+    if detection:
+        data["evidence_requirements"].append("dut_events")
+    return data
+
+
+@pytest.mark.parametrize("sample", ["complete", "violation", "unknown"])
+@pytest.mark.parametrize("action,delivery,detection,rule,complete,violation", [
+    ("ALLOW", "ALLOW", False, "TCP_ALLOW_CAPTURE_V1", "SATISFIED", "VIOLATED"),
+    ("ALLOW", "ALLOW", True, "DETECTION_EXPECTATION_V1", "UNKNOWN", "UNKNOWN"),
+    ("BLOCK", "BLOCK", False, "TCP_BLOCK_EXPECTATION_V1", "VIOLATED", "VIOLATED"),
+    ("BLOCK", "BLOCK", True, "DETECTION_EXPECTATION_V1", "UNKNOWN", "UNKNOWN"),
+    ("ALERT", "ALLOW", True, "DETECTION_EXPECTATION_V1", "UNKNOWN", "UNKNOWN"),
+    ("ALERT", "BLOCK", True, "DETECTION_EXPECTATION_V1", "UNKNOWN", "UNKNOWN"),
+])
+def test_v1_report_selects_one_criterion(sample, action, delivery, detection, rule,
+                                         complete, violation):
+    # These are v1 report outcomes, not the proposed multi-criterion summaries.
+    source = ScenarioDefinition.model_validate(scenario(action, delivery, detection))
+    p = codec().policy_from_definition(source.model_dump())
+    summary, pair = inputs(sample)
+    result = codec().build(summary, p, "2026-01-01T00:01:00.000000Z", pair.ingress, pair.egress)
+    data = codec().decode(codec().encode(result))
+    codec().bind(data, summary, p)
+    assert data["policy"]["expected_action"] == action
+    assert data["policy"]["delivery_expectation"] == delivery
+    assert data["policy"]["detection_required"] is detection
+    assert data["policy"]["minimum_delivery_pct"] == (95 if delivery == "ALLOW" else 0)
+    assert data["policy"]["maximum_delivery_pct"] == (100 if delivery == "ALLOW" else 0)
+    assert data["policy"]["detection_deadline_ms"] == (100 if detection else None)
+    assert data["rule_id"] == rule
+    assert data["outcome"] == {"complete": complete, "violation": violation,
+                               "unknown": "UNKNOWN"}[sample]
+    assert data["issues"] == (["CAPTURE_COVERAGE_UNKNOWN"] if sample == "unknown" else [])
+    assert data["unassessed_requirements"] == (
+        ["service_probe", "dut_events"] if detection else ["service_probe"])
+    assert data["scenario_evaluation"] == "NOT_EVALUATED" and data["defense_verdict"] is None
+
+
+@pytest.mark.parametrize("extra", ["nonzero_ceiling", "required_events"])
+def test_valid_block_without_v1_rule_cannot_build_report(extra):
+    # Both definitions are valid, but neither is a capture-only zero-delivery policy.
+    raw = scenario("BLOCK", "BLOCK", False)
+    if extra == "nonzero_ceiling":
+        raw["success_criteria"]["maximum_delivery_pct"] = 1
+    else:
+        raw["evidence_requirements"].append("dut_events")
+    source = ScenarioDefinition.model_validate(raw)
+    p = codec().policy_from_definition(source.model_dump())
+    summary, pair = inputs()
+    analysis = analyze(pair.ingress, pair.egress, p)
+    assert analysis["outcome"] == "UNKNOWN" and analysis["issues"] == ["UNSUPPORTED_SCENARIO"]
+    with pytest.raises(DraftError, match="EVIDENCE_STATE_CORRUPT"):
+        codec().build(summary, p, "2026-01-01T00:01:00.000000Z", pair.ingress, pair.egress)
 
 
 def report():
