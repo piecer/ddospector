@@ -2,6 +2,7 @@
 import pytest
 
 from aiddos.api.errors import DraftError
+from aiddos.api.scenarios import canonical
 from aiddos.evidence import rules
 from aiddos.evidence.analysis import analyze
 from aiddos.evidence.samples import make_sample
@@ -104,6 +105,75 @@ def test_facts_are_not_reshaped_by_declared_expectations():
     assert table["detection"] == "UNKNOWN" and table["requirements"] == "UNKNOWN"
     assert table["fact_separation"] == "SATISFIED" and table["policy_consistency"] == "SATISFIED"
     assert set(table) == set(rules.CRITERIA)
+
+
+@pytest.mark.parametrize("sample", ["complete", "unknown"])
+@pytest.mark.parametrize("event", [None, {}, [], False, {"status": "unverified"}])
+@pytest.mark.parametrize("action", ["ALLOW", "BLOCK", "ALERT"])
+def test_capture_table_cannot_confirm_detection(sample, event, action):
+    # A caller-supplied object is not a verified event for the selected policy.
+    selected = block_policy if action == "BLOCK" else policy
+    required = ["ingress_pcap", "egress_pcap", "service_probe", "dut_events"]
+    p = selected(detection_required=True, detection_deadline_ms=100, evidence_requirements=required)
+    p["expected_action"] = action
+    pair = make_sample(sample)
+    result = analyze(pair.ingress, pair.egress, p)
+    captures = result["captures"]
+    observations = {"ingress_pcap": dict(captures["ingress"]),
+                    "egress_pcap": dict(captures["egress"]),
+                    "service_probe": {}, "dut_events": event}
+    assert rules.rule_for(p) == "DETECTION_EXPECTATION_V1"
+    assert result["facts"] is not None and result["outcome"] == "UNKNOWN"
+    before = canonical([p, result, observations])
+    table = rules.criteria(p, result["coverage"], captures, result["facts"], observations)
+    assert table["detection"] == "UNKNOWN"
+    assert table["requirements"] == "UNKNOWN"
+    assert table["fact_separation"] == "SATISFIED"
+    assert canonical([p, result, observations]) == before
+
+
+@pytest.mark.parametrize("placeholder", [{}, {"observed_at": "unverified"}])
+def test_capture_table_does_not_assess_required_service(placeholder):
+    pair = make_sample("complete")
+    p = policy()
+    result = analyze(pair.ingress, pair.egress, p)
+    captures = result["captures"]
+    observations = {"ingress_pcap": captures["ingress"], "egress_pcap": captures["egress"],
+                    "service_probe": placeholder}
+    table = rules.criteria(p, result["coverage"], captures, result["facts"], observations)
+    assert table["delivery"] == table["transmission"] == "SATISFIED"
+    assert table["fact_separation"] == "SATISFIED"
+    assert table["requirements"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("side", ["ingress", "egress"])
+@pytest.mark.parametrize("fault", ["missing", "empty", "swapped", "wrong_type", "parse_error"])
+def test_fact_separation_requires_both_matching_observations(side, fault):
+    pair = make_sample("complete")
+    p = policy()
+    result = analyze(pair.ingress, pair.egress, p)
+    captures = result["captures"]
+    observations = {name + "_pcap": dict(value) for name, value in captures.items()}
+    key = side + "_pcap"
+    if fault == "missing":
+        del observations[key]
+    elif fault == "empty":
+        observations[key] = {}
+    elif fault == "swapped":
+        observations[key] = captures["egress" if side == "ingress" else "ingress"]
+    elif fault == "wrong_type":
+        # A numeric alias of True is not a boolean capture observation.
+        observations[key]["timestamps_ordered"] = 1
+    else:
+        raw = {"ingress": pair.ingress, "egress": pair.egress}
+        raw[side] = raw[side][:-1]
+        result = analyze(raw["ingress"], raw["egress"], p)
+        captures = result["captures"]
+        assert result["facts"] is None
+        observations[key] = captures[side]
+    table = rules.criteria(p, result["coverage"], captures, result["facts"], observations)
+    assert table["fact_separation"] == "UNKNOWN"
+    assert table["delivery"] == result["outcome"]
 
 
 def test_defense_gate_never_mints_a_verdict():
