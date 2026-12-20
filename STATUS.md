@@ -217,6 +217,13 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
+## P2-04 · 오프라인 보고서 웹 호환성 (2026-12-20)
+
+`eab34d3`의 보조표 수정과 별개로, 웹이 `TCP_ALLOW_CAPTURE_V1`만 허용해 서버가 저장한 차단·탐지 필수 보고서를 열 수 없었다. 이제 [저장 보고서의 정책과 규칙](docs/PHASE2_EVALUATION.md#p2-04-web-and-stored-report-agreement)이 맞아야 상세 표시와 내보내기를 허용한다. 캡처만 있는 탐지 필수 보고서는 항상 `UNKNOWN`이다. 다른 Run에 연결하거나 지원하지 않는 규칙을 `UNKNOWN`으로 포장한 경우는 거절한다.
+
+- `p204-next-X07eny7A`: 격리 PostgreSQL과 별도 평가 프로세스로 OFFLINE Run 4건의 보고서 13건을 생성했다. 원본 재조회·재평가·저장 결과가 일치했다. 같은 파일명과 100% 일치율도 등록된 합성 쌍이 아니면 출처 `UNVERIFIED`, 결과 `UNKNOWN`이었다.
+- 실제 ASGI 응답 바이트를 Node와 Chromium에서 재생했다. 수정 전 유효한 보고서 7건(차단 3·탐지 필수 4)이 거절됐고, 수정 후 13건 모두 표시됐다. 영·한 JSON은 같은 내용과 바이트를 유지했고 독립 HTML에도 단일 기준 결과와 방어 미평가 상태가 표시됐다. 운영 서비스 연동 시험이나 실측 평가 수용은 아니다.
+
 ## M2-1 · 오프라인 판정 기준 검토 (2026-12-20)
 
 `c6e2914`에서 [기존 합성 평가](docs/PHASE2_ACCEPTANCE.md)를 다시 확인했다. 입·출력 기록이 10건 중 9건 일치한 두 예제는 같은 95~100% 정책에서 서로 다른 결과를 냈다. 수집 범위가 확인된 예제는 `VIOLATED`, 범위를 모르는 예제는 `UNKNOWN`이었다. 세 예제 모두 재조회한 보고서가 최초 결과와 같았고 `defense_verdict`는 `null`이었다.
