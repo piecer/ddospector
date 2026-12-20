@@ -230,7 +230,8 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 - **보정 전(`7cf6a51`)**: 탐지가 필수인 합성 대조에서 분석기와 보고서는 `UNKNOWN`이었지만 `rules.criteria()`는 빈 장비 이벤트 객체에도 탐지를 `SATISFIED`로 표시했다. 저장 보고서에서 탐지 성공이 발행된 문제는 아니다.
 - **[기존 P2-04 보조표 보정](docs/PHASE2_EVALUATION.md#p2-04-correction-capture-only-criteria)**: 캡처만으로 확인할 수 없는 탐지와 전체 필수 자료 충족 여부는 `UNKNOWN`으로 유지한다. 사실 분리 항목은 비교 사실이 있고 양쪽 관측값이 분석 기록과 자료형까지 일치할 때만 충족이다. 별도 `defense_gate`는 역할 값의 존재만 확인하며 실측 판정 권한을 주지 않는다.
-- 오프라인 우선순위, 자료 범위, 여섯 요약 명칭·우선순위는 미확정이다. [S02의 잔여 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward)과 [S03·S04 수용 절차](docs/IMPLEMENTATION_CAMPAIGN.md)는 그대로다. 실측 판정 구현이나 운영 변경은 없다.
+- [M2-1 계약 초안](docs/stages/S04_OFFLINE_EVALUATION.md) §4에서 현행 단일 규칙과 실측 평가 제안을 분리했다. 예를 들어 탐지가 필수가 아닌 차단 정책에서 전달 상한이 양수이거나 장비 이벤트를 별도로 요구하면, 선언은 유효해도 v1 보고서를 만들 수 없다. [합성 보고서 시험](tests/evidence/test_report_codec.py)은 이 차이를 확인한다.
+- **결정 대기**: D1~D3(우선순위·자료 범위·요약 용어와 순서), §2.2의 품질·보존 조건과 §4.2의 시각 오차 기준은 미확정이다. [S02의 잔여 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward)과 [S03·S04 수용 절차](docs/IMPLEMENTATION_CAMPAIGN.md)는 그대로다. 실측 판정 구현이나 운영 변경은 없다.
 
 ## G2 · 감독형 OFFLINE 상태 보존 판정 (2026-12-20)
 
