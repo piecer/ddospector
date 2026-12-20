@@ -153,3 +153,38 @@ def test_supervised_cancel_publication_race(
     assert started["parent"] == started["group"] == probe_pid
     assert started["identity"] == end["identity"]
     assert end["code"] == worker_exit and end["absent"] and not end["timed_out"]
+
+
+@pytest.mark.parametrize("state,action,reason,unfinished", [
+    ("RUNNING", "REQUEUED", "LEASE_EXPIRED", 2),
+    ("CANCEL_REQUESTED", "CANCELLED", "LEASE_REVOKED", 1),
+])
+def test_operator_handoff_to_fresh_run(owned_pg, state, action, reason, unfinished):
+    label = f"handoff-{state}"
+    report = run_probe(owned_pg, "operator_handoff_probe.py", label)
+    output = owned_pg.directory / label
+    parent = json.loads((output / "launch.json").read_text())["events"][0]["pid"]
+    exits = {
+        "interrupted": 130, "contender": 78, "live": 0, "blocked": 69, "expired": 0,
+        "handoff": 0, "stale": 69, "fresh": 0, "api": -15, "restart": -15,
+    }
+    for name, code in exits.items():
+        start = json.loads((output / f"{name}-started.json").read_text())
+        end = json.loads((output / f"{name}-exit.json").read_text())
+        assert start["parent"] == start["group"] == parent
+        assert start["identity"] == end["identity"]
+        assert end["code"] == code and end["absent"] and not end["timed_out"]
+        if name in ("api", "restart"):
+            binding = json.loads((output / f"{name}-binding.json").read_text())
+            assert binding["pid"] == start["identity"]["pid"]
+            assert binding["start"] == start["identity"]["start_ticks"]
+    assert report["final_quota"] == [3, unfinished, 0, 196608]
+    assert report["inspection"]["state"] == state
+    assert report["inspection"]["eligible_action"] == action
+    assert report["transition"]["type"] == action and report["transition"]["reason"] == reason
+    assert report["transition"]["generation"] == 2
+    assert report["fresh_events"] == [
+        "QUEUED", "CLAIMED", "SNAPSHOT_VERIFIED", "MANIFEST_COMPILED", "SUCCEEDED",
+    ]
+    assert report["before_restart"] == report["after_restart"]
+    assert len(set(report["after_restart"])) == 3
