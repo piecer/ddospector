@@ -221,7 +221,8 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 `c6e2914`에서 [기존 합성 평가](docs/PHASE2_ACCEPTANCE.md)를 다시 확인했다. 입·출력 기록이 10건 중 9건 일치한 두 예제는 같은 95~100% 정책에서 서로 다른 결과를 냈다. 수집 범위가 확인된 예제는 `VIOLATED`, 범위를 모르는 예제는 `UNKNOWN`이었다. 세 예제 모두 재조회한 보고서가 최초 결과와 같았고 `defense_verdict`는 `null`이었다.
 
-- 탐지가 필수인 별도 합성 대조에서 분석기는 `UNKNOWN`이었지만 `rules.criteria()`는 빈 장비 이벤트 객체에도 탐지를 `SATISFIED`로 표시했다. 이 보조표나 `defense_gate().admissible`을 실측 판정 근거로 쓰지 않는다. 저장 보고서에서 탐지 성공이 발행됐다는 뜻은 아니다.
+- **보정 전(`7cf6a51`)**: 탐지가 필수인 합성 대조에서 분석기와 보고서는 `UNKNOWN`이었지만 `rules.criteria()`는 빈 장비 이벤트 객체에도 탐지를 `SATISFIED`로 표시했다. 저장 보고서에서 탐지 성공이 발행된 문제는 아니다.
+- **[기존 P2-04 보조표 보정](docs/PHASE2_EVALUATION.md#p2-04-correction-capture-only-criteria)**: 캡처만으로 확인할 수 없는 탐지와 전체 필수 자료 충족 여부는 `UNKNOWN`으로 유지한다. 사실 분리 항목은 비교 사실이 있고 양쪽 관측값이 분석 기록과 자료형까지 일치할 때만 충족이다. 별도 `defense_gate`는 역할 값의 존재만 확인하며 실측 판정 권한을 주지 않는다.
 - 오프라인 우선순위, 자료 범위, 여섯 요약 명칭·우선순위는 미확정이다. [S02의 잔여 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward)과 [S03·S04 수용 절차](docs/IMPLEMENTATION_CAMPAIGN.md)는 그대로다. 실측 판정 구현이나 운영 변경은 없다.
 
 ## G2 · 감독형 OFFLINE 상태 보존 판정 (2026-12-20)

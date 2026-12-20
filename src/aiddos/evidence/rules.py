@@ -79,8 +79,15 @@ def evaluate(rule_id, policy, coverage, captures, facts):
     return issues, outcome
 
 
+def _matches_capture(capture, observation):
+    # Analyzer side records are flat. Python's plain dict equality aliases True and 1.
+    return (type(observation) is dict and capture.keys() == observation.keys()
+            and all(type(observation[k]) is type(v) and observation[k] == v
+                    for k, v in capture.items()))
+
+
 def criteria(policy, coverage, captures, facts, observations):
-    """Per-criterion table. Facts stay byte-derived; a declared expectation is not a fact."""
+    """Compare supplied observations with the paired records and facts from analyze()."""
     rule_id = rule_for(policy)
     table = {name: "UNKNOWN" for name in CRITERIA}
     if rule_id is not None:
@@ -91,14 +98,12 @@ def criteria(policy, coverage, captures, facts, observations):
             table["transmission"] = "SATISFIED"
         elif rule_id is not None:
             table["transmission"] = "VIOLATED"
-    for name in CRITERIA:
-        if name in NEEDS.get(rule_id or "", set()) and observations.get(name) is None:
-            table[name] = "UNKNOWN"
-    if observations.get("dut_events") is not None and CRITERION.get(rule_id) == "detection":
-        table["detection"] = "SATISFIED" if facts is not None else "UNKNOWN"
-    if all(observations.get(name) is not None for name in policy["evidence_requirements"]):
-        table["requirements"] = "SATISFIED"
-    if observations.get("ingress_pcap") is not None:
+    # Detection and requirements stay UNKNOWN. v1 assesses neither DUT events
+    # nor the service observation required by every valid scenario.
+    if facts is not None and all(
+        _matches_capture(captures[side], observations.get(side + "_pcap"))
+        for side in ("ingress", "egress")
+    ):
         table["fact_separation"] = "SATISFIED"
     return table
 

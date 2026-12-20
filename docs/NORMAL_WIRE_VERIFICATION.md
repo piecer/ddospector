@@ -20,6 +20,22 @@ closeout gates; this document does not infer them from a generated file alone.
 ## Current promoted receipt
 
 The schema 3 fixture is byte-identical to the portable projection from
+`normal-wire-20261220-p2-04-fix1` (255920 bytes, mode `0644`, SHA-256
+`e8414ef8173c2841e555c87865e8c6bcd6dcbe2ed2ce756a9e7163ef3a19db4e`).
+Reassembly from the private capture matched all 115 source commitments. Only
+`src/aiddos/evidence/rules.py` changed in the producer inventory since M1-3.
+The probe exited 0; PostgreSQL was `CLEAN`, the pinned image matched and the
+owned container, volume and native children were absent. The 12 ASGI responses
+and 39 retained synthetic negatives test the Runs parser, not evidence quality
+or equipment behavior. See the [separate helper correction](PHASE2_EVALUATION.md#p2-04-correction-capture-only-criteria).
+
+The Python capture and provenance tests passed 78 cases; the Web fixture and
+proof tests passed 110. In a separate parser-only replay, Node and Chromium
+agreed on all 51 ordered labels, hashes and decisions with no denied requests.
+
+## M1-3 receipt (historical)
+
+The schema 3 fixture at that checkpoint was byte-identical to the portable projection from
 `normal-wire-20261219-m1-3-final1` (255920 bytes, mode `0644`, SHA-256
 `d52cbbe883066f5e1966fdc45505499c2b58fc4e8eb4e27c23a18061017e8bcf`).
 Reassembly from the private raw records matched. All 115 source commitments

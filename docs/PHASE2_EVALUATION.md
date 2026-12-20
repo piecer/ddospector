@@ -188,3 +188,14 @@ with identical results (`tests/evidence/test_rule_registry.py`; evidence gate 24
   without an observation record is reported as `missing`, and even when every declared class
   has one the result keeps `verdict is None` with `verdict_authority =
   OPERATOR_APPROVAL_REQUIRED`. Admissibility is not authority.
+
+### P2-04 correction: capture-only criteria
+
+The v1 table is a helper, not a stored report. `detection` and `requirements`
+remain `UNKNOWN` even when a caller supplies objects for every role. The
+capture rule cannot verify DUT events or the service observation required by
+all scenarios. For `fact_separation`, both observations must match their
+respective analyzer records, including scalar types, and matching facts must
+exist. This is a consistency check, not proof of capture coverage or origin.
+The separate `defense_gate` reports non-null role presence,
+not evidence quality. Neither the gate nor its callers change in this correction.
