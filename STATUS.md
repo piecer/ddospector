@@ -217,6 +217,13 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
+## M2-1 · 오프라인 판정 기준 검토 (2026-12-20)
+
+`c6e2914`에서 [기존 합성 평가](docs/PHASE2_ACCEPTANCE.md)를 다시 확인했다. 입·출력 기록이 10건 중 9건 일치한 두 예제는 같은 95~100% 정책에서 서로 다른 결과를 냈다. 수집 범위가 확인된 예제는 `VIOLATED`, 범위를 모르는 예제는 `UNKNOWN`이었다. 세 예제 모두 재조회한 보고서가 최초 결과와 같았고 `defense_verdict`는 `null`이었다.
+
+- 탐지가 필수인 별도 합성 대조에서 분석기는 `UNKNOWN`이었지만 `rules.criteria()`는 빈 장비 이벤트 객체에도 탐지를 `SATISFIED`로 표시했다. 이 보조표나 `defense_gate().admissible`을 실측 판정 근거로 쓰지 않는다. 저장 보고서에서 탐지 성공이 발행됐다는 뜻은 아니다.
+- 오프라인 우선순위, 자료 범위, 여섯 요약 명칭·우선순위는 미확정이다. [S02의 잔여 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward)과 [S03·S04 수용 절차](docs/IMPLEMENTATION_CAMPAIGN.md)는 그대로다. 실측 판정 구현이나 운영 변경은 없다.
+
 ## G2 · 감독형 OFFLINE 상태 보존 판정 (2026-12-20)
 
 [단일 워커로 운영하는 MVP 범위](docs/PHASE1_WORKER.md#g2-supervised-offline-state-retention)에서 G2를 충족했다. `915847f`의 별도 체크아웃에서 중단 후 이전 세대의 쓰기 차단, 취소·완료 경합, 명시적 해소 후 새 작업 완료와 API 재시작을 확인했다. 제품 동작이나 권한은 바꾸지 않았다.
