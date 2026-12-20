@@ -217,6 +217,11 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
+## M1-5 · 복구 이력 화면과 응답 대조
+
+- [읽기 전용 브라우저 검증](docs/S02_RUNS_UI.md#m1-5-read-only-history-after-operator-recovery)에서 운영자 해소 후의 `QUEUED`(이전 시도 있음)·`CANCELLED`와 미실행 대기·새 작업 완료를 구분했다. 두 복구 경로를 한국어·영어, 너비 1440·1024·390에서 확인했다. 새 요청 ID 조회는 화면이 자동으로 수행한 복구가 아니라 별도 비교 요청이다.
+- [A01~A20 대조표](docs/S02_VERIFICATION_STATUS.md#m1-5-evidence-and-deferrals)에 실증 범위와 이월 근거를 기록했다. 과거 자료 재생, 이번 읽기 전용 확인, 전체 S02 수용은 서로 다른 범위다. OFFLINE 준비 성공은 장비의 방어 판정이 아니다.
+
 ## M1-4 · 고착된 OFFLINE Run 해소 후 새 작업 실행
 
 - [운영자 해소 절차](docs/PHASE1_WORKER.md#m1-4-submitting-a-new-run-after-recovery): 임대 시간이 지나도 미해소 작업은 새 워커 실행을 막을 수 있다. 대상 ID·상태·세대와 허용된 조치를 확인한 뒤 해당 Run 하나만 처리한다. `REQUEUED`는 기존 작업의 재실행 허용이나 완료를 뜻하지 않는다.
@@ -244,7 +249,7 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## 다음
 
-1. M1-5에서 Runs UI와 API·Node 간 응답 처리 검증의 미완료 항목을 대조하고, 남은 항목의 이월 사유를 기록한다.
+1. G2의 중단·재시작·취소 증거를 대조해 잔여 범위를 결정한다. 선택 항목인 M1-6은 다중 워커가 필요한지 먼저 확인한다. 기존 단일 실행기 검증을 다중 워커 검증으로 간주하지 않는다.
 2. M2-1 오프라인 증거 판정 계약은 초안이다. 실측 판정 구현 전에 선행 단계 수용과 평가 자료·배포 범위·Lab 사양에 대한 운영자 결정을 확인한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 

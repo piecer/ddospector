@@ -1,4 +1,74 @@
-# S02 Runs UI — I3 browser portability slice; full integration HOLD
+# S02 Runs UI — OFFLINE verification and remaining scope
+
+## M1-5: read-only history after operator recovery
+
+The browser opens the shipped `/runs` route **after** the M1-4 worker and
+operator commands finish. It does not submit a job, cancel it, or repair a
+lease. In this closed test environment the LIVE start control remains locked.
+Other installations can show a separately authorized LIVE panel; navigating
+to history does not execute it. OFFLINE success still means preparation only.
+
+A new private PostgreSQL fixture is used for each branch. The existing M1-4
+probe interrupts a worker before publication, waits for lease expiry, reconciles
+one inspected ID, leaves a queued sibling untouched and completes a third Run.
+The API is restarted on the same database; PostgreSQL is not restarted.
+
+| First Run before recovery | Expected history in the browser |
+|---|---|
+| `RUNNING` | `QUEUED`, attempt 1, generation 2; fifth event `REQUEUED` with `LEASE_EXPIRED`. This is not a new first claim. |
+| `CANCEL_REQUESTED` | `CANCELLED`, attempt 1, generation 2; sixth event `CANCELLED` with `LEASE_REVOKED`. No result and no further cancellation. |
+| In both branches | The untouched sibling is `QUEUED` at attempt/generation 0/0. The new Run has one `SUCCEEDED` publication, a manifest and null measurements and verdict. |
+
+### Reproduce the dedicated check
+
+Use a clean isolated checkout, the frozen project environment, installed Web
+packages and matching full Chromium under the user's Playwright cache. Run
+`make doctor` first. Use Linux with the owned Docker harness and its cached
+pinned image. Choose a short private temporary directory and a **new** absolute
+output directory outside the checkout. No other test job should share it.
+
+```sh
+# From the isolated checkout; both parent directories must be yours.
+# First check redirect containment using only disposable loopback listeners.
+(cd web && TMPDIR=/absolute/short/private/dir node e2e/handoff-redirect.mjs)
+TMPDIR=/absolute/short/private/dir .venv/bin/python -B tests/runs/verify_handoff_ui.py \
+  --output /absolute/private/evidence/new-handoff-run
+```
+
+Only the launcher creates the disposable database, API and Vite listeners and
+starts `web/playwright.runs-handoff.config.ts`. Do not supply an existing
+service or run the case directly against a developer server. The API inherited
+socket and strict-port Web listener must belong to this invocation before
+HTTP. The Vite proxy has no default backend. Browser requests are same-origin
+GETs only. The verifier converts 3xx responses to a marked failure before the
+browser can follow them. The separate redirect control expects **two** such
+refusals (page and API) and **zero** requests at the owned destination. Both
+ports are checked for release after the browser exercise, even on failure.
+Local Vite socket attempts are counted and closed without connecting;
+other sockets and foreign or non-GET requests fail the check. Keep the output
+private: it includes HTTP bodies, local process and database identifiers,
+Playwright traces, screenshots and the source manifest.
+
+Each branch runs EN and KO at 1440×900, 1024×900 and 390×664. Each case checks
+one list, three details and three event pages requested by the UI. The test
+then explicitly requests three by-request controls. These are **not** UI
+recovery lookups. The test observes a clone of the first completed `fetch`
+response per URL, without modifying the response passed to the app or issuing
+a replacement GET. This avoids losing consumed response bodies in Chromium's
+debugging protocol. The two decoders receive identical bytes. The
+comparison covers status, request context, byte length, SHA-256 and decoded
+content, with independent HTTP/SQL checks and unchanged DB snapshots across
+observation. The ten samples per case are not a count of every network request
+or of independent Runs. The test uses keyboard activation and close after
+programmatic focus, samples text visibility in scrolled viewports and checks
+focus return. This is not a complete keyboard or assistive-technology audit.
+
+See [the M1-5 disposition](S02_VERIFICATION_STATUS.md#m1-5-evidence-and-deferrals)
+for the historical corpus, negative controls and remaining acceptance work.
+The ordinary Playwright suite does not discover this opt-in case. No existing
+producer fixture, acceptance rule or execution permission was replaced.
+
+## Historical I3 portability checkpoint (full integration on hold)
 
 The F1/F2/F3 client corrections and E1 Node evidence received scoped acceptance
 after independent source review and successful Web tests/lint/typecheck/build.
@@ -13,11 +83,11 @@ exports the new Runs workspace. Existing components, scenario validators,
 styles and dependencies remain the foundation. No backend, dependency or
 shared configuration change belongs to this delta.
 
-## Operator behavior
+## Operator behavior at the I3 checkpoint
 
 - Select a saved historical scenario/version and `offline_manifest_v1`.
   Start requires a verified source and healthy independent Runs read.
-- LIVE stays disabled. Preparation creates no traffic, device connection,
+- LIVE was disabled for this checkpoint. OFFLINE preparation creates no traffic, device connection,
   evidence ingestion or defense verdict. A successful manifest is explicitly
   `NOT_EVALUATED`; measurements and verdict remain null.
 - Run history is bounded keyset pagination. Detail and ordered events expose
