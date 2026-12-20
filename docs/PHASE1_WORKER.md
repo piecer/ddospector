@@ -196,3 +196,37 @@ error before commit admission, a driver disconnect without sending COMMIT, or
 an error after a real commit. Only tests repeat cancellation after readback to
 check idempotence. These are controlled driver faults, not a real network
 partition, automatic failover, or full W2 acceptance.
+
+## G2: supervised OFFLINE state retention
+
+The MVP question is whether a Run disappears or publishes twice across the
+supported interruption, restart and cancellation paths. The expected outcome
+is **preservation**, not necessarily completion. An operator must still resolve
+an abandoned lease. Neither a process exit nor a row marked `QUEUED` alone
+establishes the result.
+
+| Evidence in `tests/runs/test_phase1_postgres.py` | What to verify |
+|---|---|
+| `test_supervised_recovery_fences_late_completion` | A cooperative stop before publication leaves the input and progress intact. A stale writer cannot update the recovered Run, and the sibling can publish only once. |
+| `test_supervised_cancel_publication_race` | PostgreSQL witnesses contention in both lock orders. Read by both IDs before replay. A terminal Run has one terminal event, a result only on success and no leased slot. |
+| `test_operator_handoff_to_fresh_run` | The explicit transition releases the old owner. Only the fresh ID completes. A new API process reads the same histories, including the untouched sibling. |
+
+`make test-phase1` exercises those cases. The [dedicated browser check](S02_RUNS_UI.md#m1-5-read-only-history-after-operator-recovery)
+observes the HTTP view after handoff. Neither command restarts PostgreSQL for
+these handoff cases. The separate G2 durability check recorded in [STATUS](../STATUS.md)
+used a new owned fixture per case. After all clients and workers exited, it
+compared ordered read-only snapshots of `inputs`, `jobs`, `events`, `results`
+and `quota` before and after one harness restart. It required a new PostgreSQL
+server start time, the same registered container and volume, and identical rows
+including the stored bytes. This does not test losing the DB during a commit.
+
+### M1-6: when to revisit concurrency
+
+Keep one supervised worker per socket directory. The operator selects one
+first attempt; a competing start must be refused rather than increase capacity.
+The storage format's lease limit is not permission to run more workers.
+Revisit the optional throughput test if concurrent execution becomes a
+requirement, or measured waiting time or backlog misses an agreed target.
+First specify ownership and recovery rules for that mode. This decision is not
+a throughput measurement or acceptance of the historical daemon, automatic
+recovery, HA or the [remaining S02 obligations](S02_VERIFICATION_STATUS.md#what-carries-forward).

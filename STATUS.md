@@ -217,6 +217,14 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
+## G2 · 감독형 OFFLINE 상태 보존 판정 (2026-12-20)
+
+[단일 워커로 운영하는 MVP 범위](docs/PHASE1_WORKER.md#g2-supervised-offline-state-retention)에서 G2를 충족했다. `915847f`의 별도 체크아웃에서 중단 후 이전 세대의 쓰기 차단, 취소·완료 경합, 명시적 해소 후 새 작업 완료와 API 재시작을 확인했다. 제품 동작이나 권한은 바꾸지 않았다.
+
+- 기존 시험과 별도로 워커·API 종료 후 같은 볼륨으로 격리 PostgreSQL을 재시작했다. 14개 환경의 Run 19건, 이벤트 94건, 결과 8건과 할당량이 재시작 전후 일치했다. 성공 8건에만 결과가 각각 하나 있었고 취소 7건은 결과가 없었다. 대기 4건은 미시도 2건과 재대기 2건으로, 완료나 유실이 아니다.
+- 근거: 로컬 기록 `g2-jmHriigi`의 `phase1.xml`, `durability/summary.json` 및 환경별 `before.json`·`after.json`. 이 추가 비교는 기본 테스트에 포함되지 않는다. 실행 중 DB 장애, 자동 복구·다중 워커, [전체 S02](docs/S02_VERIFICATION_STATUS.md#what-carries-forward) 및 방어 효과 판정은 별도다.
+- M1-6은 보류한다. 현재는 한 번에 한 Run을 지정하며 동시 실행 요구나 합의된 처리량 목표가 없다. 동시 실행이 필요해지거나 실측 대기 시간·적체가 목표를 넘으면 별도 검증한다.
+
 ## M1-5 · 복구 이력 화면과 응답 대조
 
 - [읽기 전용 브라우저 검증](docs/S02_RUNS_UI.md#m1-5-read-only-history-after-operator-recovery)에서 운영자 해소 후의 `QUEUED`(이전 시도 있음)·`CANCELLED`와 미실행 대기·새 작업 완료를 구분했다. 두 복구 경로를 한국어·영어, 너비 1440·1024·390에서 확인했다. 새 요청 ID 조회는 화면이 자동으로 수행한 복구가 아니라 별도 비교 요청이다.
@@ -249,8 +257,8 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## 다음
 
-1. G2의 중단·재시작·취소 증거를 대조해 잔여 범위를 결정한다. 선택 항목인 M1-6은 다중 워커가 필요한지 먼저 확인한다. 기존 단일 실행기 검증을 다중 워커 검증으로 간주하지 않는다.
-2. M2-1 오프라인 증거 판정 계약은 초안이다. 실측 판정 구현 전에 선행 단계 수용과 평가 자료·배포 범위·Lab 사양에 대한 운영자 결정을 확인한다.
+1. M2-1의 오프라인 평가 자료와 판정 용어를 운영자와 확정하고, S02·S03의 미충족 선행 조건을 명시한다. G2 판정만으로 실측 자료 처리나 실행 권한을 열지 않는다.
+2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
 ## M0 체크리스트
