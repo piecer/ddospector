@@ -5,7 +5,52 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. The checkpoint evidence below predates that scope change and
 is preserved as historical S02 evidence, not the current Phase-1 acceptance list.
 
-## Current checkpoint
+## M1-5 evidence and deferrals
+
+The scope here is post-recovery **observation**, not full S02 acceptance.
+The local check uses the supervised worker from `d91a2d6` and the operator
+handoff from `4684f35`. [Reproduction and limits](S02_RUNS_UI.md#m1-5-read-only-history-after-operator-recovery).
+
+| Evidence | Result and limit |
+|---|---|
+| Frozen H1 + labeled mutations | All 5,259 ordered file/hash/verdict tuples agreed with the manifest in Node and Chromium. These are earlier inputs, not new HTTP responses. |
+| [Portable normal wire](NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt) | The retained source mapping and reassembled projection matched. Node and Chromium accepted 12 recorded ASGI responses and rejected 39 synthetic negatives. The recorded event pages do not cover either post-lease reason. |
+| Controlled focus and geometry | 21 browser cases passed on retained inputs. The first attempt blocked dependency URLs outside the allowed Web paths. Moving the cache into the private checkout fixed the environment without relaxing the allowlist. |
+| Fresh private HTTP | Two operator handoffs × two locales × three viewport widths passed. The 84 UI samples and 36 separate request-ID controls matched the shipped Node and Chromium decoders and the independent database-backed reference. The same three records per branch were observed repeatedly. |
+| Check sensitivity | In a separate copy, replacing the displayed `LEASE_EXPIRED` reason with an incorrect literal failed the timeline assertion. The unchanged product passed. An earlier harness run counted local Vite socket attempts as unexpected; they remain closed, counted separately from foreign requests. |
+| Redirect control | The first version of the test boundary allowed a page and a proxied API redirect to reach a second test-owned listener. Both are now marked as failures before navigation, with zero destination requests. This is a verifier fix, not an application change. |
+
+### What carries forward
+
+The historical statuses below remain intact. Each item here names the missing
+proof needed for closure under [the original matrix](stages/S02_RUNS.md#10-acceptance-matrix--all-required-no-inherited-substitutions).
+New evidence is narrower than the stage criteria. W2 denotes the deferred
+worker/database campaign, not a test result or an instruction to restart it.
+
+| ID | What was established or retained | Why it is still deferred / required evidence |
+|---|---|---|
+| A01 | Prior scoped route, admission and S01 checks | Integrated source/lock/cleanup preservation across all paths is not established. |
+| A02 | Supervised creation, untouched queue, API restart and independent stored-byte checks | Complete the original restart matrix; an API restart is not a database restart. |
+| A03 | No new capture-barrier witness | Need source lifetime, late admission and cancellation at the actual stream barrier. |
+| A04 | Prior dropped HTTP acknowledgement; current by-request reads | Need both 404/COMMIT orders, concurrent admission and large unavailable-source replay. |
+| A05 | Supervised exclusive-lock contention | Not concurrent daemon claims or ambiguous claim recovery; requires W2. |
+| A06 | M1-2 fences late writes; M1-4 releases old ownership | Need real interrupted/resumed owner and replacement-claim evidence under W2. |
+| A07 | M1-3 exercises 11 cancellation/publication cases | Claim, failure and deadline overlap across the full lock-order matrix still need W2. |
+| A08 | API restart preserved recovered history and the new result | All terminal states across worker and database restarts and atomic aborts remain unverified as a set. |
+| A09 | Supervised diagnostic classification is separate from daemon policy | Real database outage, SQLSTATE, disposal and reconnect campaign deferred to W2. |
+| A10 | First-attempt natural lease expiry | Not retry exhaustion, full 300-second deadline, watchdog or disposal timing. |
+| A11 | Counters matched three retained records per fixture | Need saturation, concurrent reservation, maximum sizes and held-cleanup capacity proofs. |
+| A12 | Existing parser and admission regressions retained | No claim of complete malformed-input, legacy-denial and zero-effect DB integration. |
+| A13 | All four GET families matched after reconciliation | No concurrent pagination, prior/fresh outage or cache-refusal matrix. |
+| A14 | New preparation result matched stored bytes and no verdict | Earlier categorical cases are synthetic; actual repeat attempts and final producer coverage remain. |
+| A15 | Owned test resources retired | Not the full database privilege, corruption and primary/secondary cleanup failure matrix. |
+| A16 | Fresh post-recovery GET bytes plus two separate replay sets | Need full final-producer status/error/mutation, receipt and identity-transition matrices. The frozen corpus is not regenerated. |
+| A17 | Cold history, selection, closure and no saved intent | Need storage faults, receipt-bound and unrelated selections, late callbacks, polling deadline, retry and cancellation combinations in real browsers. |
+| A18 | Browser observed both recovered states and new completion through real HTTP | No browser-originated mutation in this check. Combined lost acknowledgement, unavailable/corrupt or maximum source, held cleanup, SQL abort and outage routes still need integrated evidence. |
+| A19 | Six locale/width combinations per branch, sampled literals, progress and timeline | Missing maximum-content and remaining states, complete keyboard reachability and combined Agent/Campaign/S01 checks on the same candidate. |
+| A20 | Scoped review and owned cleanup evidence only | Full integrated I3/W2 review, foreign-resource sentinels, drain/disposal, canonical final-source, exact-commit and authorized active checks remain separate. |
+
+## Historical checkpoint
 
 Full S02 is **not accepted**, but the known error-classification, retry-focus,
 scroll-oracle and dedicated-test-discovery corrections are committed:
@@ -110,9 +155,9 @@ and full UI admissions required an explicit bounded continuation decision at
 that historical checkpoint. These paragraphs preserve the original failures,
 not the current permission or acceptance state.
 
-## Current acceptance rows
+## Historical acceptance rows before M1-5
 
-| ID | Current status | Remaining scope / evidence qualification |
+| ID | Status at that checkpoint | Remaining scope / evidence qualification |
 |---|---|---|
 | A01 | PARTIAL | API1215 and scoped legacy/S01 checks passed; whole-stage preservation/combined acceptance remains separate. |
 | A02 | PARTIAL | Fresh normal browser/private-PG/worker and exact PG/HTTP readback passed; complete restart witness not accepted. |
