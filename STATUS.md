@@ -217,6 +217,11 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 이전 explicit-confirmation capture와 safety re-review capture는 각각 evidence label `normal-wire-20261213-explicit-confirmation-actions-release`, `normal-wire-20261213-explicit-actions-final`로 보존한다. 두 fixture는 당시 source에서 genuine 51-case capture를 byte-identical promote한 기록이지만 host-specific raw observations를 포함해 현재 release pin에서는 supersede한다.
 - 현재 release는 schema v3 portable logical projection을 요구한다. private raw capture는 source/run binding 검증에만 사용하고 promoted bytes에는 personal path, executable/cwd, PID, boot ID, container/invocation identifier를 넣지 않는다. 최종 hash와 byte length는 blocking review 뒤 동결된 source로 genuine recapture한 실제 receipt에서 갱신한다; hash 수동 교체로 gate를 green 처리하지 않는다.
 
+## M1-4 · 고착된 OFFLINE Run 해소 후 새 작업 실행
+
+- [운영자 해소 절차](docs/PHASE1_WORKER.md#m1-4-submitting-a-new-run-after-recovery): 임대 시간이 지나도 미해소 작업은 새 워커 실행을 막을 수 있다. 대상 ID·상태·세대와 허용된 조치를 확인한 뒤 해당 Run 하나만 처리한다. `REQUEUED`는 기존 작업의 재실행 허용이나 완료를 뜻하지 않는다.
+- 격리된 PostgreSQL에서 `RUNNING`과 `CANCEL_REQUESTED` 두 경우에 대해 워커 진입 거절, 명시적 해소, 이후 제출한 새 작업의 단일 완료, API 재시작 후 이력 일치를 확인했다. 기존 대기 작업은 실행하지 않았다. 이 시험은 로컬 HTTP·CLI 경로에 한정되며, 운영 환경 복구나 사용자 신원 감사에 대한 검증은 아니다.
+
 ## M1-3 · 감독형 OFFLINE 취소·완료 경합
 
 - [운영자 확인 절차](docs/PHASE1_WORKER.md#m1-3-when-cancellation-races-completion): 결과 불명은 실패나 롤백을 뜻하지 않는다. Run·원래 요청 ID와 이벤트를 대조한다. 승인 없는 자동 재시도는 하지 않는다.
@@ -239,7 +244,7 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## 다음
 
-1. M1-4에서 고착된 OFFLINE Run을 운영자가 확인하고 해소한 뒤 새 Run이 진행되는지 E2E로 확인한다. 기존 Run 삭제나 자동 재실행으로 대체하지 않는다.
+1. M1-5에서 Runs UI와 API·Node 간 응답 처리 검증의 미완료 항목을 대조하고, 남은 항목의 이월 사유를 기록한다.
 2. M2-1 오프라인 증거 판정 계약은 초안이다. 실측 판정 구현 전에 선행 단계 수용과 평가 자료·배포 범위·Lab 사양에 대한 운영자 결정을 확인한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 

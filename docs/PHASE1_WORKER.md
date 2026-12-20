@@ -81,8 +81,32 @@ The command takes the exclusive repository-directory lock, mutates only that Run
 uses the existing transactional transition and event path, and never deletes data.
 A live lease returns `NOT_ELIGIBLE`; a changed state or generation returns `CONFLICT`;
 both exit 69 without mutation. `BUSY` exits 75 when a worker owns the repository,
-and configuration/schema refusal exits 78. Re-inspect instead of changing the
-expected values by guesswork.
+and configuration/schema refusal exits 78. These codes belong to the Python CLI;
+GNU Make may report its own failure status. Read the JSON status and re-inspect
+instead of changing the expected values by guesswork.
+
+### M1-4: submitting a new Run after recovery
+
+A worker can still refuse a first claim after another Run's lease has expired.
+Do not submit another job to test readiness. In the same authorized repository,
+inspect the interrupted ID again. For a first attempt before its deadline:
+
+| Inspected state | Eligible action | What must be recorded after reconciliation |
+|---|---|---|
+| `RUNNING` | `REQUEUED` | `QUEUED` with reason `LEASE_EXPIRED`. It still occupies an unfinished slot and is not eligible for supervised replay. |
+| `CANCEL_REQUESTED` | `CANCELLED` | Terminal `CANCELLED` with reason `LEASE_REVOKED`. There is no preparation result. |
+
+Stop if the action is absent or unexpected, or the attempt, state, generation
+or times differ from the prior observation. Review a deadline or retry-limit
+outcome separately. For the matching case, use the exact values as shown above.
+Check the `RECONCILED` receipt against the last event for that ID (sequence,
+time, action, state, reason and new generation). Verify the same history by
+looking up the original request ID. A missing response is not permission to retry.
+
+Only then, if a separate preparation is wanted and capacity permits, submit a
+new request with a new request ID. Confirm its new Run ID and zero attempts,
+then select that ID once. Check its result and the old history separately.
+This journal records the transition, not an authenticated operator identity.
 
 ## Scoped verification
 
@@ -95,6 +119,13 @@ make build
 
 `test-phase1` collects the coordinator/CLI/locking tests, the private PostgreSQL
 normal and supervised recovery cases, pure compiler tests and tooling tests.
+`test_operator_handoff_to_fresh_run` uses separate CLI workers and a real
+loopback API. It stops the first worker before publication as in M1-2, checks
+that a queued sibling cannot run even after expiry, and exercises the two M1-4
+branches. After reconciliation it submits a third Run, completes only that Run,
+then starts a new API process on the same private DB. It compares the three
+histories, results and accounting with read-only SQL snapshots. It does not
+restart PostgreSQL, use a retained operator workspace or test browser behavior.
 Docker and the already-cached PostgreSQL image required by the owned test
 harness must be available. It does not execute the deferred W2 outage,
 restart, failover or retry-exhaustion campaign. The original full targets remain.
