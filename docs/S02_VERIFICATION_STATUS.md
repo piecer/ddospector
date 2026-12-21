@@ -71,6 +71,32 @@ maximum-size scenario and test missing and corrupt registries separately.
 These are scoped admission and reload checks. They do not replace final
 integration, the broader browser recovery matrix or deferred W2 work.
 
+## Request rejection checks
+
+The [A12 HTTP probe](../tests/runs/http_denial_probe.py) starts with one
+real queued OFFLINE Run in a fresh harness database. It sends requests
+serially over loopback to a separate Uvicorn process with outbound authorities
+closed. The stage contract distinguishes **where** a request is rejected:
+
+| Boundary | Expected result |
+|---|---|
+| New `/api/v1/offline-runs` | With valid HTTP framing and media type, malformed JSON, duplicate decoded keys, bad types or out-of-contract queries return 422 even for LIVE. A valid LIVE request returns 409, including at the exact 1024-byte limit. |
+| Legacy `/api/v1/runs` | With LIVE authority closed, even empty or malformed POST bodies return 409 before body parsing. This says nothing about a separately authorized runtime. |
+| Transport | A declared nonempty body on a GET returns 400. For the new POST, a missing JSON media type returns 415 and excess body size returns 413. Separate [ASGI controls](../tests/api/test_boundary.py) count receive calls for declared and incremental overflow, mismatched length and the 4096-frame limit. |
+| State-dependent controls | A valid `through` beyond retained membership reaches storage before 422. An existing key with changed input returns 409 without reading S01. A fresh key with a mismatched digest or missing version requires a source read and returns 409 or 404 respectively. |
+
+The API child records entry into `Manager.perform`, async driver connection
+and `ScenarioStore.history`. The successful seed exercises all three; each
+pre-admission rejection exercises none. The probe compares the wire bodies,
+canonical request, snapshot and initial event against an independent database
+read. It checks all five Run tables and the draft and registry bytes again
+after API shutdown. The audit veto covers selected Python DNS, socket and
+process-launch events, not every native syscall. Its synthetic self-checks do
+not issue network requests. No worker or LIVE action is part of this test.
+
+    # From the checkout root, with the pinned harness image available.
+    uv run --frozen pytest -q tests/api/test_boundary.py::test_offline_rejection_read_boundary tests/runs/test_http_producer.py::test_http_rejections_precede_admission_and_outbound
+
 ## S02 closure order
 
 The [M2-1 decision](IMPLEMENTATION_CAMPAIGN.md#m2-1) sets the order of work,
@@ -143,7 +169,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A09 | Supervised diagnostic classification is separate from daemon policy | Real database outage, SQLSTATE, disposal and reconnect campaign deferred to W2. |
 | A10 | First-attempt natural lease expiry | Not retry exhaustion, full 300-second deadline, watchdog or disposal timing. |
 | A11 | Counters matched three retained records per fixture | Need saturation, concurrent reservation, maximum sizes and held-cleanup capacity proofs. |
-| A12 | Existing parser and admission regressions retained | No claim of complete malformed-input, legacy-denial and zero-effect DB integration. |
+| A12 | [HTTP, ASGI and storage controls](#request-rejection-checks) cover malformed input, legacy denial and pre-admission effects | Revalidate on the final integrated candidate. The audit is scoped to the observed paths. |
 | A13 | All four GET families matched after reconciliation | No concurrent pagination, prior/fresh outage or cache-refusal matrix. |
 | A14 | New preparation result matched stored bytes and no verdict | Earlier categorical cases are synthetic; actual repeat attempts and final producer coverage remain. |
 | A15 | Owned test resources retired | Not the full database privilege, corruption and primary/secondary cleanup failure matrix. |

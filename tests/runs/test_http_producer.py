@@ -34,6 +34,19 @@ def probe(owner, case):
             for p in sorted((ROOT / "src").rglob("*.py"))
         },
     }
+    if case == "denials":
+        for name in (
+            "tests/api/scenario_producer.py",
+            "tests/runs/test_http_producer.py",
+            "tests/runs/http_producer_probe.py",
+            "tests/runs/http_denial_probe.py",
+            "tests/runs/http_state_probe.py",
+            "tests/runs/lease_recovery_probe.py",
+            "tests/runs/phase1_probe.py",
+            "tools/s02_harness.py",
+            "src/aiddos/runs/migrations/001_offline_runs.sql",
+        ):
+            handoff["source"][name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     path = output / "handoff.json"
     path.write_text(json.dumps(handoff, indent=2) + "\n")
     assert Path(sys.prefix) == ROOT / ".venv"
@@ -84,6 +97,41 @@ def probe(owner, case):
     assert not result.timed_out
     assert result.code == 0, f"HTTP_PROBE_FAILED: {output}"
     return json.loads((output / "result.json").read_text())
+
+
+def test_http_rejections_precede_admission_and_outbound(owned_pg, record_property):
+    directory = owned_pg.directory / "http-denials"
+    record_property("evidence_directory", str(directory))
+    assert probe(owned_pg, "denials")["verified"]
+    proof = json.loads((directory / "denials.json").read_bytes())
+    # Keep the coverage floor independent of the generator and its wire trace.
+    assert len(proof["rejected"]) >= 72
+    for name, status in (
+        ("live-malformed", 422),
+        ("live-duplicate", 422),
+        ("live-exponent", 422),
+        ("invalid-utf8", 422),
+        ("offline-keys", 422),
+        ("offline-boolean", 422),
+        ("offline-digest", 422),
+        ("id-by-request/bad", 422),
+        ("list-encoded", 422),
+        ("events-duplicate", 422),
+        ("cancel-keys", 422),
+        ("request-body", 400),
+        ("method-PUT", 405),
+        ("live-no-json", 415),
+        ("live-oversize", 413),
+        ("live-max", 409),
+        ("live-existing-key", 409),
+        ("live-valid", 409),
+        ("legacy-malformed", 409),
+        ("legacy-empty", 409),
+    ):
+        assert proof["rejected"][name] == status
+    assert proof["unchanged"] and not proof["outbound"]
+    assert proof["controls"] == ["admission", "db", "source"]
+    assert proof["quota"] == [1, 1, 0, 65536]
 
 
 def test_http_list_stable_through_and_raw_query(owned_pg):

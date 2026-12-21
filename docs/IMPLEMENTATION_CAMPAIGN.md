@@ -13,7 +13,7 @@
 | S04 · M2-5 보고 | [합성 자료 화면과 내보내기](PHASE2_UI.md)는 실측 수용 증거가 아니다. | 실제 worker·저장소·API·브라우저를 거쳐 Findings/Evidence/Run 상세와 재조회·내보내기의 근거를 대조한다. 영·한 JSON 바이트는 동일하고 HTML은 같은 사실과 판단을 표시해야 한다. |
 | M2-6 · 별도 결정 | `defense_verdict=null` 유지 | 실측 검증 및 모든 필수 기준 평가가 끝나도 요약을 종합 방어 판정으로 승격하지 않는다. 발행 조건과 권한은 별도 승인·검증이 필요하다. 합성 자료는 계속 `null`이다. |
 
-**등록 경계:** [A03](S02_VERIFICATION_STATUS.md#registry-capture-checks)은 원본을 읽는 API 요청 자체의 취소를, [A04](S02_VERIFICATION_STATUS.md#request-replay-checks)는 등록이 계속되는 동안 브라우저가 응답을 잃는 경우를 검증한다. 일시적 404는 자동 재전송 허가가 아니다. 같은 등록 검증 묶음에서 다음은 A12의 잘못된 요청·LIVE 거절과 부작용 부재다. W2와 운영 반영은 별도 권한 없이 실행하지 않는다.
+**등록 경계:** [A03](S02_VERIFICATION_STATUS.md#registry-capture-checks)은 원본을 읽는 API 요청 자체의 취소를, [A04](S02_VERIFICATION_STATUS.md#request-replay-checks)는 등록이 계속되는 동안 브라우저가 응답을 잃는 경우를 검증한다. 일시적 404는 자동 재전송 허가가 아니다. [A12](S02_VERIFICATION_STATUS.md#request-rejection-checks)는 DB 접근 전 거절과 저장 상태를 확인한 뒤의 거절을 구분한다. 다음은 A02의 동일 요청에 대한 HTTP 응답과 독립 SQL 원본 바이트를 재시작 전후로 대조하는 작업이다. W2와 운영 반영은 별도 권한 없이 실행하지 않는다.
 
 **반입 전 결정:** S03에서 자료별 사용 승인, 비식별 처리, 보관 위치·접근 주체·기간·용량·복구 책임을 기록해야 한다. 값이 없으면 반입하지 않는다.
 
