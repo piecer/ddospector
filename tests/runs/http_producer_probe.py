@@ -36,6 +36,8 @@ def child(data, label, argv, *, extra=None, pass_fds=()):
         (output / (label + "-stdout.log")).open("wb") as stdout,
         (output / (label + "-stderr.log")).open("wb") as stderr,
     ):
+        # Inherit the harness-owned group so an outer timeout reaches every child.
+        ident = None
         p = subprocess.Popen(
             argv,
             cwd=ROOT,
@@ -44,32 +46,35 @@ def child(data, label, argv, *, extra=None, pass_fds=()):
             stdout=stdout,
             stderr=stderr,
             pass_fds=pass_fds,
-            start_new_session=True,
-        )
-        ident = h.identity_of(p.pid)
-        (output / (label + "-started.json")).write_text(
-            json.dumps(
-                {
-                    "identity": ident,
-                    "argv": argv,
-                    "environment": env,
-                },
-                indent=2,
-            )
-            + "\n"
         )
         try:
+            ident = h.identity_of(p.pid)
+            group = os.getpgid(p.pid)
+            assert group == os.getpid()
+            (output / (label + "-started.json")).write_text(
+                json.dumps(
+                    {
+                        "identity": ident,
+                        "parent": os.getpid(),
+                        "group": group,
+                        "argv": argv,
+                        "environment": env,
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
             yield p
         finally:
+            # This Popen is the sole waiter. Even a failed identity read or
+            # start receipt must not prevent retirement of the exact child.
             rescued = False
             if p.poll() is None:
-                assert h.identity_of(p.pid) == ident
                 p.terminate()
             try:
                 code = p.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 rescued = True
-                assert h.identity_of(p.pid) == ident
                 p.kill()
                 code = p.wait(timeout=2)
             stdout.close()
@@ -112,6 +117,11 @@ def serve(data, fd):
 
         install_uncertain(data)
     from aiddos.api.app import app
+
+    if data["case"] == "denials":
+        from http_denial_probe import observe
+
+        app = observe(app, data)
 
     listener = socket.socket(fileno=fd)
     assert list(listener.getsockname()) == data["bind"]
@@ -710,10 +720,12 @@ def execute(data):
         from http_atomic_probe import execute as atomic_case
         from http_atomic_probe import uncertain
         from http_caps_probe import execute as caps_case
+        from http_denial_probe import exercise as denial_case
         from http_lock_probe import execute as lock_case
         from http_terminal_probe import execute as terminal_case
 
-        {
+        evidence = {
+            "denials": denial_case,
             "configuration-list": configuration_case,
             "configuration-events": configuration_case,
             "configuration-cancel": configuration_case,
@@ -733,6 +745,10 @@ def execute(data):
             "cancel-deadline": cancel_deadline_case,
             "outage": outage_case,
         }[data["case"]](request, value, queued, data)
+    if data["case"] == "denials":
+        from http_denial_probe import verify
+
+        verify(data, evidence)
     (output / "result.json").write_text(json.dumps({"verified": True, "case": data["case"]}) + "\n")
 
 

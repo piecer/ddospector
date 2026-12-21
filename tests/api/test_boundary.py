@@ -1,5 +1,6 @@
 import asyncio
 import json
+from uuid import uuid4
 
 import pytest
 
@@ -434,6 +435,51 @@ def test_unknown_routes_methods_and_docs_have_sanitized_failures(client):
     )
     assert client.get("/docs").status_code == 404
     assert client.get("/redoc").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "case,status,code,expected_reads",
+    [
+        ("declared-oversize", 413, "RUN_BODY_TOO_LARGE", 0),
+        ("streamed-oversize", 413, "RUN_BODY_TOO_LARGE", 2),
+        ("length-mismatch", 400, "INVALID_FRAMING", 2),
+        ("exact-frames", 409, "LIVE_NOT_AVAILABLE", 4096),
+        ("excess-frames", 413, "RUN_BODY_TOO_LARGE", 4096),
+        ("legacy-oversize", 409, "LIVE_NOT_AVAILABLE", 0),
+    ],
+)
+def test_offline_rejection_read_boundary(
+    state_path, monkeypatch, case, status, code, expected_reads
+):
+    # Frame boundaries are observable at ASGI receive, not reliably over HTTP.
+    monkeypatch.delenv("DDOSPECTOR_LIVE_OUTBOUND", raising=False)
+    value = {
+        "request_id": str(uuid4()),
+        "mode": "LIVE",
+        "scenario_id": str(uuid4()),
+        "scenario_version": 1,
+        "scenario_digest": "a" * 64,
+    }
+    raw = json.dumps(value).encode().ljust(1024)
+    path = "/api/v1/offline-runs"
+    headers = []
+    if case in {"declared-oversize", "legacy-oversize"}:
+        if case == "legacy-oversize":
+            path = "/api/v1/runs"
+        headers = [(b"content-length", b"1025")]
+        chunks = [raw, b" "]
+    elif case == "streamed-oversize":
+        chunks = [raw, b" ", b"must-not-be-read"]
+    elif case == "length-mismatch":
+        headers = [(b"content-length", b"1023")]
+        chunks = [raw[:-1], raw[-1:]]
+    else:
+        chunks = [b""] * (4095 if case == "exact-frames" else 4096) + [raw]
+    messages, reads = asgi_request(create_app(state_path=state_path), chunks, headers, path=path)
+    assert reads == expected_reads
+    assert messages[0]["status"] == status
+    assert json.loads(messages[1]["body"])["code"] == code
+    assert not state_path.exists()
 
 
 def test_empty_frame_flood_is_bounded_without_drain(state_path):

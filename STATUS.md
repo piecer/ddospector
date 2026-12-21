@@ -289,9 +289,15 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 - 커밋 전 요청 ID 조회는 404였다. 이때 즉시 재시도하면 원본 오류가 날 수 있지만 최초 요청은 이후 등록될 수 있다. 커밋 뒤에는 원래 요청을 그대로 재전송하면 같은 Run으로 돌아오고 같은 키로 버전을 바꾸면 409로 거절됐다.
 - 브라우저가 커밋 뒤 정상 조회 응답을 받으면 재제출 없이 복구했다. 404를 받거나 조회 응답까지 잃은 경우에는 명시적 재시도 뒤 Run ID 조회로 확인했다. 각 격리 사례에서 Run과 최초 이벤트, 예약은 하나였다. 워커 실행이나 실측 평가는 포함하지 않았다.
 
+## S02 A12 · 요청 거절과 저장 상태 (2026-12-21)
+
+[실제 HTTP 거절 시험](docs/S02_VERIFICATION_STATUS.md#request-rejection-checks)에서 새 OFFLINE 경로의 잘못된 LIVE 입력은 422, 형식이 맞는 LIVE 입력은 409였다. LIVE 권한이 닫힌 기존 `/api/v1/runs`는 빈 본문과 잘못된 JSON도 409로 거절했다. 본문 한도와 프레임 수는 별도 ASGI 시험으로 확인했다.
+
+등록 전 거절에서는 처리 슬롯 진입·비동기 DB 연결·시나리오 이력 읽기가 관찰되지 않았다. 저장 상태가 필요한 오류는 별도로 확인했다. API 종료 뒤에도 기존 Run 다섯 테이블과 초안·시나리오 파일이 같았고, 관찰 대상 Python DNS·소켓 송신·외부 프로세스 실행 시도는 없었다. 실제 장비나 운영 서비스 시험은 아니다.
+
 ## 다음
 
-1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): 등록 경계의 A12에서 잘못된 본문·쿼리와 LIVE 요청을 구별해 거절하고 DB 등록이나 외부 송신이 없음을 확인한다. A05 등 W2 범위는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A02에서 같은 요청의 HTTP 생성·재조회와 독립 SQL의 원본 바이트를 API 및 DB 재시작 전후로 대조한다. A05 등 W2 범위는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
