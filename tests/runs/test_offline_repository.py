@@ -42,6 +42,23 @@ def test_offline_idempotency_and_reads_never_reopen_source(owned_pg):
     assert result["quota"] == [1, 1, 0, 65536]
 
 
+@pytest.mark.parametrize("source", ["missing", "corrupt"])
+@pytest.mark.parametrize("order", ["read-first", "commit-first"])
+def test_recovery_across_commit_with_unavailable_source(owned_pg, order, source, record_property):
+    case = f"recovery-{order}-{source}"
+    record_property("evidence_directory", str(owned_pg.directory / ("application-" + case)))
+    proof = application_probe(owned_pg, case)["recovery"]
+    assert proof["first_lookup"] == (404 if order == "read-first" else 200)
+    assert proof["source_bytes"] == 8192
+    assert proof["early_replay"] == (
+        {"missing": "RUN_SOURCE_NOT_FOUND", "corrupt": "SCENARIO_STATE_CORRUPT"}[source]
+        if order == "read-first"
+        else None
+    )
+    assert proof["replay"] == 200 and proof["conflict"] == 409
+    assert proof["quota"] == [1, 1, 0, 65536]
+
+
 def test_offline_real_lock_abort_is_bounded_and_atomic(owned_pg):
     result = application_probe(owned_pg, "lock")
     assert result["quota"] == [1, 1, 0, 65536]
@@ -108,7 +125,9 @@ def test_capture_precedes_append_and_survives_source_change(owned_pg, condition,
         "source-lock",
     ],
 )
-def test_offline_storage_boundaries(owned_pg, case):
+def test_offline_storage_boundaries(owned_pg, case, record_property):
+    if case in {"same-key-race", "quota", "retention", "uncertain"}:
+        record_property("evidence_directory", str(owned_pg.directory / ("application-" + case)))
     result = application_probe(owned_pg, case)
     assert result["case"] == case
 

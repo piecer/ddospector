@@ -45,6 +45,32 @@ queued. Stored bytes match API readback, and the worker does not change the
 observed source files or clear quarantine. This is preparation, not a defense
 verdict. Final integrated evidence is still required at stage acceptance.
 
+## Request replay checks
+
+The [A04 admission probe](../tests/runs/offline_replay_probe.py) holds the
+first request just before or just after the actual mutation commit. Unlike
+the [Chromium check](S02_RUNS_UI.md#a04-recovering-a-lost-submission), this
+in-process check delays the original ACK rather than losing it. Both use a
+maximum-size scenario and test missing and corrupt registries separately.
+
+- Before commit the by-request GET returns `RUN_NOT_FOUND`. An immediate retry
+  can itself fail with `RUN_SOURCE_NOT_FOUND` or `SCENARIO_STATE_CORRUPT`.
+  The first request can still commit. A second connection sees no partial rows.
+- After commit an identical POST and both identity reads match the original
+  detail bytes without reopening scenario history. A changed version under
+  the same request ID returns 409 `RUN_IDEMPOTENCY_CONFLICT`. All five tables
+  remain unchanged across those requests.
+- Separate concurrent requests share one new binding and reservation in
+  addition to the prior queued control. Queue-full and retention-full replays
+  return the original bytes. The retention test uses seeded database rows,
+  not a worker-driven demonstration of reaching maximum capacity.
+
+    # Owned PostgreSQL required. Do not overlap with other pytest jobs.
+    uv run --frozen pytest tests/runs/test_offline_repository.py -q
+
+These are scoped admission and reload checks. They do not replace final
+integration, the broader browser recovery matrix or deferred W2 work.
+
 ## S02 closure order
 
 The [M2-1 decision](IMPLEMENTATION_CAMPAIGN.md#m2-1) sets the order of work,
@@ -109,7 +135,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A01 | Prior scoped route, admission and S01 checks | Integrated source/lock/cleanup preservation across all paths is not established. |
 | A02 | Supervised creation, untouched queue, API restart and independent stored-byte checks | Complete the original restart matrix; an API restart is not a database restart. |
 | A03 | No new capture-barrier witness at M1-5; see [subsequent admission evidence](#registry-capture-checks) | Revalidate both sides of the capture boundary with the final integrated source. |
-| A04 | Prior dropped HTTP acknowledgement; current by-request reads | Need both 404/COMMIT orders, concurrent admission and large unavailable-source replay. |
+| A04 | Earlier acknowledgement loss and by-request reads; see [later replay checks](#request-replay-checks) | Recheck the combined receipt, source and storage cases on the final integrated candidate. |
 | A05 | Supervised exclusive-lock contention | Not concurrent daemon claims or ambiguous claim recovery; requires W2. |
 | A06 | M1-2 fences late writes; M1-4 releases old ownership | Need real interrupted/resumed owner and replacement-claim evidence under W2. |
 | A07 | M1-3 exercises 11 cancellation/publication cases | Claim, failure and deadline overlap across the full lock-order matrix still need W2. |

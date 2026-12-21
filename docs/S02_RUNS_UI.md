@@ -1,5 +1,50 @@
 # S02 Runs UI — OFFLINE verification and remaining scope
 
+## A04: recovering a lost submission
+
+Reloading `/runs` with a pending receipt reads the saved identity. A 404
+means the Run was not visible at that read, **not** that the first request
+failed. Never start a replacement Run to resolve it. Use **Retry saved request
+read** first. If a retry is necessary, **Retry identical saved request** uses
+the original request ID and body. A successful POST still needs a verified
+GET before the recovery slot clears.
+
+The [dedicated Chromium case](../web/e2e/runs-replay.case.ts) uses a real
+local build, loopback API and a new private PostgreSQL fixture for each row
+and source condition. The S01 API saves an 8192-byte ScenarioVersion; its
+timestamp width is fixed for sizing. After capture the harness moves the
+fixture registry aside (EN) or replaces it with corrupt test data (KO).
+The browser keeps a canonical receipt of at most 2048 bytes, not that record.
+
+| Case | What reaches the client on reload | Recovery |
+|---|---|---|
+| `read-first` | Actual 404 while the first submission is held after capture and before the write transaction | The original commits. Only a click retries the saved request. POST 200, then GET by Run ID. |
+| `commit-first` | The original has committed. The harness also drops the successful by-request GET so the receipt stays pending. | Explicit identical POST 200, then GET by Run ID. |
+| `direct` | A successful by-request GET reaches the client after commit. | The slot clears without a second POST. |
+
+The harness forwards the original browser body over HTTP once, keeps the
+server's 202 for comparison and aborts delivery to the page. In `read-first`
+the browser loses its connection to the test intermediary while the API hop
+continues. This differs from [cancelling the API request](S02_VERIFICATION_STATUS.md#registry-capture-checks).
+No API reply is synthesized. Playwright records the original receipt, replay
+checkpoint when applicable and actual response bytes. The launcher compares
+the API response order with the browser trace and checks the stored request,
+snapshot, one queued job, initial event and one reservation independently.
+The ordinary E2E suite does not run this case. No worker or LIVE action is
+started, and no DB outage, deployment or full-stage acceptance is implied.
+
+### Reproduce the replay check
+
+Use an isolated Linux checkout with locked dependencies, the matching full
+Chromium in the user's Playwright cache, a short private temporary directory,
+the cached harness image and free loopback port 5175. Use a **new** private
+output directory outside the repository. Keep the traces and local identities
+private. Do not start the browser case against an existing service.
+
+    # From the checkout root, serially; build the exact UI being tested.
+    make doctor && make build
+    TMPDIR=/absolute/short/private/dir .venv/bin/python -B tests/runs/verify_replay_ui.py --output /absolute/private/evidence/new-replay
+
 ## M1-5: read-only history after operator recovery
 
 The browser opens the shipped `/runs` route **after** the M1-4 worker and
