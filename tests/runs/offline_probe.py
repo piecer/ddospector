@@ -107,6 +107,16 @@ def execute(handoff):
         "module": app_module.__file__,
         "pid": h.process_identity(),
     }
+    if handoff["case"].startswith("integrity-"):
+        from offline_integrity_probe import exercise
+
+        exercise(handoff, result)
+        assert all(
+            hashlib.sha256((ROOT / p).read_bytes()).hexdigest() == sha
+            for p, sha in handoff["source"].items()
+        )
+        (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+        return
     if handoff["case"].startswith("capacity-"):
         from offline_capacity_probe import exercise
 
