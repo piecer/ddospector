@@ -124,7 +124,21 @@ async def _interrupt(app, value, trigger, barrier, statements):
         assert start + 5 <= op.deadline <= time.monotonic() + 5
         assert statements and op.source_future.running() and not request.done()
         at_read = len(statements)
-        if trigger == "cancel":
+        if trigger == "shutdown":
+            # Revoke with the actual read still in flight. Cancellation of the
+            # waiting ASGI task comes only after observing the failed drain.
+            try:
+                await manager().shutdown()
+            except RuntimeError as exc:
+                assert str(exc) == "S02_DRAIN_INCOMPLETE"
+            else:
+                raise AssertionError("a live reader was reported drained")
+            drain = manager().drain_result.copy()
+            assert drain["outcome"] == "INCOMPLETE" and drain["source_pending"] == 1
+            assert drain["db_pending"] == drain["disposal_unconfirmed"] == 0
+            assert drain["retained_operations"] == 1 and op.revoked and not request.done()
+            request.cancel()
+        elif trigger == "cancel":
             request.cancel()
         elif trigger == "disconnect":
             disconnect.set()
@@ -139,7 +153,7 @@ async def _interrupt(app, value, trigger, barrier, statements):
             assert op.deadline <= finished < op.deadline + 1
         else:
             assert finished < op.deadline
-        if trigger == "cancel":
+        if trigger in {"cancel", "shutdown"}:
             assert request.cancelled() and not messages
             status = None
         else:
@@ -169,6 +183,8 @@ async def _interrupt(app, value, trigger, barrier, statements):
 
     await asyncio.wait_for(asyncio.shield(op.coordinator), 2)
     assert not manager().operations and op.connection.closed and op.settled()
+    if trigger == "shutdown":
+        assert manager().drain_result == drain
     assert barrier.lock_available()
     assert list(barrier.threads) == [
         "history",
@@ -181,6 +197,7 @@ async def _interrupt(app, value, trigger, barrier, statements):
     assert barrier.threads["read"] != threading.get_ident()
     return {
         "trigger": trigger,
+        **({"drain": drain} if trigger == "shutdown" else {}),
         "status": status,
         "elapsed": finished - start,
         "held_after_response": held,
@@ -193,7 +210,7 @@ async def _interrupt(app, value, trigger, barrier, statements):
     }, op.source_future.result()
 
 
-async def _exercise(app, value, trigger):
+async def interrupt_capture(app, value, trigger):
     # Let the successful seed finish retiring before identifying the held owner.
     for op in manager().operations.copy():
         await asyncio.wait_for(asyncio.shield(op.coordinator), 2)
@@ -222,7 +239,7 @@ def revoked_capture(client, db, value, detail, trigger):
     # Compare every row including bytea, without copying request data into diagnostics.
     before = snapshot(db)
     assert list(map(len, before)) == [1, 1, 1, 0, 1]
-    proof, late = client.portal.call(_exercise, client.app, request, trigger)
+    proof, late = client.portal.call(interrupt_capture, client.app, request, trigger)
     # A successful late capture must be discarded, not mistaken for a read error.
     assert late == detail["snapshot"] and peer.path.read_bytes() == original
     after = snapshot(db)
