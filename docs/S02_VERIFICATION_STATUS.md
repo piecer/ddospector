@@ -5,6 +5,52 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Capacity and retirement checks
+
+The [A11 tests](../tests/runs/test_offline_capacity.py) use the OFFLINE ASGI
+app and a fresh owned PostgreSQL database for each case. The separate
+[loopback HTTP check](../tests/runs/http_caps_probe.py) fills the queue and
+the retention limit through ordinary creation and cancellation.
+
+**Last place.** The [admission probe](../tests/runs/offline_capacity_probe.py)
+aligns four distinct requests on four database connections after capture
+and before the real quota lock. With 15 unfinished Runs, one is admitted
+and three get 429 `RUN_QUEUE_FULL`. With 127 retained and 15 unfinished,
+the winner fills both limits; retention takes precedence and the other
+three get 409 `RUN_RETENTION_FULL`. A fresh request is still denied. The
+winning key replays without another reservation and losing keys are absent.
+
+Independent SQL reads check the five tables. Cancellation, successful
+publication and an explicitly supplied preparation failure free unfinished
+capacity, not retained space. At 128 terminal Runs, 8,388,608 bytes remain
+reserved. Two real lease renewals must advance the selected lease without
+appending events. This uses worker transition functions with a single
+selected claim at a time, not a daemon or a concurrent-worker test.
+
+**Process slots.** The [custody probe](../tests/runs/offline_custody_probe.py)
+holds four running source futures, two running and two queued futures, or
+two post-commit closes and two rollback completions. The queued case uses
+two test-only thread gates. The source hold follows the real S01 read; the
+rollback hold follows the native rollback. After cancellation or response
+completion, waiting longer than one second does not refund any of the four
+slots. The fifth request must get 429 `RUN_BUSY` without another connection,
+source submission or retained task. Retiring one owner permits one replacement.
+Its close is held while another request is refused. All handles then close
+once and shutdown reports `CLEAN`.
+
+**Bounds.** The [size probe](../tests/runs/offline_size_probe.py) separates a
+real maximum scenario and request from SQL-only checks that always roll back.
+Where a valid record cannot naturally fill a response, injected serialization
+padding tests the size guard, not a new legal schema. The [Web stream tests](../web/src/pages/runs/capacity.test.ts)
+use valid JSON with whitespace to exercise exact limits and one-byte excesses
+on detail, list, event and error responses. The longest normal trace in the
+Web state grammar has 14 events; the database reserves 16 positions, not
+16 reachable transitions. These are not W2 or browser fault acceptance.
+
+    # Run serially with the pinned harness image available.
+    uv run --frozen pytest -q tests/runs/test_offline_capacity.py tests/runs/test_http_producer.py::test_http_natural_16_unfinished_128_retained_and_full_pagination
+    npm --prefix web test -- src/pages/runs/capacity.test.ts
+
 ## S01 preservation checks
 
 The [A01 regression](../tests/runs/test_offline_preservation.py) runs the
@@ -236,7 +282,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A08 | API restart preserved recovered history and the new result | All terminal states across worker and database restarts and atomic aborts remain unverified as a set. |
 | A09 | Supervised diagnostic classification is separate from daemon policy | Real database outage, SQLSTATE, disposal and reconnect campaign deferred to W2. |
 | A10 | First-attempt natural lease expiry | Not retry exhaustion, full 300-second deadline, watchdog or disposal timing. |
-| A11 | Counters matched three retained records per fixture | Need saturation, concurrent reservation, maximum sizes and held-cleanup capacity proofs. |
+| A11 | [Concurrent final-place admission, reservations, size boundaries and late slot retirement](#capacity-and-retirement-checks) | Repeat on the integrated candidate. Synthetic size controls do not establish worker reachability. |
 | A12 | [HTTP, ASGI and storage controls](#request-rejection-checks) cover malformed input, legacy denial and pre-admission effects | Revalidate on the final integrated candidate. The audit is scoped to the observed paths. |
 | A13 | All four GET families matched after reconciliation | No concurrent pagination, prior/fresh outage or cache-refusal matrix. |
 | A14 | New preparation result matched stored bytes and no verdict | Earlier categorical cases are synthetic; actual repeat attempts and final producer coverage remain. |
