@@ -30,6 +30,22 @@ def application_probe(owner, case):
             for p in sorted((ROOT / "src").rglob("*.py"))
         },
     }
+    if case.startswith("integrity-"):
+        for name in (
+            "tests/api/scenario_producer.py",
+            "tests/runs/offline_fixtures.py",
+            "tests/runs/offline_probe.py",
+            "tests/runs/offline_integrity_probe.py",
+            "tests/runs/offline_records_probe.py",
+            "tests/runs/offline_disposal_probe.py",
+            "tests/runs/offline_worker_disposal_probe.py",
+            "tests/runs/test_offline_integrity.py",
+            "tests/runs/lease_recovery_probe.py",
+            "tests/runs/phase1_probe.py",
+            "tools/s02_harness.py",
+            "src/aiddos/runs/migrations/001_offline_runs.sql",
+        ):
+            handoff["source"][name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if case.startswith("capacity-"):
         for name in (
             "tests/api/scenario_producer.py",

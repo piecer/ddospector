@@ -5,6 +5,52 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Storage integrity and disposal checks
+
+The [A15 tests](../tests/runs/test_offline_integrity.py) use an isolated
+ASGI process and a fresh owned PostgreSQL instance per case. No operator
+database, external target, daemon or automatic recovery is involved.
+
+**Privileges and invariants.** The [authority probe](../tests/runs/offline_integrity_probe.py)
+checks effective grants on all six tables. It distinguishes permission
+denials (`42501`) from trigger refusals (`23514` with the expected trigger
+message) and named constraint failures. A selected worker creates the real
+terminal result. Owner-role trials exercise insert-only triggers rather
+than stopping at the runtime ACL. An uncommitted nonterminal job tests
+first-start and first-cancel protection without the terminal guard masking
+either check. The trials roll back; the five data tables are unchanged.
+
+**Corruption.** The [record probe](../tests/runs/offline_records_probe.py)
+inserts SQL-only copies of a completed Run alongside a valid control. No
+trigger is disabled. Cases include malformed bytes, noncanonical request
+bytes with a matching hash, mismatched digests, inconsistent links and
+modified result content with a recomputed digest. Detail, request lookup,
+bounded list, events, same-key replay and cancel reject the affected row
+with the exact `RUN_STATE_CORRUPT` error. A separate reader compares all
+five tables after every request. All six control responses remain byte-for-byte
+identical after the damaged rows are present.
+
+**API cleanup.** The [disposal probe](../tests/runs/offline_disposal_probe.py)
+checks independent visibility before and after a real commit or rollback.
+The pre-commit lock error is injected, not measured contention. The driver
+returns late after rollback or pauses before close. A 429 refusal stays
+a refusal, and a committed 202 stays registered. Cleanup preserves the
+original error or absence of an error. The slot remains charged
+past one second. Close raises either after closing the real connection
+or before doing so. Only the former retires the operation. In the latter
+case the isolated API reports `INCOMPLETE` with one unconfirmed handle;
+test process exit and fixture cleanup are not a clean application drain.
+
+**Supervised scope.** The [worker probe](../tests/runs/offline_worker_disposal_probe.py)
+checks actual `--run-id` exits for missing configuration (78) and a quota
+inconsistent with the committed job (75). Separate child processes run
+the supervised coordinator with **modeled handles and no database**.
+They check preservation of the primary error, rollback and close outcomes,
+single acquisition and closed diagnostics. Return and interpreter exit
+markers distinguish forced exit 75 from a normal `SystemExit(75)`.
+They do not establish real worker driver failure handling, daemon reconnect
+or non-overlap under W2. Those requirements remain deferred.
+
 ## Read consistency and recovery checks
 
 The [A13 cases](../tests/runs/test_http_producer.py) run on loopback HTTP
@@ -328,7 +374,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A12 | [HTTP, ASGI and storage controls](#request-rejection-checks) cover malformed input, legacy denial and pre-admission effects | Revalidate on the final integrated candidate. The audit is scoped to the observed paths. |
 | A13 | [Concurrent pages, storage readiness and outage reads](#read-consistency-and-recovery-checks) supplement the four GET families after reconciliation | Repeat on the integrated candidate. Worker outage and browser stale-state checks are separate. |
 | A14 | New preparation result matched stored bytes and no verdict | Earlier categorical cases are synthetic; actual repeat attempts and final producer coverage remain. |
-| A15 | Owned test resources retired | Not the full database privilege, corruption and primary/secondary cleanup failure matrix. |
+| A15 | [PostgreSQL privileges, integrity, API disposal and supervised refusals](#storage-integrity-and-disposal-checks) | Worker secondary failures use a model. The real driver and reconnect matrix remains deferred under W2. |
 | A16 | Fresh post-recovery GET bytes plus two separate replay sets | Need full final-producer status/error/mutation, receipt and identity-transition matrices. The frozen corpus is not regenerated. |
 | A17 | Cold history, selection, closure and no saved intent | Need storage faults, receipt-bound and unrelated selections, late callbacks, polling deadline, retry and cancellation combinations in real browsers. |
 | A18 | Browser observed both recovered states and new completion through real HTTP | No browser-originated mutation in this check. Combined lost acknowledgement, unavailable/corrupt or maximum source, held cleanup, SQL abort and outage routes still need integrated evidence. |
