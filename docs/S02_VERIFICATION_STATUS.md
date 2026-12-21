@@ -5,6 +5,46 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Registry capture checks
+
+The A03 regression in [the admission suite](../tests/runs/test_offline_repository.py)
+uses in-process ASGI requests, a real S01 registry and an isolated PostgreSQL
+database. It tests two sides of the snapshot boundary, not W2 or full S02
+acceptance. Run the following from a prepared checkout:
+
+    # Select the capture tests without overlapping another pytest process.
+    uv run --frozen pytest tests/runs/test_offline_repository.py -k 'revoked_registry_read or capture_precedes_append' -q
+
+**Revoked before admission.** The [reader probe](../tests/runs/offline_capture_probe.py)
+pauses after the first byte of the real registry stream. This is not the
+older `disconnect` case, which pauses database connection acquisition.
+
+| Trigger during the read | What the test observes before releasing the reader |
+|---|---|
+| Cancel the ASGI task | Cancellation propagates before expiry, with no response frames. |
+| Send `http.disconnect` | The receive callback supplies the disconnect. The test send callback observes 503 `RUN_DB_UNAVAILABLE` before expiry; this does not prove delivery to a disconnected peer. |
+| Keep the connection open | The normal five-second deadline expires and the response is 503 `RUN_DB_UNAVAILABLE` without waiting for the reader. |
+
+The probe checks the slot, lock and open file when the request ends and again
+more than one second later, before releasing the reader. The source thread
+closes the stream and descriptor and unwinds the lock. The valid late snapshot
+is discarded. No further business SQL passed through `AsyncConnection.execute`
+between the read barrier and retirement, and no mutation commit was issued.
+This is not a trace of direct cursor calls or driver-internal commands. Lookup
+by request ID returns 404; an independent connection sees identical inputs,
+jobs, events, results and quota.
+
+**Admitted before source loss.** The [append probe](../tests/runs/offline_snapshot_probe.py)
+pauses a second request after validated capture but before its write transaction.
+An API save changes the delivery threshold while the new request ID is still
+absent from PostgreSQL. Admission retains the earlier revision. The test then
+moves the fixture registry aside, supplies a corrupt replacement, or induces
+write quarantine by failing a candidate write. A separate supervised worker
+completes the selected Run with the original criteria. Its sibling stays
+queued. Stored bytes match API readback, and the worker does not change the
+observed source files or clear quarantine. This is preparation, not a defense
+verdict. Final integrated evidence is still required at stage acceptance.
+
 ## S02 closure order
 
 The [M2-1 decision](IMPLEMENTATION_CAMPAIGN.md#m2-1) sets the order of work,
@@ -37,7 +77,7 @@ owned database cleanup journals. These are [I1 checks](stages/S02_I1_ADMISSION.m
 | Observed | Still missing from this check |
 |---|---|
 | [Durability probe](../tests/runs/offline_probe.py) compared the queued detail over HTTP after API restart, saw 503 while PostgreSQL was stopped, then read by request ID and replayed on the same volume. | Decoded HTTP equality is not an independent raw SQL byte comparison for that same request. No worker was publishing during the restart. |
-| A controlled hold inside the registry reader exercised timeout and incomplete shutdown. After release the source bytes were unchanged and the independent input count had not grown. | The hold is test instrumentation. Shutdown is not ASGI cancellation at that read. The next gap is to distinguish cancellation from expiry and establish original-thread lock/descriptor release and absence of late writes in both paths. |
+| A controlled hold inside the registry reader exercised timeout and incomplete shutdown. After release the source bytes were unchanged and the independent input count had not grown. | Shutdown did not demonstrate ASGI cancellation at that read. See the later [registry capture checks](#registry-capture-checks). |
 | Concurrent identical requests yielded one 202 and three 200 responses. A separate injected error after a real commit yielded `RUN_COMMIT_UNCERTAIN` and a successful by-request read. | Neither case combines a dropped browser acknowledgement, unavailable maximum source and both 404/commit orders. |
 | [Boundary tests](../tests/runs/test_offline_boundary.py) rejected malformed requests and denied LIVE before driver access. | Driver guards do not prove all malformed, legacy and cleanup cases against a real store. |
 
@@ -68,7 +108,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 |---|---|---|
 | A01 | Prior scoped route, admission and S01 checks | Integrated source/lock/cleanup preservation across all paths is not established. |
 | A02 | Supervised creation, untouched queue, API restart and independent stored-byte checks | Complete the original restart matrix; an API restart is not a database restart. |
-| A03 | No new capture-barrier witness | Need source lifetime, late admission and cancellation at the actual stream barrier. |
+| A03 | No new capture-barrier witness at M1-5; see [subsequent admission evidence](#registry-capture-checks) | Revalidate both sides of the capture boundary with the final integrated source. |
 | A04 | Prior dropped HTTP acknowledgement; current by-request reads | Need both 404/COMMIT orders, concurrent admission and large unavailable-source replay. |
 | A05 | Supervised exclusive-lock contention | Not concurrent daemon claims or ambiguous claim recovery; requires W2. |
 | A06 | M1-2 fences late writes; M1-4 releases old ownership | Need real interrupted/resumed owner and replacement-claim evidence under W2. |

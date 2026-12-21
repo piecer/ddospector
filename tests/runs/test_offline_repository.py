@@ -57,6 +57,37 @@ def test_offline_disconnect_revokes_before_late_acquisition(owned_pg):
     assert result["revoked_before_rescue"]
 
 
+@pytest.mark.parametrize("trigger", ["cancel", "disconnect", "expiry"])
+def test_revoked_registry_read_cannot_admit(owned_pg, trigger, record_property):
+    case = "capture-" + trigger
+    record_property("evidence_directory", str(owned_pg.directory / ("application-" + case)))
+    result = application_probe(owned_pg, case)
+    proof = result["capture"]
+    assert proof["trigger"] == trigger
+    assert proof["status"] == (None if trigger == "cancel" else 503)
+    assert proof["revoked_before_release"] and not proof["commit_issued"]
+    assert proof["retained_while_reading"] and proof["retired_after_release"]
+    assert proof["late_statements"] == 0
+    assert proof["unchanged"] and proof["jobs_before"] == proof["jobs_after"] == 1
+    assert proof["by_request"] == 404 and proof["lookup_code"] == "RUN_NOT_FOUND"
+
+
+@pytest.mark.parametrize("condition", ["missing", "corrupt", "quarantined"])
+def test_capture_precedes_append_and_survives_source_change(owned_pg, condition, record_property):
+    case = "append-" + condition
+    record_property("evidence_directory", str(owned_pg.directory / ("application-" + case)))
+    result = application_probe(owned_pg, case)
+    proof = result["append"]
+    assert proof["condition"] == condition and proof["appended"]["version"] == 2
+    assert proof["queued"]["snapshot"] == result["response"]["body"]["snapshot"]
+    assert proof["final"]["snapshot"] == proof["queued"]["snapshot"]
+    assert proof["final"]["run"]["state"] == "SUCCEEDED"
+    assert proof["final"]["run"]["attempt"] == 1
+    assert proof["final"]["result"]["measurements"] is None
+    assert proof["final"]["result"]["evaluation"] == "NOT_EVALUATED"
+    assert proof["final"]["result"]["defense_verdict"] is None
+
+
 @pytest.mark.parametrize(
     "case",
     [

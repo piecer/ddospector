@@ -275,9 +275,16 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 - chat bundle live pin(web 3163 중 1 failure): recapture에는 operator admission이 필요하다 — `parent_admitted must be True`, `boot_id` must match current boot, ≤900-second window, current-source fixture browser receipt. agent는 admission을 스스로 발행할 수 없으므로 operator 입력(`--parent-admission`, `--correction-reason`) 대기. fixture browser gate 자체는 위 fix 이후 current source에서 통과한다(3 cases green) — 남은 red는 recorded pin vs current bytes 차이 하나다.
 
+## S02 A03 · 원본 읽기와 등록 시점 (2026-12-20)
+
+`4810897`의 제품 코드에서 [A03 회귀 시험](docs/S02_VERIFICATION_STATUS.md#registry-capture-checks)으로 다음 두 경계를 확인했다. 시험용 ASGI 요청과 격리 PostgreSQL을 사용했으며 운영 서비스는 변경하지 않았다.
+
+- 시나리오 원본을 읽는 중 요청 취소·연결 해제·기한 만료를 각각 일으켰다. 응답 처리가 끝나도 읽기가 끝나기 전에는 슬롯을 유지했다. 원래 스레드가 파일과 잠금을 반납했고, 늦게 반환된 스냅샷은 등록되지 않았다. 요청 ID 조회는 404였고 기존 Run·이벤트·할당량은 그대로였다.
+- 정상 요청에서는 스냅샷을 읽은 뒤 등록 전에 다음 버전을 저장해도 처음 읽은 정책이 등록됐다. 그 뒤 원본 부재·손상·쓰기 격리를 각각 재현했을 때 별도 단일 워커는 저장된 버전으로 준비를 마쳤다. 방어 결과는 미평가다.
+
 ## 다음
 
-1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A03 원본 읽기 도중 요청 취소와 늦은 등록 방지를 우선 확인한다. 시한 초과·서버 종료 시험으로 대체하지 않는다. W2는 별도 보류다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A04에서 생성 응답 유실 뒤 요청 ID 조회와 같은 키 재시도가 등록과 엇갈려도 중복 Run·할당이 없는지 확인한다. W2는 별도 보류다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 

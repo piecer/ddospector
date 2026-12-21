@@ -12,6 +12,12 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_CASES = {
+    "append-missing",
+    "append-corrupt",
+    "append-quarantined",
+    "capture-cancel",
+    "capture-disconnect",
+    "capture-expiry",
     "get-precedence-run",
     "get-precedence-request",
     "create",
@@ -564,6 +570,21 @@ def execute(handoff):
             assert detail["run"]["state"] == "QUEUED" and detail["result"] is None
             assert detail["run"]["event_count"] == 1
             case = handoff["case"]
+            if case.startswith(("capture-", "append-")):
+                group, condition = case.split("-", 1)
+                with connect_sync(**h.connection_parameters(endpoint), autocommit=True) as db:
+                    if group == "capture":
+                        from offline_capture_probe import revoked_capture
+
+                        result[group] = revoked_capture(client, db, value, detail, condition)
+                    else:
+                        from offline_snapshot_probe import append_after_capture
+
+                        result[group] = append_after_capture(
+                            client, db, value, detail, condition, handoff
+                        )
+                (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+                return
             if case in {"get-precedence-run", "get-precedence-request"}:
                 from offline_get_precedence_probe import precedence
 
