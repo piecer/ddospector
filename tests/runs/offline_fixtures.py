@@ -30,6 +30,24 @@ def application_probe(owner, case):
             for p in sorted((ROOT / "src").rglob("*.py"))
         },
     }
+    if case.startswith("durability-"):
+        for name in (
+            "tests/api/scenario_producer.py",
+            "tests/runs/offline_fixtures.py",
+            "tests/runs/offline_probe.py",
+            "tests/runs/offline_durability_probe.py",
+            "tests/runs/test_offline_repository.py",
+            "tests/runs/http_producer_probe.py",
+            "tests/runs/lease_recovery_probe.py",
+            "tests/runs/phase1_probe.py",
+            "tools/s02_harness.py",
+            "src/aiddos/runs/migrations/001_offline_runs.sql",
+        ):
+            handoff["source"][name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        if case != "durability-create":
+            origin = owner.directory / "application-durability-create/handoff.json"
+            original = json.loads(origin.read_bytes())["source"]
+            assert handoff["source"] == original, "durability source changed"
     receipt = output / "handoff.json"
     receipt.write_text(json.dumps(handoff, indent=2) + "\n")
     assert Path(sys.prefix) == ROOT / ".venv"

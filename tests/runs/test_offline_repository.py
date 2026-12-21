@@ -132,11 +132,29 @@ def test_offline_storage_boundaries(owned_pg, case, record_property):
     assert result["case"] == case
 
 
-def test_offline_actual_http_process_and_same_volume_restart(owned_pg):
+def test_offline_actual_http_process_and_same_volume_restart(owned_pg, record_property):
+    record_property("durability_directory", str(owned_pg.directory))
+    custody = owned_pg.cid, dict(owned_pg.volume)
     first = application_probe(owned_pg, "durability-create")
-    assert first["detail"]["run"]["state"] == "QUEUED"
+    run = first["detail"]["run"]
+    assert run["state"] == "QUEUED" and run["attempt"] == run["generation"] == 0
+    assert run["event_count"] == 1 and first["detail"]["result"] is None
+    assert first.get("quota") == [1, 1, 0, 65536]
+    reopened = application_probe(owned_pg, "durability-api")
+    assert reopened["postmaster"] == first["postmaster"]
     owned_pg.revalidate()
     owned_pg.call("stop", "--timeout", "2", owned_pg.cid, timeout=5)
-    assert application_probe(owned_pg, "durability-outage")["readback"]
+    outage = application_probe(owned_pg, "durability-outage")
+    assert outage["error"] == "RUN_DB_UNAVAILABLE"
     owned_pg.restart()
-    assert application_probe(owned_pg, "durability-read")["readback"]
+    owned_pg.revalidate()
+    assert (owned_pg.cid, owned_pg.volume) == custody
+    restored = application_probe(owned_pg, "durability-read")
+    assert restored["postmaster"] != first["postmaster"]
+    for phase in (reopened, restored):
+        assert phase["quota"] == first["quota"] and phase["detail"] == first["detail"]
+        assert phase["wire_statuses"] == [200, 200, 200, 200, 200]
+    assert first["wire_statuses"] == [202, 200, 200, 200, 200]
+    assert outage["wire_statuses"] == [503]
+    identities = [phase["api"] for phase in (first, reopened, outage, restored)]
+    assert len({(a["pid"], a["start_ticks"], a["boot_id"]) for a in identities}) == 4

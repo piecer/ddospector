@@ -46,174 +46,6 @@ APPLICATION_CASES = {
 }
 
 
-def serve(receipt, descriptor):
-    import socket
-
-    import uvicorn
-
-    data = json.loads(Path(receipt).read_text())
-    assert data["root"] == str(ROOT) and sys.prefix == data["prefix"]
-    assert all(
-        hashlib.sha256((ROOT / p).read_bytes()).hexdigest() == sha
-        for p, sha in data["source"].items()
-    )
-    os.environ["AIDDOS_RUN_DB_SOCKET"] = data["socket"]
-    os.environ["AIDDOS_UI_STATE_PATH"] = data["state_path"]
-    from aiddos.api.app import app
-
-    listener = socket.socket(fileno=descriptor)
-    assert list(listener.getsockname()) == data["bind"] and data["bind"][0] == "127.0.0.1"
-    config = uvicorn.Config(app, log_level="critical", access_log=False, lifespan="on")
-    uvicorn.Server(config).run(sockets=[listener])
-
-
-def durable_http(handoff, output, endpoint, result, h):
-    import http.client
-    import socket
-    import time
-    from contextlib import contextmanager
-
-    sys.path.insert(0, str(ROOT / "tests/api"))
-    from scenario_producer import definition
-
-    state = output.parent / "durable-draft.json"
-
-    @contextmanager
-    def server(number):
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        bind = listener.getsockname()
-        payload = {**handoff, "state_path": str(state), "bind": list(bind)}
-        receipt = output / f"server-{number}.json"
-        receipt.write_text(json.dumps(payload, indent=2) + "\n")
-        with (output / f"server-{number}.log").open("wb") as log:
-            process = subprocess.Popen(
-                [
-                    handoff["python"],
-                    str(Path(__file__).resolve()),
-                    "--serve",
-                    str(receipt),
-                    str(listener.fileno()),
-                ],
-                cwd=ROOT,
-                env=h.child_environment(output),
-                pass_fds=(listener.fileno(),),
-                stdout=log,
-                stderr=log,
-                start_new_session=True,
-            )
-            ident = h.identity_of(process.pid)
-            listener.close()
-
-            def request(method, path, body=None):
-                connection = http.client.HTTPConnection(bind[0], bind[1], timeout=8)
-                # Exact owned numeric endpoint; no proxy/ambient DNS configuration.
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(8)
-                sock.connect(bind)
-                connection.sock = sock
-                try:
-                    raw = None if body is None else json.dumps(body).encode()
-                    connection.request(
-                        method,
-                        path,
-                        raw,
-                        {} if body is None else {"Content-Type": "application/json"},
-                    )
-                    response = connection.getresponse()
-                    return response.status, json.loads(response.read())
-                finally:
-                    connection.close()
-
-            try:
-                until = time.monotonic() + 5
-                while True:
-                    try:
-                        if request("GET", "/api/v1/health")[0] == 200:
-                            break
-                    except (OSError, http.client.HTTPException):
-                        pass
-                    assert process.poll() is None and time.monotonic() < until
-                    time.sleep(0.05)
-                yield request
-            finally:
-                if process.poll() is None:
-                    assert h.identity_of(process.pid) == ident
-                    process.terminate()
-                code = process.wait(timeout=5)
-                absent = not Path(f"/proc/{process.pid}").exists()
-                (output / f"server-{number}-exit.json").write_text(
-                    json.dumps(
-                        {"identity": ident, "bind": list(bind), "code": code, "absent": absent},
-                        indent=2,
-                    )
-                    + "\n"
-                )
-                assert code == -15 and absent  # Uvicorn re-raises captured SIGTERM after drain.
-                text = (output / f"server-{number}.log").read_text()
-                if "s02_api_drain" in text:
-                    drain = json.loads(
-                        next(line for line in text.splitlines() if '"s02_api_drain"' in line)
-                    )
-                    assert drain["outcome"] == "CLEAN"
-
-    if handoff["case"] == "durability-create":
-        env = h.child_environment(output)
-        env["AIDDOS_RUN_DB_SOCKET"] = str(endpoint)
-        cli = subprocess.run(
-            [handoff["python"], "-m", "aiddos.runs.migrate"],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            timeout=15,
-        )
-        assert cli.returncode == 0
-        with server(1) as request:
-            targets = []
-            for kind in ("DUT", "SINK"):
-                status, target = request(
-                    "POST",
-                    "/api/v1/targets",
-                    {"name": kind, "kind": kind, "address": "unresolved.example"},
-                )
-                assert status == 201
-                targets.append(target)
-            status, scenario = request(
-                "POST", "/api/v1/scenarios", {"revision": 0, "definition": definition(targets)}
-            )
-            assert status == 201
-            record = scenario["scenario"]
-            value = {
-                "request_id": str(uuid4()),
-                "mode": "OFFLINE",
-                "scenario_id": record["id"],
-                "scenario_version": record["version"],
-                "scenario_digest": record["digest"],
-            }
-            status, detail = request("POST", "/api/v1/offline-runs", value)
-            assert status == 202
-        with server(2) as request:
-            assert request("GET", "/api/v1/offline-runs/" + detail["run"]["id"]) == (200, detail)
-            assert request("POST", "/api/v1/offline-runs", value) == (200, detail)
-        result.update(request=value, detail=detail)
-    else:
-        saved = json.loads(
-            (output.parent / "application-durability-create/result.json").read_text()
-        )
-        with server(3) as request:
-            status, detail = request(
-                "GET", "/api/v1/offline-runs/by-request/" + saved["request"]["request_id"]
-            )
-            if handoff["case"] == "durability-outage":
-                assert status == 503 and detail["code"] == "RUN_DB_UNAVAILABLE"
-            else:
-                assert status == 200 and detail == saved["detail"]
-                assert request("POST", "/api/v1/offline-runs", saved["request"]) == (200, detail)
-        result["readback"] = True
-    (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-
-
 def execute(handoff):
     import psycopg
     from fastapi.testclient import TestClient
@@ -276,7 +108,9 @@ def execute(handoff):
         "pid": h.process_identity(),
     }
     if handoff["case"].startswith("durability-"):
-        durable_http(handoff, output, endpoint, result, h)
+        from offline_durability_probe import durable_http
+
+        durable_http(handoff, output, result)
         return
     if handoff["case"].startswith("schema-configuration-"):
         from offline_schema_readiness_probe import configuration
@@ -1209,9 +1043,6 @@ def execute(handoff):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--serve"]:
-        serve(sys.argv[2], int(sys.argv[3]))
-        sys.exit(0)
     if sys.argv[1:] == ["--collect-only"]:
         assert Path(sys.prefix) == ROOT / ".venv"
         print(

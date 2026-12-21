@@ -5,6 +5,33 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Queued Run restart checks
+
+The [A02 regression](../tests/runs/test_offline_repository.py) follows one
+OFFLINE request through four separate API processes. No worker is started.
+The [probe](../tests/runs/offline_durability_probe.py) saves the actual HTTP
+bodies and reads PostgreSQL through fresh connections, not the API decoder.
+
+| Phase | Required observation |
+|---|---|
+| Create | The POST returns 202. Before the first Run lookup, a read-only repeatable-read transaction sees one input, one unclaimed `QUEUED` job, one initial event, no result and one 65,536-byte reservation. |
+| API restart | The previous API has drained and exited. Stored bytes match before the replacement API starts. The PostgreSQL start time is unchanged. |
+| Database stopped | A fresh API returns 503 `RUN_DB_UNAVAILABLE` for the known request ID. The probe does not resubmit while storage is unavailable. |
+| Same-volume restart | The harness checks the same container and data volume. PostgreSQL has a different start time. An independent read compares the stored request, snapshot and event bytes with the originals before another API starts. |
+
+In each available phase the probe checks both ID lookups, the list and the
+event page against the captured S01 version and the SQL record. After each
+restart it checks storage again before replaying the original POST. Both
+replays return 200 with the original detail. After shutdown the five tables
+still match, with attempt and generation zero, no lease and the original
+deadline. The draft and registry files retain their original bytes.
+
+    # With the pinned test image available, from the checkout root.
+    uv run --frozen pytest -q tests/runs/test_offline_repository.py::test_offline_actual_http_process_and_same_volume_restart
+
+This is a quiescent restart test. It does not establish power-loss recovery,
+database loss during commit, worker recovery or acceptance of the full stage.
+
 ## Registry capture checks
 
 The A03 regression in [the admission suite](../tests/runs/test_offline_repository.py)
@@ -159,7 +186,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | ID | What was established or retained | Why it is still deferred / required evidence |
 |---|---|---|
 | A01 | Prior scoped route, admission and S01 checks | Integrated source/lock/cleanup preservation across all paths is not established. |
-| A02 | Supervised creation, untouched queue, API restart and independent stored-byte checks | Complete the original restart matrix; an API restart is not a database restart. |
+| A02 | [One queued Run across API and same-volume PostgreSQL restarts](#queued-run-restart-checks), with independent SQL and original HTTP bytes | Recheck on the integrated candidate. Terminal-state restart and worker outages are separate rows. |
 | A03 | No new capture-barrier witness at M1-5; see [subsequent admission evidence](#registry-capture-checks) | Revalidate both sides of the capture boundary with the final integrated source. |
 | A04 | Earlier acknowledgement loss and by-request reads; see [later replay checks](#request-replay-checks) | Recheck the combined receipt, source and storage cases on the final integrated candidate. |
 | A05 | Supervised exclusive-lock contention | Not concurrent daemon claims or ambiguous claim recovery; requires W2. |
