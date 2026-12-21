@@ -313,9 +313,15 @@ DB 중단 중 요청 ID 조회는 503이었다. 복구 후 조회와 같은 요�
 
 원본 처리와 실행 대기, DB 정리를 지연한 경우 모두 취소나 응답 완료만으로는 슬롯이 반환되지 않았다. 한 건의 정리가 끝나자 한 건만 새로 들어왔다. 실제 요청과 테스트용 크기 경계 입력은 구별했다.
 
+## S02 A13 · 동시 조회와 저장소 복구 (2026-12-21)
+
+[격리 HTTP·PostgreSQL 시험](docs/S02_VERIFICATION_STATUS.md#read-consistency-and-recovery-checks)에서 목록을 읽는 동안 Run이 5건에서 7건으로 늘었다. 기존 범위에서는 처음 5건만 한 번씩 조회됐고, 새 조회에는 7건이 보였다. 이벤트 조회 중 추가된 취소 기록은 다음 요청부터 보였다.
+
+정상 빈 목록은 200, 저장소 준비 실패는 503으로 구별했다. DB 중단 중 기존·신규 API 모두 캐시로 응답하지 않았다. 복구 후 조회는 취소·시간 초과·기한이 지난 대기 상태를 변경하지 않았다. 기한 경과는 시험용 SQL로 구성했으며 워커의 실제 만료 처리를 검증한 것은 아니다.
+
 ## 다음
 
-1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A13에서 동시 추가 중 페이지 범위와 빈 목록·저장소 오류 구분을 확인한다. A05 등 W2 범위는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A15의 DB 권한·불변성·손상 거절과 API 정리 범위를 먼저 확인한다. A05 등 W2 범위는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
