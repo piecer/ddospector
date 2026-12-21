@@ -5,6 +5,48 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Read consistency and recovery checks
+
+The [A13 cases](../tests/runs/test_http_producer.py) run on loopback HTTP
+against separate harness-owned PostgreSQL databases. The evidence is for
+OFFLINE API reads, not daemon recovery, browser behavior or S02 acceptance.
+
+**Concurrent pages.** The [page probe](../tests/runs/http_page_probe.py)
+pauses the reader after the real quota read. A separate API commits new
+Runs and cancellations. An independent SQL connection sees the commits
+while the original reader is still in its read-only transaction. Each
+page reflects one snapshot. With `through=5`, the walk returns ordinals
+1–5 once, but a change to ordinal 4 before page two is visible on that
+page. A fresh request without `through` sees all seven. A cancellation committed
+during an events GET appears only on the next read. The probe checks the
+full responses, including totals, cursors, exhausted pages and resumption
+from the last sequence. Separate existing tests cover the 128-Run limit
+and longer SQL-seeded event histories.
+
+**Readiness.** The [read probe](../tests/runs/http_read_probe.py) gets 503
+for all four GET families before migration and confirms that no schema was
+created. After explicit migration, the same requests yield an empty 200
+list and three 404s. With a retained Run, separate API processes exercise
+missing configuration, a driver blocked before application import and a
+mismatched durability observation. Health still responds with 200, but
+all four Run reads return 503. Only the observed setting is
+changed in the test process, not PostgreSQL durability. The migration CLI
+without configuration refuses with exit 78.
+
+**Outage and recovery.** The [outage case](../tests/runs/http_producer_probe.py)
+warms all four reads on a queued Run. A second API cancels it and adds
+two Runs, so every warm response differs from the committed state.
+While the owned database is stopped, the warm and newly started APIs each return 503
+`RUN_DB_UNAVAILABLE` for 12 GETs: list, detail, request lookup and events
+with prior, unseen and missing identities or distinct list queries. After
+restart on the same volume, both the original API and a fresh process
+match the pre-stop SQL state, including the enlarged list. The five
+tables are compared before and after every recovery GET. One Run is
+`CANCELLED`, one is `TIMED_OUT`, and one remains `QUEUED` past its deadline.
+The latter two use an aged SQL fixture, not a 300-second wait. The only
+post-restart cancellation replay is an explicit control after both
+read-only passes. No worker runs in this check.
+
 ## Capacity and retirement checks
 
 The [A11 tests](../tests/runs/test_offline_capacity.py) use the OFFLINE ASGI
@@ -284,7 +326,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A10 | First-attempt natural lease expiry | Not retry exhaustion, full 300-second deadline, watchdog or disposal timing. |
 | A11 | [Concurrent final-place admission, reservations, size boundaries and late slot retirement](#capacity-and-retirement-checks) | Repeat on the integrated candidate. Synthetic size controls do not establish worker reachability. |
 | A12 | [HTTP, ASGI and storage controls](#request-rejection-checks) cover malformed input, legacy denial and pre-admission effects | Revalidate on the final integrated candidate. The audit is scoped to the observed paths. |
-| A13 | All four GET families matched after reconciliation | No concurrent pagination, prior/fresh outage or cache-refusal matrix. |
+| A13 | [Concurrent pages, storage readiness and outage reads](#read-consistency-and-recovery-checks) supplement the four GET families after reconciliation | Repeat on the integrated candidate. Worker outage and browser stale-state checks are separate. |
 | A14 | New preparation result matched stored bytes and no verdict | Earlier categorical cases are synthetic; actual repeat attempts and final producer coverage remain. |
 | A15 | Owned test resources retired | Not the full database privilege, corruption and primary/secondary cleanup failure matrix. |
 | A16 | Fresh post-recovery GET bytes plus two separate replay sets | Need full final-producer status/error/mutation, receipt and identity-transition matrices. The frozen corpus is not regenerated. |

@@ -34,12 +34,16 @@ def probe(owner, case):
             for p in sorted((ROOT / "src").rglob("*.py"))
         },
     }
-    if case == "denials":
+    if case in {"denials", "pages", "readiness", "outage"}:
         for name in (
             "tests/api/scenario_producer.py",
             "tests/runs/test_http_producer.py",
             "tests/runs/http_producer_probe.py",
-            "tests/runs/http_denial_probe.py",
+            *(
+                ("tests/runs/http_denial_probe.py",)
+                if case == "denials"
+                else ("tests/runs/http_read_probe.py", "tests/runs/http_page_probe.py")
+            ),
             "tests/runs/http_state_probe.py",
             "tests/runs/lease_recovery_probe.py",
             "tests/runs/phase1_probe.py",
@@ -162,8 +166,48 @@ def test_http_deadline_precedes_new_cancellation(owned_pg):
     assert probe(owned_pg, "cancel-deadline")["verified"]
 
 
-def test_http_outage_restart_all_read_families_no_cache(owned_pg):
-    assert probe(owned_pg, "outage")["verified"]
+def read_proof(owner, case, record_property):
+    directory = owner.directory / ("http-" + case)
+    record_property("read_directory", str(directory))
+    assert probe(owner, case)["verified"]
+    apis = sorted(directory.glob("api*-started.json"))
+    assert len(apis) == {"pages": 2, "readiness": 5, "outage": 4}[case]
+    for path in apis:
+        label = path.name.removesuffix("-started.json")
+        exited = json.loads((directory / f"{label}-exit.json").read_bytes())
+        assert exited["identity"] == json.loads(path.read_bytes())["identity"]
+        assert exited["reaped"] and exited["absent"] and not exited["rescued"]
+        (drain,) = [
+            json.loads(line)
+            for line in (directory / f"{label}-stderr.log").read_bytes().splitlines()
+            if b'"s02_api_drain"' in line
+        ]
+        assert drain["outcome"] == "CLEAN"
+        for key in ("retained_operations", "source_pending", "db_pending", "disposal_unconfirmed"):
+            assert drain[key] == 0
+    return json.loads((directory / "reads.json").read_bytes())
+
+
+def test_http_concurrent_list_and_event_snapshots(owned_pg, record_property):
+    proof = read_proof(owned_pg, "pages", record_property)
+    assert proof["overlaps"] == ["first", "bounded", "events"]
+    assert proof["ordinals"] == [1, 2, 3, 4, 5]
+    assert proof["fresh"] == [1, 2, 3, 4, 5, 6, 7]
+    assert proof["events"] == [1, 2]
+
+
+def test_http_empty_requires_ready_storage(owned_pg, record_property):
+    proof = read_proof(owned_pg, "readiness", record_property)
+    assert proof["refusals"] == dict.fromkeys(("schema", "config", "driver", "settings"), 4)
+    assert proof["healthy"] == [200, 404, 404, 404]
+
+
+def test_http_outage_restart_all_read_families_no_cache(owned_pg, record_property):
+    proof = read_proof(owned_pg, "outage", record_property)
+    assert proof["postmaster_before"] != proof["postmaster_after"]
+    assert proof["unavailable"] == [12, 12]
+    assert proof["recovered"] == [["CANCELLED", "TIMED_OUT", "QUEUED"]] * 2
+    assert proof["unchanged"]
 
 
 def test_http_sql_lock_orders_atomic_visibility_and_fresh_clock(owned_pg):

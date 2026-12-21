@@ -118,6 +118,14 @@ def serve(data, fd):
         install_uncertain(data)
     from aiddos.api.app import app
 
+    if data.get("pause_reads"):
+        from http_page_probe import install
+
+        install(data)
+    if data.get("read_fault") == "settings":
+        from http_read_probe import install_settings_mismatch
+
+        install_settings_mismatch(data)
     if data["case"] == "denials":
         from http_denial_probe import observe
 
@@ -510,13 +518,43 @@ def cancel_expired_case(request, value, queued, data):
         assert event["reason"] == "LEASE_REVOKED"
 
 
-def cancel_deadline_case(request, value, queued, data):
-    from datetime import timedelta
+def seed_elapsed_deadline(data, run_id):
+    """Existing isolated SQL fixture; never a claim of 300 seconds of wall time."""
+    from datetime import datetime, timedelta
 
-    from http_state_probe import claim, connect
+    from http_state_probe import connect
 
     from aiddos.api.scenarios import canonical
     from aiddos.runs.repository import timestamp
+
+    with connect(data, owner=True) as db, db.transaction():
+        db.execute("ALTER TABLE aiddos_runs_v1.jobs DISABLE TRIGGER jobs_identity")
+        db.execute(
+            "UPDATE aiddos_runs_v1.jobs SET created_at=created_at-interval '301 "
+            "seconds',updated_at=updated_at-interval '301 "
+            "seconds',started_at=started_at-interval '301 "
+            "seconds',deadline_at=deadline_at-interval '301 seconds' WHERE run_id=%s",
+            (run_id,),
+        )
+        db.execute("ALTER TABLE aiddos_runs_v1.jobs ENABLE TRIGGER jobs_identity")
+        db.execute("ALTER TABLE aiddos_runs_v1.events DISABLE TRIGGER events_immutable")
+        rows = db.execute(
+            "SELECT seq,event FROM aiddos_runs_v1.events WHERE run_id=%s", (run_id,)
+        ).fetchall()
+        for seq, raw in rows:
+            event = json.loads(raw)
+            event["at"] = timestamp(
+                datetime.fromisoformat(event["at"].replace("Z", "+00:00")) - timedelta(seconds=301)
+            )
+            db.execute(
+                "UPDATE aiddos_runs_v1.events SET event=%s WHERE run_id=%s AND seq=%s",
+                (canonical(event), run_id, seq),
+            )
+        db.execute("ALTER TABLE aiddos_runs_v1.events ENABLE TRIGGER events_immutable")
+
+
+def cancel_deadline_case(request, value, queued, data):
+    from http_state_probe import claim, connect
 
     for running in (False, True):
         if running:
@@ -526,33 +564,7 @@ def cancel_deadline_case(request, value, queued, data):
             assert code == 202
             claim(data, queued["run"]["id"])
         run_id = queued["run"]["id"]
-        with connect(data, owner=True) as db, db.transaction():
-            db.execute("ALTER TABLE aiddos_runs_v1.jobs DISABLE TRIGGER jobs_identity")
-            db.execute(
-                "UPDATE aiddos_runs_v1.jobs SET created_at=created_at-interval '301 "
-                "seconds',updated_at=updated_at-interval '301 "
-                "seconds',started_at=started_at-interval '301 "
-                "seconds',deadline_at=deadline_at-interval '301 seconds' WHERE run_id=%s",
-                (run_id,),
-            )
-            db.execute("ALTER TABLE aiddos_runs_v1.jobs ENABLE TRIGGER jobs_identity")
-            db.execute("ALTER TABLE aiddos_runs_v1.events DISABLE TRIGGER events_immutable")
-            rows = db.execute(
-                "SELECT seq,event FROM aiddos_runs_v1.events WHERE run_id=%s", (run_id,)
-            ).fetchall()
-            from datetime import datetime
-
-            for seq, raw in rows:
-                event = json.loads(raw)
-                event["at"] = timestamp(
-                    datetime.fromisoformat(event["at"].replace("Z", "+00:00"))
-                    - timedelta(seconds=301)
-                )
-                db.execute(
-                    "UPDATE aiddos_runs_v1.events SET event=%s WHERE run_id=%s AND seq=%s",
-                    (canonical(event), run_id, seq),
-                )
-            db.execute("ALTER TABLE aiddos_runs_v1.events ENABLE TRIGGER events_immutable")
+        seed_elapsed_deadline(data, run_id)
         label = "SQL_SEEDED_ELAPSED_DEADLINE_NOT_REAL_300S"
         base = "/api/v1/offline-runs/" + run_id
         status, terminal = request("POST", base + "/cancel", {}, provenance=label)
@@ -570,15 +582,50 @@ def cancel_deadline_case(request, value, queued, data):
 
 
 def outage_case(request, value, queued, data):
+    from http_read_probe import SEEDED, committed_reads, recovered, routes
     from http_state_probe import connect
+    from lease_recovery_probe import snapshot
 
     base = "/api/v1/offline-runs"
     run = base + "/" + queued["run"]["id"]
-    paths = (base, run, base + "/by-request/" + value["request_id"], run + "/events")
-    for path in paths:
-        assert request("GET", path)[0] == 200
-    assert request("POST", run + "/cancel", {})[0] == 200
-    saved = {path: request("GET", path) for path in paths}
+    paths = routes(queued["run"]["id"], value["request_id"])
+    warm = {path: request("GET", path) for path in paths}
+    assert warm[run] == warm[paths[2]] == (200, queued)
+    # Only the other API sees the cancellation and new identities before the stop.
+    with server(data, "api-writer") as writer:
+        status, cancelled = writer("POST", run + "/cancel", {})
+        assert status == 200 and cancelled["run"]["state"] == "CANCELLED"
+        saved = {path: writer("GET", path) for path in paths}
+        assert saved[run] == (200, cancelled)
+        details = [cancelled]
+        for ordinal in (2, 3):
+            code, detail = writer("POST", base, {**value, "request_id": str(uuid4())})
+            assert code == 202 and detail["run"]["ordinal"] == ordinal
+            identity = detail["run"]["id"]
+            seed_elapsed_deadline(data, identity)
+            if ordinal == 2:
+                code, detail = writer(
+                    "POST", base + "/" + identity + "/cancel", {}, provenance=SEEDED
+                )
+                assert code == 200 and detail["run"]["failure_code"] == "DEADLINE_EXCEEDED"
+            details.append(detail)
+    previous, rows, expected = committed_reads(data, details)
+    assert warm[base] == (
+        200,
+        {**expected[base], "total": 1, "through": 1, "items": [queued["run"]]},
+    )
+    history = expected[paths[3]]
+    assert warm[paths[3]] == (200, {**history, "total": 1, "items": history["items"][:1]})
+    assert all(warm[path] != (200, expected[path]) for path in paths)
+    assert saved[base] == (
+        200,
+        {**expected[base], "total": 1, "through": 1, "items": [cancelled["run"]]},
+    )
+    for path in paths[1:]:
+        assert saved[path] == (200, expected[path])
+    unseen_run = details[-1]["run"]
+    unseen = routes(unseen_run["id"], unseen_run["request_id"], "?after=2&limit=1")
+    missing = routes(str(uuid4()), str(uuid4()), "?through=0")
     output = Path(data["output"])
 
     def action(name):
@@ -591,35 +638,49 @@ def outage_case(request, value, queued, data):
     action("stop")
 
     def check_outage(send):
-        for path in (*paths, base + "/" + str(uuid4()), base + "/" + str(uuid4()) + "/events"):
+        refused = set()
+        for path in (*paths, *unseen, *missing):
             code, error = send("GET", path, provenance="REAL_OWNED_PG_STOPPED")
             assert code == 503 and error["code"] == "RUN_DB_UNAVAILABLE", (path, code, error)
+            refused.add(path)
         code, error = send("POST", run + "/cancel", {}, provenance="REAL_OWNED_PG_STOPPED")
         assert code == 503 and error["code"] == "RUN_DB_UNAVAILABLE"
         assert send("GET", base + "?after=00")[0] == 422
         assert send("POST", "/api/v1/runs", b"{")[0] == 409
+        return len(refused)
 
-    check_outage(request)
+    unavailable = [check_outage(request)]
     with server(data, "api-fresh-outage") as fresh:
-        check_outage(fresh)
+        unavailable.append(check_outage(fresh))
     action("start")
     until = time.monotonic() + 5
     while True:
         try:
             with connect(data) as db:
-                assert db.execute("SELECT 1").fetchone() == (1,)
+                (current,) = db.execute("SELECT pg_postmaster_start_time()").fetchone()
+                assert current != previous and snapshot(db) == rows
             break
         except Exception as exc:
             import psycopg
 
             assert isinstance(exc, psycopg.OperationalError) and time.monotonic() < until
             time.sleep(0.03)
-    for path, expected in saved.items():
-        assert request("GET", path) == expected
+    states = [recovered(request, data, expected, rows)]
     with server(data, "api-fresh-recovered") as fresh:
-        for path, expected in saved.items():
-            assert fresh("GET", path) == expected
-        assert fresh("POST", run + "/cancel", {}) == saved[run]
+        states.append(recovered(fresh, data, expected, rows))
+        # Original explicit replay control, only AFTER both GET-only phases.
+        assert fresh("POST", run + "/cancel", {}, provenance="EXPLICIT_REPLAY") == saved[run]
+    with connect(data) as db:
+        unchanged = snapshot(db) == rows
+    return {
+        "postmaster_before": previous.isoformat(),
+        "postmaster_after": current.isoformat(),
+        "unavailable": unavailable,
+        "recovered": states,
+        "unchanged": unchanged,
+        "committed": expected[base]["items"],
+        "row_counts": list(map(len, rows)),
+    }
 
 
 def priority_case(request, value, queued, data):
@@ -706,6 +767,10 @@ def execute(data):
     output = Path(data["output"])
     assert Path(data["socket"]).is_relative_to(Path(data["socket_root"]))
     data = {**data, "state": str(output / "draft.json")}
+    if data["case"] == "readiness":
+        from http_read_probe import before_migration
+
+        before_migration(data)
     with child(
         data,
         "migration",
@@ -714,6 +779,10 @@ def execute(data):
     ) as process:
         assert process.wait(timeout=8) == 0
     with server(data) as request:
+        if data["case"] == "readiness":
+            from http_read_probe import empty_store
+
+            empty_store(request, data)
         value = create_source(request)
         code, queued = request("POST", "/api/v1/offline-runs", value)
         assert code == 202 and queued["run"]["state"] == "QUEUED"
@@ -724,7 +793,7 @@ def execute(data):
         from http_lock_probe import execute as lock_case
         from http_terminal_probe import execute as terminal_case
 
-        evidence = {
+        cases = {
             "denials": denial_case,
             "configuration-list": configuration_case,
             "configuration-events": configuration_case,
@@ -744,17 +813,35 @@ def execute(data):
             "cancel-expired": cancel_expired_case,
             "cancel-deadline": cancel_deadline_case,
             "outage": outage_case,
-        }[data["case"]](request, value, queued, data)
+        }
+        if data["case"] in {"pages", "readiness"}:
+            from http_page_probe import pages
+            from http_read_probe import readiness
+
+            cases.update(pages=pages, readiness=readiness)
+        evidence = cases[data["case"]](request, value, queued, data)
     if data["case"] == "denials":
         from http_denial_probe import verify
 
         verify(data, evidence)
+    if data["case"] in {"pages", "readiness", "outage"}:
+        source_check(data)
+        (output / "reads.json").write_text(json.dumps(evidence, indent=2) + "\n")
     (output / "result.json").write_text(json.dumps({"verified": True, "case": data["case"]}) + "\n")
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--serve":
-        serve(json.loads(Path(sys.argv[2]).read_text()), int(sys.argv[3]))
+        data = json.loads(Path(sys.argv[2]).read_text())
+        if data.get("read_fault") == "driver":
+            from unittest.mock import patch
+
+            # Block import for startup, health, Run reads and shutdown in this child only.
+            assert "aiddos.api.app" not in sys.modules and "psycopg" not in sys.modules
+            with patch.dict(sys.modules, {"psycopg": None}):
+                serve(data, int(sys.argv[3]))
+        else:
+            serve(data, int(sys.argv[3]))
     else:
         data = json.loads(Path(sys.argv[1]).read_text())
         try:
