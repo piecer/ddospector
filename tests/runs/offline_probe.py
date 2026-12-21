@@ -107,6 +107,12 @@ def execute(handoff):
         "module": app_module.__file__,
         "pid": h.process_identity(),
     }
+    if handoff["case"].startswith("preserve-"):
+        from offline_preservation_probe import preserve
+
+        result["preservation"] = preserve(handoff, output)
+        (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+        return
     if handoff["case"].startswith("durability-"):
         from offline_durability_probe import durable_http
 

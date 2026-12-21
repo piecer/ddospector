@@ -5,6 +5,47 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## S01 preservation checks
+
+The [A01 regression](../tests/runs/test_offline_preservation.py) runs the
+closed ASGI app with an owned PostgreSQL database and a private two-version
+scenario. The [probe](../tests/runs/offline_preservation_probe.py) selects
+version 1 while version 2 is current. It never uses a caller's draft or
+recovery directory. Each case has its own process and database.
+
+| S01 state before Run admission | What must survive |
+|---|---|
+| `CLEAN` | The original coordinator, normal save eligibility, draft and audit, both versions and the clean receipt. |
+| `PREPARED` | An injected failure at S01 publication leaves two pending names for the same candidate. Valid history is readable, but the original coordinator still refuses writes after S02 shutdown. |
+| `READY` | Only the fixture setup retires the writer and explicitly archives the failed save. The new app holds the valid one-use ticket. Admission still recognizes it after S02 without consuming it or replaying archived data. |
+
+At each checkpoint the probe compares the registered methods and paths,
+the four closed legacy POST denials, health, workspace, scenario list and
+history. It checks file bytes, identity and metadata, including pending
+entries, the archive and an unrelated sentinel, plus the coordinator, lock,
+quarantine and ticket. The sequence covers all six OFFLINE Run method/path
+pairs, refusals, replay and conflict, queued cancellation, recovery by request
+ID after a real commit with injected acknowledgement loss, and one supervised
+worker completing the recovered Run.
+
+The [registry barrier](../tests/runs/offline_capture_probe.py) interrupts a
+real read by ASGI cancellation, disconnect, deadline expiry and shutdown.
+The last intentionally reports `INCOMPLETE` while the reader owns the lock
+and descriptor. Releasing the reader lets the original thread finish both
+finalizers; it does not retroactively make that drain clean. A separate
+close-then-error case checks that a reused descriptor remains usable.
+
+    # From the checkout root with the pinned test image available.
+    uv run --frozen pytest -q tests/runs/test_offline_preservation.py
+
+The original [S02 baseline](stages/S02_RUNS.md#1-product-outcome-and-compatibility)
+predates the operator-gated runtime. Compare the S01 Git blobs and the
+pre-change checkout separately. Earlier commits already changed some files,
+the LIVE refusal text and workspace capabilities and skills. The inherited
+route pairs, closed status codes and error identifiers remain present. This
+does not claim byte identity to the historical product, execution under open
+authorities, or coverage of the deferred W2 and browser fault matrices.
+
 ## Queued Run restart checks
 
 The [A02 regression](../tests/runs/test_offline_repository.py) follows one
@@ -185,7 +226,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 
 | ID | What was established or retained | Why it is still deferred / required evidence |
 |---|---|---|
-| A01 | Prior scoped route, admission and S01 checks | Integrated source/lock/cleanup preservation across all paths is not established. |
+| A01 | [Closed routes, S01 retention, owner and finalizers](#s01-preservation-checks) across the local OFFLINE path matrix | Repeat on the final integrated candidate, including deferred paths. Historical and current source inventories are distinct. |
 | A02 | [One queued Run across API and same-volume PostgreSQL restarts](#queued-run-restart-checks), with independent SQL and original HTTP bytes | Recheck on the integrated candidate. Terminal-state restart and worker outages are separate rows. |
 | A03 | No new capture-barrier witness at M1-5; see [subsequent admission evidence](#registry-capture-checks) | Revalidate both sides of the capture boundary with the final integrated source. |
 | A04 | Earlier acknowledgement loss and by-request reads; see [later replay checks](#request-replay-checks) | Recheck the combined receipt, source and storage cases on the final integrated candidate. |

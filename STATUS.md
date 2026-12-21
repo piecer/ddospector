@@ -301,9 +301,15 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 DB 중단 중 요청 ID 조회는 503이었다. 복구 후 조회와 같은 요청의 재전송은 최초 상세 응답과 일치했다. 워커를 실행하지 않아 Run은 `QUEUED`로 남았으며 이벤트와 예약은 하나씩 유지됐다. 커밋 도중의 DB 장애나 워커 복구 시험은 아니다.
 
+## S02 A01 · 기존 API와 시나리오 보존 (2026-12-21)
+
+[격리된 보존 시험](docs/S02_VERIFICATION_STATUS.md#s01-preservation-checks)에서 정상·쓰기 격리·복구 티켓 대기 상태로 구분해 이전 시나리오 버전을 등록했다. 요청 ID 복구, 재시도, 취소와 단일 워커 처리 뒤에도 초안과 이력, 보류 파일·보관본, 기존 경로의 기본 차단 응답이 유지됐다. S02는 격리를 풀거나 티켓을 소비하지 않았다.
+
+원본을 읽는 중 종료를 요청하면 정리 미완료로 보고했다. 읽기를 해제한 뒤에는 원래 스레드가 파일과 잠금을 반납했다. 과거 S01과 현재 제품 사이에 이미 존재하던 차이는 이번 작업으로 생긴 변경과 구분했다.
+
 ## 다음
 
-1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A01에서 기존 API 경로와 S01 원본·잠금·정리 상태가 등록과 복구 전후에 보존되는지 확인한다. A05 등 W2 범위는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A11의 동시 등록 한도와 정리 대기 중인 슬롯의 반환 시점을 확인한다. A05 등 W2 범위는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
