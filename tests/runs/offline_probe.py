@@ -12,6 +12,10 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_CASES = {
+    "recovery-read-first-missing",
+    "recovery-read-first-corrupt",
+    "recovery-commit-first-missing",
+    "recovery-commit-first-corrupt",
     "append-missing",
     "append-corrupt",
     "append-quarantined",
@@ -552,6 +556,13 @@ def execute(handoff):
             )
             assert scenario_response.status_code == 201
             scenario = scenario_response.json()["scenario"]
+            if handoff["case"].startswith("recovery-"):
+                from offline_replay_probe import recover
+
+                with connect_sync(**h.connection_parameters(endpoint), autocommit=True) as db:
+                    result["recovery"] = recover(client, db, output, scenario, handoff["case"])
+                (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+                return
             value.update(
                 scenario_id=scenario["id"],
                 scenario_version=scenario["version"],
@@ -709,9 +720,31 @@ def execute(handoff):
                         assert client.get("/api/v1/health").status_code == 200
                         assert time.monotonic() - start < 1
                         if case == "same-key-race":
-                            release.set()
-                            statuses = [p.result(timeout=5).status_code for p in pending]
+                            # Every contender must miss the first lookup before any can write.
+                            async def overlap():
+                                async with asyncio.timeout(0.75):
+                                    while True:
+                                        owners = manager().operations.copy()
+                                        if len(owners) == count and all(
+                                            op.source_future is not None
+                                            and not op.source_future.done()
+                                            for op in owners
+                                        ):
+                                            return len(owners)
+                                        await asyncio.sleep(0.01)
+
+                            try:
+                                result["overlapping_captures"] = client.portal.call(overlap)
+                            finally:
+                                release.set()
+                            responses = [p.result(timeout=5) for p in pending]
+                            statuses = [r.status_code for r in responses]
                             assert sorted(statuses) == [200, 200, 200, 202]
+                            assert all(r.content == responses[0].content for r in responses)
+                            winner = responses[0].json()["run"]
+                            assert winner["request_id"] == extra["request_id"]
+                            assert winner["id"] != detail["run"]["id"]
+                            result["same_key_statuses"] = sorted(statuses)
                         else:
                             response = pending[0].result(timeout=6)
                             assert (
@@ -755,6 +788,16 @@ def execute(handoff):
                     assert db.execute("SELECT count(*) FROM aiddos_runs_v1.inputs").fetchone()[
                         0
                     ] == (2 if case == "same-key-race" else 1)
+                    if case == "same-key-race":
+                        from lease_recovery_probe import snapshot
+
+                        inputs, jobs, events, results, quota = snapshot(db)
+                        assert len(inputs) == len(jobs) == len(events) == 2 and not results
+                        assert quota == [(True, 2, 2, 0, 131072)]
+                        assert str(inputs[1][0]) == winner["id"]
+                        assert inputs[1][3] == canonical(extra)
+                        assert inputs[1][5] == canonical(detail["snapshot"])
+                        result["same_key_quota"] = quota[0][1:]
                 (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
                 return
             if case == "source-lock":
@@ -938,7 +981,8 @@ def execute(handoff):
                     "/api/v1/offline-runs", json={**value, "request_id": str(uuid4())}
                 )
                 assert denied.status_code == 429 and denied.json()["code"] == "RUN_QUEUE_FULL"
-                assert client.post("/api/v1/offline-runs", json=value).status_code == 200
+                replay = client.post("/api/v1/offline-runs", json=value)
+                assert replay.status_code == 200 and replay.content == response.content
                 with connect_sync(**h.connection_parameters(endpoint), autocommit=True) as db:
                     assert db.execute(
                         "SELECT retained_count,unfinished_count,reserved_bytes FROM a"
@@ -1011,7 +1055,8 @@ def execute(handoff):
                     "/api/v1/offline-runs", json={**value, "request_id": str(uuid4())}
                 )
                 assert denied.status_code == 409 and denied.json()["code"] == "RUN_RETENTION_FULL"
-                assert client.post("/api/v1/offline-runs", json=value).status_code == 200
+                replay = client.post("/api/v1/offline-runs", json=value)
+                assert replay.status_code == 200 and replay.content == response.content
                 with connect_sync(**h.connection_parameters(endpoint), autocommit=True) as db:
                     assert db.execute(
                         "SELECT retained_count,unfinished_count,reserved_bytes FROM a"
