@@ -5,6 +5,48 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Browser recovery and observation
+
+Run `.venv/bin/python -B tests/runs/verify_client_wire.py --output "$OUT" --recovery-ui`
+from the root with the [A16 prerequisites](#client-wire-and-receipt-checks).
+The opt-in launcher runs A16 first and uses that invocation's capture for A17.
+The [browser harness](../web/e2e/runs-recovery-harness.ts) builds the current app
+in memory and loads `/runs` in a new Chromium context per case. All HTTP is
+intercepted. It reuses captured details and errors, supplies a closed workspace,
+and constructs controlled lists, timelines, new request bindings and negative
+replies. The A17 tab never sends a mutation to PostgreSQL or a live service.
+
+The [storage matrix](../web/e2e/runs-recovery-faults.ts) exercises both languages.
+It records the session key at fetch dispatch and compares storage before and
+after reads, initial saves, updates and removals, including throws on either
+side of the effect. It distinguishes a missing key, blocked access, malformed
+or oversized data, wrong versions and digests, and foreign or advanced records.
+Only the initial tab is seeded. A reload must use the surviving bytes, not
+a reconstructed in-memory checkpoint. A failed removal cannot be retried by
+background polling or a storage recheck; another explicit verified read is needed.
+If the preceding checkpoint write also failed, both warnings remain visible
+and automatic writes stay suspended until a successful explicit storage recheck
+or retirement of that receipt.
+
+[View checks](../web/e2e/runs-recovery-views.ts) distinguish saved request and
+Run ID selectors. An ordinary response that matches a live receipt is discarded;
+the view's explicit retry uses the saved selector only for that receipt epoch.
+The previous observation survives invalid direct input and scoped receipt clearing.
+Selecting the same Run from history adds the row's immutable identity to a
+direct lookup without resetting the observation or its polling budget.
+The [race checks](../web/e2e/runs-recovery-races.ts) delay and drop responses
+across selection, locale, unmount, clearing and a new submission. An unrelated
+verified Run can be cancelled explicitly without adopting the held receipt.
+For the same Run a replay acknowledgement alone cannot lift a stale state.
+Cancellation eligibility is checked again when the serialized turn starts.
+The browser clock controls the 10-second request and 300-second view budgets;
+it does not accelerate the separate worker deadline test.
+
+The launcher checks `recovery/results.json` and per-case records for both locales,
+matching browser version, capture and asset digests, and no skips or retries.
+This is controlled UI evidence, not the A18 real transport/worker chain, A19
+layout acceptance or an ordinary `make test-e2e` case.
+
 ## Client wire and receipt checks
 
 From the checkout root run `.venv/bin/python -B tests/runs/verify_client_wire.py --output "$OUT"`
@@ -453,7 +495,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A14 | [Paired supervised publications, SQL and HTTP readback](#manifest-reproducibility-checks) supplement the pure variants | Actual repeat claims on the same Run remain deferred under W2. Final producer parity is separate. |
 | A15 | [PostgreSQL privileges, integrity, API disposal and supervised refusals](#storage-integrity-and-disposal-checks) | Worker secondary failures use a model. The real driver and reconnect matrix remains deferred under W2. |
 | A16 | [Fresh OFFLINE HTTP, Node/Chromium replay, mutations, reload and transition checks](#client-wire-and-receipt-checks) | Repeat against the final integrated source. The frozen corpus is not regenerated; controlled callbacks are not real browser races. |
-| A17 | Cold history, selection, closure and no saved intent | Need storage faults, receipt-bound and unrelated selections, late callbacks, polling deadline, retry and cancellation combinations in real browsers. |
+| A17 | [Controlled EN/KO Chromium recovery, storage faults, selection, deadlines, retries and cancellation](#browser-recovery-and-observation) | Repeat on the integrated candidate. The tab's routed replies and virtual time do not prove server effects or real elapsed deadlines. |
 | A18 | Browser observed both recovered states and new completion through real HTTP | No browser-originated mutation in this check. Combined lost acknowledgement, unavailable/corrupt or maximum source, held cleanup, SQL abort and outage routes still need integrated evidence. |
 | A19 | Six locale/width combinations per branch, sampled literals, progress and timeline | Missing maximum-content and remaining states, complete keyboard reachability and combined Agent/Campaign/S01 checks on the same candidate. |
 | A20 | Scoped review and owned cleanup evidence only | Full integrated I3/W2 review, foreign-resource sentinels, drain/disposal, canonical final-source, exact-commit and authorized active checks remain separate. |

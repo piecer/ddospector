@@ -1,8 +1,10 @@
-"""Opt-in A16 producer and offline parser replay. No application server is reused."""
+"""Opt-in A16 replay and A17 controlled browser checks. No service is reused."""
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
@@ -43,7 +45,81 @@ def _run(output, name, argv, extra, seconds, stopping):
         raise KeyboardInterrupt
 
 
-def verify(output: Path):
+def check_recovery(output, wire, version):
+    # Expect every scenario in both languages, with independent storage rows.
+    required = {
+        f"initial read {fault}"
+        for fault in ("before", "after", "corrupt", "version", "overlimit", "digest")
+    }
+    for op in ("set", "update", "remove"):
+        required.update(
+            f"{op} {fault}"
+            for fault in ("before", "after", "silent", "unknown", "invalid", "foreign")
+        )
+    required.update({"set null", "update null"})
+    required.update(
+        f"interleaved {kind} checkpoint" for kind in ("advanced", "foreign", "conflict")
+    )
+    required.update(
+        {
+            "cold history, stale list and events, sticky terminal",
+            "create timeout retains the intent without retry",
+            "read timeout retains the intent without retry",
+            "dropped ACK, reload, retry and explicit same-key replay",
+            "failed matching A cannot downgrade or adopt a foreign run",
+            "held A, independent B cancellation pending",
+            "held A, independent B cancellation terminal",
+            "held A, independent B cancellation timeout",
+            "late ordinary A drop after B receipt and selection",
+            "late ordinary A success after B receipt and selection",
+            "nonterminal verified GET clears only the receipt, not the observation",
+            "one outstanding poll and deadline survive locale, list and same selection",
+            "ordinary lookup discovers acquired submission",
+            "ordinary lookup discovers captured submission",
+            "ordinary lookup discovers retired submission",
+            "pending create survives details close, locale switch and unmount",
+            "queued A read is retired when saved recovery clears off-view",
+            "uncleared receipt requires explicit retry, not poll or storage recheck",
+            "held terminal rejects regression until an exact retry",
+            "cleared checkpoint rejects a same-ID older poll without a list",
+            "storage disabled throughout the document",
+            "late A after A clear and B acquisition",
+            "history reselection binds a failed direct lookup",
+            "failed cancellation stays blocked through replay ACK and failed GET",
+            "unsaved checkpoint survives a second removal fault",
+        }
+    )
+    report = json.loads((output / "results.json").read_bytes())
+    stats = report["stats"]
+    assert not report["errors"] and not any(stats[k] for k in ("skipped", "unexpected", "flaky"))
+    (suite,) = report["suites"]
+    assert suite["file"] == "runs-recovery.case.ts"
+    seen = {"en": set(), "ko": set()}
+    assets = None
+    for spec in suite["specs"]:
+        (test,) = spec["tests"]
+        (attempt,) = test["results"]
+        assert spec["ok"] and test["status"] == "expected"
+        assert attempt["status"] == "passed" and not attempt["errors"] and not attempt["retry"]
+        locale, name = spec["title"].split(" ", 1)
+        assert name not in seen[locale]
+        seen[locale].add(name)
+        assert re.fullmatch("[a-f0-9-]+", spec["id"])
+        row = json.loads((output / (spec["id"] + ".json")).read_bytes())
+        assert row["title"] == spec["title"] and row["scope"] == "controlled-browser-not-server"
+        assert row["wire"] == wire and row["version"] == version and not row["errors"]
+        assert row["snapshots"][-1]["label"] == "end" and row["requests"]
+        assert all(not s["violations"] for s in row["snapshots"])
+        if assets is None:
+            assets = row["assets"]
+            assert "/index.html" in assets and any(k.endswith(".js") for k in assets)
+        assert row["assets"] == assets
+    assert required <= seen["en"] == seen["ko"]
+    assert stats["expected"] == len(suite["specs"])
+    print(f"{stats['expected']} controlled Chromium recovery cases; evidence: {output}")
+
+
+def verify(output: Path, *, recovery_ui=False):
     if not __debug__ or Path(sys.prefix) != ROOT / ".venv":
         raise RuntimeError("Use the checkout's unoptimized .venv/bin/python")
     if os.getenv("PW_TEST_CONNECT_WS_ENDPOINT") or os.getenv("SELENIUM_REMOTE_URL"):
@@ -112,9 +188,37 @@ def verify(output: Path):
     if report["version"] != version:
         raise RuntimeError("Unexpected Chromium version")
     print(f"{len(report['results'])} parser cases; evidence: {output}")
+    if recovery_ui:
+        wire = hashlib.sha256(
+            (Path(capture.attrib["value"]) / "wire.json").read_bytes()
+        ).hexdigest()
+        assert wire == report["input"]
+        recovery = output / "recovery"
+        recovery.mkdir(mode=0o700)
+        _run(
+            recovery,
+            "browser",
+            [
+                node,
+                str(web / "node_modules/@playwright/test/cli.js"),
+                "test",
+                "--config",
+                str(web / "playwright.runs-recovery.config.ts"),
+            ],
+            {
+                "A17_OUTPUT": str(recovery),
+                "A16_CAPTURE": capture.attrib["value"],
+                "PLAYWRIGHT_BROWSERS_PATH": str(Path.home() / ".cache/ms-playwright"),
+            },
+            620,
+            lambda: interrupted,
+        )
+        check_recovery(recovery, wire, version)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
-    verify(parser.parse_args().output)
+    parser.add_argument("--recovery-ui", action="store_true", help="Also run A17 in EN and KO")
+    args = parser.parse_args()
+    verify(args.output, recovery_ui=args.recovery_ui)
