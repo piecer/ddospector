@@ -1,6 +1,7 @@
-"""Private A04 child: serve the built UI and hold one real API capture before admission."""
+"""Private A04/A18 child: serve the built UI and observe real API calls."""
 
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,9 @@ def factory():
 
     out = Path(os.environ["A04_OUTPUT"])
     order, source = out.name.rsplit("-", 1)
-    assert order in {"read-first", "commit-first", "direct"} and source in {"missing", "corrupt"}
+    native = os.environ.get("A18_PIPELINE") == "native"
+    orders = {"normal", "held", "cancel"} if native else {"read-first", "commit-first", "direct"}
+    assert order in orders and source in {"missing", "corrupt"}
     # No supplied registry path: even the intentional loss is confined to fresh fixture data.
     state = out / "state"
     state.mkdir(mode=0o700)
@@ -46,6 +49,8 @@ def factory():
     native_capture = Operation.capture
     original = None
     posts = 0
+    cancel_path = None
+    capture_at = 2 if order == "held" else 1
 
     async def capture(op, peer, request):
         nonlocal original
@@ -61,7 +66,7 @@ def factory():
         return selected
 
     async def serve(scope, receive, send):
-        nonlocal posts
+        nonlocal posts, cancel_path
         if scope["type"] == "lifespan":
             return await app(scope, receive, send)
         if scope["type"] != "http":
@@ -70,15 +75,34 @@ def factory():
         if method == "GET" and path in static:
             response = FileResponse(static[path], headers={"X-Replay-Owner": owner})
             return await response(scope, receive, send)
-        if method == "POST" and path == RUNS and not scope["query_string"]:
-            posts += 1
-            if posts > 2 or dict(scope["headers"]).get(b"x-a04-owner") != owner.encode():
+        create = method == "POST" and path == RUNS
+        if method == "POST":
+            # At most one withdrawal of the first queued ID, only in the two
+            # opt-in cancellation cases. No alternate APIs or worker endpoint.
+            allowed = not scope["query_string"] and (
+                dict(scope["headers"]).get(b"x-a04-owner") == owner.encode()
+            )
+            if allowed and create and posts < (capture_at if native else 2):
+                posts += 1
+            elif allowed and path == cancel_path and posts == capture_at:
+                cancel_path = None
+            else:
                 (out / "unexpected-post").touch()
                 return await Response(status_code=403)(scope, receive, send)
         elif method != "GET" or not path.startswith("/api/v1/"):
             return await Response(status_code=405)(scope, receive, send)
 
+        body, request_body = bytearray(), bytearray()
+        status = None
+
+        async def incoming():
+            message = await receive()
+            if method == "POST" and message["type"] == "http.request":
+                request_body.extend(message.get("body", b""))
+            return message
+
         async def observe(message):
+            nonlocal status, cancel_path
             if message["type"] == "http.response.start":
                 status = message["status"]
                 if 300 <= status < 400:
@@ -94,11 +118,21 @@ def factory():
                     and status == 404
                 ):
                     release.set()
+            if message["type"] == "http.response.body" and path.startswith(RUNS):
+                body.extend(message.get("body", b""))
+                if not message.get("more_body", False):
+                    if create and posts == 1 and status == 202 and order in {"cancel", "held"}:
+                        cancel_path = RUNS + "/" + json.loads(body)["run"]["id"] + "/cancel"
+                    query = scope["query_string"].decode("ascii")
+                    row = [method, path + ("?" + query if query else ""), status,
+                           hashlib.sha256(body).hexdigest(), request_body.decode("utf-8")]
+                    with (out / "http.jsonl").open("a") as stream:
+                        stream.write(json.dumps(row) + "\n")
             await send(message)
 
-        if method == "POST" and posts == 1:
+        if create and posts == capture_at:
             with patch.object(Operation, "capture", capture):
-                return await app(scope, receive, observe)
-        return await app(scope, receive, observe)
+                return await app(scope, incoming, observe)
+        return await app(scope, incoming, observe)
 
     return serve

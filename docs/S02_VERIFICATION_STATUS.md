@@ -5,6 +5,44 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Supervised browser pipeline
+
+The [A18 opt-in check](S02_RUNS_UI.md#a18-supervised-browser-check) uses
+Chromium, a loopback Uvicorn process and a fresh private PostgreSQL database
+per case. The [launcher](../tests/runs/verify_replay_ui.py) records source and
+build hashes, checks an in-memory rebuild against the served build and checks
+the inventory after each case. It runs the new cases and the A04 loss orders
+with the captured 8192-byte S01 version unavailable (EN) or corrupt (KO).
+The loss points are on the browser delivery path, not uncertain SQL commits.
+
+The [supervisor](../tests/runs/offline_pipeline.py) independently reads the
+queued request, snapshot, job, events, result table and quota. It requires the
+same selected ID, queued bytes, rendered detail and cleared receipt before
+launching a separate one-shot worker for that ID. Pre-claim cancellation needs
+no worker. After the UI observes a terminal state, the supervisor reconstructs
+the public detail and events from PostgreSQL, checks the expected manifest or
+absence of a result, and reads all tables again after the browser exits.
+`SUCCEEDED` means preparation only: `NOT_EVALUATED`, with null measurements
+and defense verdict. No state changes are expected from reopening history.
+
+Review `source.json` and `summary.json` alongside each case's `http.jsonl`,
+`sql-*` snapshots, browser frames, trace, `chain.json`, drain and retirement
+receipts. The [comparison](../tests/runs/pipeline_observations.py) distinguishes
+successive fetches of the same URL. In `held`, the harness takes A's ID from
+the committed response before the page receives it. The page requests that ID
+with no checkpoint. The harness holds the actual reply until a separate recovery
+clears A with cancelled B selected. Compare `cleared.json` and `settled.json`
+after the older response is consumed: no extra dispatch, write or focus loss.
+With B still selected, the browser
+substitutes an earlier queued B, a foreign A and malformed JSON one at a time
+**only for the consumer**. Each must mark B stale without replacing its verified
+terminal data or changing storage. An explicit unmodified read clears stale.
+The corresponding HTTP replies must all match the actual cancelled B.
+
+This is not proof of cancellation during work, failure or outage recovery,
+held API cleanup under saturation, worker SQL-abort recovery, W2, layout or
+full S02 acceptance. The dedicated checks are not part of `make test-e2e`.
+
 ## Browser recovery and observation
 
 Run `.venv/bin/python -B tests/runs/verify_client_wire.py --output "$OUT" --recovery-ui`
@@ -496,7 +534,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A15 | [PostgreSQL privileges, integrity, API disposal and supervised refusals](#storage-integrity-and-disposal-checks) | Worker secondary failures use a model. The real driver and reconnect matrix remains deferred under W2. |
 | A16 | [Fresh OFFLINE HTTP, Node/Chromium replay, mutations, reload and transition checks](#client-wire-and-receipt-checks) | Repeat against the final integrated source. The frozen corpus is not regenerated; controlled callbacks are not real browser races. |
 | A17 | [Controlled EN/KO Chromium recovery, storage faults, selection, deadlines, retries and cancellation](#browser-recovery-and-observation) | Repeat on the integrated candidate. The tab's routed replies and virtual time do not prove server effects or real elapsed deadlines. |
-| A18 | Browser observed both recovered states and new completion through real HTTP | No browser-originated mutation in this check. Combined lost acknowledgement, unavailable/corrupt or maximum source, held cleanup, SQL abort and outage routes still need integrated evidence. |
+| A18 | [Browser submission, lost acknowledgement and replay with maximum unavailable source, queued cancellation, held receipt and supervised completion](#supervised-browser-pipeline) | Running cancellation, failure, held cleanup, SQL abort, outage and prior-data versus fresh unavailable paths still need integrated evidence. W2 remains deferred. |
 | A19 | Six locale/width combinations per branch, sampled literals, progress and timeline | Missing maximum-content and remaining states, complete keyboard reachability and combined Agent/Campaign/S01 checks on the same candidate. |
 | A20 | Scoped review and owned cleanup evidence only | Full integrated I3/W2 review, foreign-resource sentinels, drain/disposal, canonical final-source, exact-commit and authorized active checks remain separate. |
 

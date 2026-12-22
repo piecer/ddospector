@@ -1,4 +1,4 @@
-"""Opt-in A04: real Chromium reload against the local build and one owned PG per order."""
+"""Opt-in A04 reload and A18 supervised pipeline, one owned PG per case."""
 
 import argparse
 import asyncio
@@ -20,17 +20,22 @@ from scenario_producer import canonical
 from verify_handoff_ui import WEB, ready
 
 from aiddos.runs.migrate import migrate
-from tools.normal_wire import exact_equal, source_manifest
+from tools.normal_wire import exact_equal, parse_json_exact, sha, source_manifest
 from tools.phase1_local import reserve_port
 from tools.s02_web_probe import NativeChildren, durable, node_executable, owned_listener
 
 PORT = 5175  # Already a permitted loopback test Origin. Never adopt a listener.
+REPLAY = ("read-first", "commit-first", "direct")
+NATIVE = ("normal", "cancel", "held")
 
 
 def sources():
     files = [
-        WEB / "package.json", WEB / "package-lock.json", WEB / "playwright.runs.config.ts",
+        WEB / "index.html", WEB / "vite.config.ts", WEB / "package.json", WEB / "package-lock.json",
+        WEB / "playwright.runs.config.ts",
         WEB / "playwright.runs-replay.config.ts", WEB / "e2e/runs-replay.case.ts",
+        WEB / "e2e/runs-pipeline.ts", WEB / "e2e/fixtures/runs-recovery-storage.ts",
+        WEB / "e2e/runs-pipeline.case.ts",
         ROOT / "tools/phase1_local.py",
         *(p for d in (WEB / "src", WEB / "dist") for p in d.rglob("*") if p.is_file()),
         *(ROOT / "tests/runs").glob("*.py"),
@@ -40,13 +45,11 @@ def sources():
     }
 
 
-def check(output, db, version):
+def check_binding(output, db, version, record="browser.json"):
     def load(file):
-        return json.loads((output / file).read_bytes())
+        return parse_json_exact((output / file).read_bytes())
 
-    stats = load("results.json")["stats"]
-    assert stats["expected"] == 1 and stats["skipped"] == stats["flaky"] == stats["unexpected"] == 0
-    browser, seed = load("browser.json"), load("seed.json")
+    browser, seed = load(record), load("seed.json")
     assert browser["version"] == version and not browser["errors"]
     assert browser["order"] == seed["order"] and browser["source"] == seed["source"]
     assert output.name == f"{seed['order']}-{seed['source']}"
@@ -99,6 +102,13 @@ def check(output, db, version):
         assert (output / "replay.body").read_bytes() == canonical(original)
     assert posts == expected and browser["posts"] == [receipt["request_digest"]] * len(expected)
     assert sequence == wire
+    http = [parse_json_exact(line) for line in (output / "http.jsonl").read_bytes().splitlines()]
+    calls = [r for r in http if r[1] != RUNS + "?after=0&limit=20"]
+    assert [r[:3] for r in calls] == wire and len(http) == len(calls) + 2
+    for method, path, _, checksum, body in calls:
+        original_bytes = "lookup.body" if path == lookup[1] else "original.body"
+        assert sha((output / original_bytes).read_bytes()) == checksum
+        assert body.encode() == (raw if method == "POST" else b"")
     registry = output / "state/draft.json.scenarios.json"
     if seed["source"] == "missing":
         assert not registry.exists()
@@ -109,6 +119,7 @@ def check(output, db, version):
         "source_bytes": len(canonical(scenario)), "quota": stored[4][0][1:],
         "receipt_bytes": (output / "receipt.json").stat().st_size,
         "request_sha256": receipt["request_digest"], "response_order": sequence,
+        "http": http, "http_count": len(http),
     })
 
 
@@ -123,13 +134,18 @@ def listener_for(output):
             durable(output / "released.json", {"port": PORT})
 
 
-def exercise(output, owner, node, version, stopping):
+def exercise(output, owner, node, version, stopping, pipeline=False):
+    from offline_pipeline import Pipeline
+
     owner.bootstrap()
     owner.revalidate()
     migrated = asyncio.run(migrate(str(owner.socket)))
     assert migrated == "INSTALLED"
     env = h.child_environment(output) | {"TMPDIR": tempfile.gettempdir()}
     marker = str(uuid4())
+    order, _ = output.name.rsplit("-", 1)
+    flags = {"A18_PIPELINE": "native" if order in NATIVE else "1"} if pipeline else {}
+    chain = Pipeline(output, owner, version, check_binding) if pipeline else None
     with listener_for(output) as listener:
         native = NativeChildren(output, env)
         try:
@@ -142,6 +158,7 @@ def exercise(output, owner, node, version, stopping):
                 "DDOSPECTOR_RUN_DB_SOCKET": str(owner.socket),
                 "DDOSPECTOR_UI_STATE_PATH": str(output / "state/draft.json"),
                 "A04_OUTPUT": str(output), "A04_OWNER": marker,
+                **flags,
             }, pass_fds=(fd,))
             inode = ready(native, api, PORT, "api.stderr", "Application startup complete.",
                           os.fstat(fd).st_ino)
@@ -152,6 +169,7 @@ def exercise(output, owner, node, version, stopping):
                 "I3_WEB_ORIGIN": f"http://127.0.0.1:{PORT}", "I3_WEB_OUTPUT": str(output),
                 "PLAYWRIGHT_BROWSERS_PATH": str(Path.home() / ".cache/ms-playwright"),
                 "A04_OWNER": marker,
+                **flags,
             })
             deadline = time.monotonic() + 50
             while browser.poll() is None:
@@ -160,6 +178,8 @@ def exercise(output, owner, node, version, stopping):
                     raise TimeoutError("browser stopped or exceeded budget")
                 assert api.poll() is None
                 assert owned_listener(api.pid, PORT, native.known[api.pid]["start_ticks"], inode)
+                if chain:
+                    chain.advance(native, stopping)
                 time.sleep(0.1)
             assert browser.returncode == 0, f"inspect {output}/browser.stdout"
         finally:
@@ -172,15 +192,25 @@ def exercise(output, owner, node, version, stopping):
         if b'"s02_api_drain"' in line
     ]
     assert drain["outcome"] == "CLEAN" and drain["retained_operations"] == 0
+    assert all(drain[k] == 0 for k in ("source_pending", "db_pending", "disposal_unconfirmed"))
+    report = json.loads((output / "results.json").read_bytes())
+    stats = report["stats"]
+    assert stats["expected"] == 1 and stats["skipped"] == stats["flaky"] == stats["unexpected"] == 0
+    assert not report["errors"]
     owner.revalidate()
     with psycopg.connect(**h.connection_parameters(owner.socket), autocommit=True) as db:
-        check(output, db, version)
+        if chain:
+            chain.finish(db, report)
+        else:
+            check_binding(output, db, version)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
-    output = parser.parse_args().output
+    parser.add_argument("--pipeline", action="store_true", help="opt into A18 supervised checks")
+    args = parser.parse_args()
+    output = args.output
     if not __debug__ or Path.cwd() != ROOT or Path(sys.prefix) != ROOT / ".venv":
         raise RuntimeError("use this checkout's unoptimized .venv from its root")
     if not output.is_absolute() or output.resolve() != output or ROOT in output.parents:
@@ -200,20 +230,44 @@ def main():
 
     for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, stop)
-    for order in ("read-first", "commit-first", "direct"):
+    runs, requests, workers, containers = set(), set(), set(), set()
+    for order in (NATIVE + REPLAY if args.pipeline else REPLAY):
         for source in ("missing", "corrupt"):
             if stopping:
                 raise KeyboardInterrupt
             case = output / f"{order}-{source}"
             case.mkdir(mode=0o700)
             with h.Harness(case) as owner:
-                exercise(case, owner, node, version, lambda: stopping)
+                exercise(case, owner, node, version, lambda: stopping, args.pipeline)
             last = json.loads(owner.journal.read_bytes().splitlines()[-1])
             assert last["event"] == "clean" and last["cid"] == owner.cid
+            assert owner.cid not in containers
+            containers.add(owner.cid)
             assert sources() == before
+            if args.pipeline:
+                if case.name == "normal-missing":
+                    assets = parse_json_exact((case / "build.json").read_bytes())
+                    assert "web/dist/index.html" in assets
+                    assert any(k.endswith(".js") for k in assets)
+                    assert assets == {k: v for k, v in before.items() if (
+                        k == "web/dist/index.html" or k.startswith("web/dist/assets/")
+                    )}
+                record = parse_json_exact((case / "chain.json").read_bytes())
+                if record["worker"] is not None:
+                    assert record["worker"] not in workers
+                    workers.add(record["worker"])
+                listing = parse_json_exact((case / "sql-terminal/list").read_bytes())
+                for run in listing["items"]:
+                    assert run["id"] not in runs and run["request_id"] not in requests
+                    runs.add(run["id"])
+                    requests.add(run["request_id"])
             print(case.name, "verified and retired", flush=True)
     if stopping:
         raise KeyboardInterrupt
+    if args.pipeline:
+        assert len(runs) == len(requests) == 14 and len(workers) == 10 and len(containers) == 12
+        durable(output / "summary.json", {"cases": len(containers), "runs": len(runs),
+                                          "workers": len(workers), "requests": len(requests)})
 
 
 if __name__ == "__main__":
