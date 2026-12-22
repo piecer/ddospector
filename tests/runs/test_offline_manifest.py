@@ -7,29 +7,16 @@ are not real worker retry attempts or a fresh producer-parity corpus.
 import hashlib
 import json
 from copy import deepcopy
-from itertools import combinations, product
+from itertools import permutations, product
 from pathlib import Path
 
 import pytest
+from manifest_cases import categories, expected_bytes
 
 from aiddos.api.catalog import PROFILES_V1
 from aiddos.runs import offline
 
 ROOT = Path(__file__).resolve().parents[2]
-ROLES = ("ingress_pcap", "egress_pcap", "dut_events", "service_probe", "resource_metrics")
-POLICIES = (
-    ("ALLOW", "ALLOW", False),
-    ("ALLOW", "ALLOW", True),
-    ("BLOCK", "BLOCK", False),
-    ("BLOCK", "BLOCK", True),
-    ("ALERT", "ALLOW", True),
-    ("ALERT", "BLOCK", True),
-)
-TRAFFIC = tuple(
-    ("tcpreplay-policy", protocol, declared, status)
-    for protocol in ("TCP", "UDP", "DNS")
-    for declared, status in ((False, "NOT_DECLARED"), (True, "DECLARED_UNVERIFIED"))
-) + (("k6-http", "HTTP", False, "NOT_APPLICABLE"),)
 
 
 def encode(value):
@@ -44,23 +31,49 @@ def digest(value):
 
 
 def variants():
-    for traffic, policy, resources in product(TRAFFIC, POLICIES, product((False, True), repeat=3)):
-        required = {"service_probe"}
-        if traffic[0] == "tcpreplay-policy":
-            required.update(("ingress_pcap", "egress_pcap"))
-        if policy[2]:
-            required.add("dut_events")
-        if any(resources):
-            required.add("resource_metrics")
-        optional = tuple(role for role in ROLES if role not in required)
-        for size in range(len(optional) + 1):
-            for extra in combinations(optional, size):
-                evidence = tuple(role for role in ROLES if role in required or role in extra)
-                label = "-".join((
-                    traffic[1], traffic[3], policy[0], policy[1], str(policy[2]),
-                    "".join(str(int(flag)) for flag in resources), "+".join(evidence),
-                ))
-                yield pytest.param(traffic, policy, resources, evidence, id=label)
+    for label, *values in categories():
+        yield pytest.param(*values, id=label)
+
+
+def test_manifest_categories_match_the_contract():
+    # Enumerate by exclusion, independent of the generator and its constants.
+    roles = ("ingress_pcap", "egress_pcap", "dut_events", "service_probe", "resource_metrics")
+    expected = {}
+    for protocol, declared, action, delivery, detect in product(
+        ("TCP", "UDP", "DNS", "HTTP"),
+        (False, True),
+        ("ALLOW", "BLOCK", "ALERT"),
+        ("ALLOW", "BLOCK"),
+        (False, True),
+    ):
+        replay = protocol != "HTTP"
+        if not replay and declared:
+            continue
+        if (action == "ALERT" and not detect) or (action != "ALERT" and action != delivery):
+            continue
+        profile = "tcpreplay-policy" if replay else "k6-http"
+        status = "DECLARED_UNVERIFIED" if declared else "NOT_DECLARED"
+        if not replay:
+            status = "NOT_APPLICABLE"
+        for flags in product((False, True), repeat=3):
+            bits = "".join("1" if active else "0" for active in flags)
+            for present in product((False, True), repeat=len(roles)):
+                ingress, egress, events, service, metrics = present
+                if not service or (replay and not (ingress and egress)):
+                    continue
+                if (detect and not events) or (any(flags) and not metrics):
+                    continue
+                evidence = tuple(role for role, yes in zip(roles, present, strict=True) if yes)
+                prefix = f"{protocol}-{status}-{action}-{delivery}-{detect}-{bits}"
+                expected[f"{prefix}-{'+'.join(evidence)}"] = (
+                    (profile, protocol, declared, status),
+                    (action, delivery, detect),
+                    flags,
+                    evidence,
+                )
+    actual = list(variants())
+    assert len(actual) == len(expected) == 720
+    assert {case.id: case.values for case in actual} == expected
 
 
 @pytest.fixture(scope="module")
@@ -82,6 +95,8 @@ def test_valid_manifest_variants_have_exact_repeatable_bytes(
     snapshot = deepcopy(captured_snapshot)
     scenario = snapshot["scenario"]
     definition = scenario["definition"]
+    # Keep rates, counts and duration distinguishable even for the original fixture.
+    definition["traffic_budget"].update(max_pps=13, duration_seconds=7)
     definition.update(
         profile_id=profile,
         protocol=protocol,
@@ -89,8 +104,8 @@ def test_valid_manifest_variants_have_exact_repeatable_bytes(
         delivery_expectation=delivery,
         detection_required=detection,
         pcap_asset={"label": "declared only", "sha256": "a" * 64, "size_bytes": 64}
-        if declared else None,
-        evidence_requirements=list(evidence),
+        if declared
+        else None,
     )
     criteria = {
         "minimum_delivery_pct": 90 if delivery == "ALLOW" else 0,
@@ -100,41 +115,21 @@ def test_valid_manifest_variants_have_exact_repeatable_bytes(
     definition["success_criteria"] = deepcopy(criteria)
     for field, enabled, limit in zip(
         ("max_cpu_pct", "max_memory_pct", "max_sessions"),
-        resources, (75, 80, 1000), strict=True,
+        resources,
+        (75, 80, 1000),
+        strict=True,
     ):
         definition["stop_conditions"][field] = limit if enabled else None
     scenario["profile_snapshot"] = deepcopy(next(p for p in PROFILES_V1 if p["id"] == profile))
-    scenario["digest"] = digest(scenario)
-    snapshot["digest"] = digest(snapshot)
-    source_bytes = encode(snapshot)
-    verified = offline.verify(source_bytes)  # Every generated variant must be valid.
-
-    expected = {
-        "schema_version": 1,
-        "kind": "offline_preparation",
-        "snapshot_digest": snapshot["digest"],
-        "checks": ["SNAPSHOT_INTEGRITY", "POLICY_CONSISTENCY", "REQUIREMENTS_COMPILED"],
-        "expected_policy": {
-            "expected_action": action,
-            "delivery_expectation": delivery,
-            "detection_required": detection,
-        },
-        "success_criteria": criteria,
-        "declared_limits": {
-            "traffic_budget": deepcopy(definition["traffic_budget"]),
-            "stop_conditions": deepcopy(definition["stop_conditions"]),
-        },
-        "evidence_requirements": [
-            {"role": role, "availability": "NOT_INGESTED"} for role in evidence
-        ],
-        "asset_status": asset_status,
-        "evaluation": "NOT_EVALUATED",
-        "defense_verdict": None,
-        "measurements": None,
-    }
-    expected["digest"] = digest(expected)
-    first = offline.compile_manifest(verified)
-    assert first == encode(expected)
-    assert len(first) <= 8192
-    assert encode(verified) == source_bytes  # Compilation must not mutate its input.
-    assert offline.compile_manifest(offline.verify(source_bytes)) == first
+    # Membership alone cannot detect sorting the caller's ordered evidence list.
+    for order in permutations(evidence):
+        definition["evidence_requirements"] = list(order)
+        scenario["digest"] = digest(scenario)
+        snapshot["digest"] = digest(snapshot)
+        source_bytes = encode(snapshot)
+        expected = expected_bytes(snapshot["digest"], definition, policy, order, asset_status)
+        verified = offline.verify(source_bytes)
+        first = offline.compile_manifest(verified)
+        assert first == expected and len(first) <= 8192
+        assert encode(verified) == source_bytes  # Compilation must not mutate its input.
+        assert offline.compile_manifest(offline.verify(source_bytes)) == first
