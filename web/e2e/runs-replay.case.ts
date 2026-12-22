@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { canonical } from "../src/pages/scenarios/json";
 import { parseReceipt, RECEIPT_KEY } from "../src/pages/runs/receipt";
 import type { Detail } from "../src/pages/runs/types";
+import { afterRecovery } from "./runs-pipeline";
 
 const output = process.env.I3_WEB_OUTPUT!;
 const origin = process.env.I3_WEB_ORIGIN!;
@@ -49,15 +50,22 @@ test("lost creation response, reload and receipt-bound recovery", async ({
   const failures: string[] = [];
   const listUrl = `${origin}${runs}?after=0&limit=20`;
   const listResponses = new Set<Request>();
+  const delivered = new Map<Request, number>();
+  const retired: { url: string; status: number }[] = [];
   let listAborts = 0;
   page.on("pageerror", e => errors.push(e.name));
   page.on("response", r => {
     if (r.url() === listUrl && r.status() === 200) listResponses.add(r.request());
+    if (r.url().startsWith(origin + runs + "/")) delivered.set(r.request(), r.status());
   });
   page.on("requestfailed", r => {
     // A list stream can be retired after its 200 headers. It is not a recovery read.
     if (r.method() === "GET" && listResponses.has(r) && r.failure()?.errorText === "net::ERR_ABORTED") {
       listAborts++;
+    } else if (r.method() === "GET" && delivered.has(r) && r.failure()?.errorText === "net::ERR_ABORTED" &&
+        (r.url() === origin + lookup || r.url() === origin + runPath)) {
+      // Require the actual fetch clone and UI settlement below, not just headers.
+      retired.push({ url: r.url(), status: delivered.get(r)! });
     } else if (r.url().startsWith(origin + runs)) {
       failures.push(r.method() + " " + r.url().slice(origin.length));
     }
@@ -71,13 +79,20 @@ test("lost creation response, reload and receipt-bound recovery", async ({
   await page.addInitScript(({ prefix, key }) => {
     const send = window.fetch;
     const reads: Array<{ path: string; saved: string | null }> = [];
+    const bodies: Array<{ url: string; status: number; data: number[] }> = [];
+    Object.defineProperty(window, "a04Bodies", { value: bodies });
     Object.defineProperty(window, "a04DetailReads", { value: reads });
-    window.fetch = (input, options) => {
+    window.fetch = async (input, options) => {
       const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
       if (path.startsWith(prefix) && !path.slice(prefix.length).includes("/")) {
         reads.push({ path, saved: sessionStorage.getItem(key) });
       }
-      return send.call(window, input, options);
+      const response = await send.call(window, input, options);
+      if (path.startsWith(prefix) && options?.method === "GET") {
+        const data = Array.from(new Uint8Array(await response.clone().arrayBuffer()));
+        bodies.push({ url: response.url, status: response.status, data });
+      }
+      return response;
     };
   }, { prefix: runs + "/", key: RECEIPT_KEY });
   await context.route("**/*", async route => {
@@ -196,6 +211,7 @@ test("lost creation response, reload and receipt-bound recovery", async ({
       await expect(start).toBeDisabled();
       expect(await receipt()).toBe(saved);
       expect(sequence).toEqual(["lost-post", readFirst ? "lookup-404" : "lookup-200"]);
+      if (readFirst) await expect(page.getByText(/No such offline run or request\.|해당 실행 또는 요청이 없습니다/)).toBeVisible();
       await original;
       explicit = true;
       await activate(retry);
@@ -205,10 +221,27 @@ test("lost creation response, reload and receipt-bound recovery", async ({
     expect(sequence).toEqual(["lost-post", readFirst ? "lookup-404" : "lookup-200",
       ...(direct ? [] : ["explicit-replay", "detail-200"])]);
     expect(failures).toEqual([`POST ${runs}`, ...(order === "commit-first" ? [`GET ${lookup}`] : [])]);
+    const received = await page.evaluate(() => Reflect.get(window, "a04Bodies"));
+    const expected = [
+      ...(order === "commit-first" ? [] : [{ url: origin + lookup, status: readFirst ? 404 : 200,
+        data: Array.from(readFileSync(join(output, "lookup.body"))) }]),
+      ...(direct ? [] : [{ url: origin + runPath, status: 200,
+        data: Array.from(readFileSync(join(output, "detail.body"))) }]),
+    ];
+    expect(received).toEqual(expected);
+    for (const row of retired) expect(expected).toContainEqual(expect.objectContaining(row));
+    save("delivery.json", JSON.stringify({ received, retired }));
     expect(posts).toHaveLength(direct ? 1 : 2);
     expect(errors).toEqual([]);
+    if (process.env.A18_PIPELINE === "1") {
+      save("replay.json", JSON.stringify({ order, source, sequence, errors,
+        version: browser.version(), posts: posts.map(sha) }));
+      // Register the read-only route last; keep the origin guard throughout handoff.
+      await afterRecovery(page, context);
+      expect(errors).toEqual([]);
+    }
   } finally {
-    save("browser.json", JSON.stringify({ order, source, sequence, errors, failures, listAborts,
+    save("browser.json", JSON.stringify({ order, source, sequence, errors, failures, listAborts, retired,
       version: browser.version(), posts: posts.map(sha) }));
   }
 });

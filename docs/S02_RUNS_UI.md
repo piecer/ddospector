@@ -30,8 +30,8 @@ No API reply is synthesized. Playwright records the original receipt, replay
 checkpoint when applicable and actual response bytes. The launcher compares
 the API response order with the browser trace and checks the stored request,
 snapshot, one queued job, initial event and one reservation independently.
-The ordinary E2E suite does not run this case. No worker or LIVE action is
-started, and no DB outage, deployment or full-stage acceptance is implied.
+The ordinary E2E suite does not run this case. The default A04 invocation
+starts no worker. Neither mode enables LIVE execution.
 
 ### Reproduce the replay check
 
@@ -44,6 +44,30 @@ private. Do not start the browser case against an existing service.
     # From the checkout root, serially; build the exact UI being tested.
     make doctor && make build
     TMPDIR=/absolute/short/private/dir .venv/bin/python -B tests/runs/verify_replay_ui.py --output /absolute/private/evidence/new-replay
+
+## A18: supervised browser check
+
+Use the [same prerequisites](#reproduce-the-replay-check) and a separate
+output directory. Do not run this alongside another database test or launcher.
+
+    # Opt in to a separately supervised first attempt. Never use an existing API.
+    make doctor && make build
+    TMPDIR=/absolute/short/private/dir .venv/bin/python -B tests/runs/verify_replay_ui.py --pipeline --output /absolute/private/evidence/new-pipeline
+
+The launcher continues each A04 case **in the recovered tab** and adds these
+[browser actions](../web/e2e/runs-pipeline.case.ts) with both source conditions:
+
+| Case | Browser action | Expected outcome |
+|---|---|---|
+| `normal` | Submit, confirm by GET and open the submitted Run. | The selected detail learns `SUCCEEDED` through polling. |
+| `cancel` | Withhold delivery of the first detail. Select the matching history row, wait for a verified read to clear the receipt, observe a poll, then explicitly cancel. | `CANCELLED` before claim, no worker and no result. |
+| `held` | Submit B, then A. Delay A's acknowledgement while starting a direct-ID read. After acknowledgement, drop the confirmation and hold its retry. Observe and cancel B, release the retry, then deliver the older read. | Only B is cancelled. A's checkpointed receipt stays byte-identical until its own retry resolves. The older response cannot reopen A, move focus from B or change storage. Explicitly open A to observe completion. |
+
+The history list is a separate read. A row can still say `QUEUED` when the
+selected detail advances. On reload and in a new tab, check the fresh list
+before selecting the retained ID. No new submission or original-intent claim
+is needed. See the [SQL and browser checks](S02_VERIFICATION_STATUS.md#supervised-browser-pipeline)
+for the evidence files, consumer-only controls and remaining scope.
 
 ## M1-5: read-only history after operator recovery
 
