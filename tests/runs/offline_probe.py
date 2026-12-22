@@ -107,8 +107,11 @@ def execute(handoff):
         "module": app_module.__file__,
         "pid": h.process_identity(),
     }
-    if handoff["case"].startswith("integrity-"):
-        from offline_integrity_probe import exercise
+    if handoff["case"].startswith(("integrity-", "manifest-")):
+        if handoff["case"].startswith("manifest-"):
+            from offline_manifest_probe import exercise
+        else:
+            from offline_integrity_probe import exercise
 
         exercise(handoff, result)
         assert all(

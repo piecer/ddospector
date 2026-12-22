@@ -5,6 +5,38 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Manifest reproducibility checks
+
+The [A14 matrix](../tests/runs/manifest_cases.py) covers replay with and
+without an asset declaration for TCP, UDP and DNS, plus HTTP with k6.
+It crosses the allowed action, delivery and detection combinations with
+every subset of optional resource stops and every legal evidence subset.
+The [pure tests](../tests/runs/test_offline_manifest.py) also permute each
+evidence list. These categories do not exhaust numeric values or text.
+
+The [supervised test](../tests/runs/test_offline_worker_manifest.py) splits
+the matrix across fresh owned databases. The [probe](../tests/runs/offline_manifest_probe.py)
+creates each scenario through the loopback API, with the evidence roles in
+reverse matrix order. Two distinct request IDs capture identical snapshot
+bytes. A separate `--run-id` process handles each Run, newer sibling first.
+An independent SQL reader checks that no other job, event or result changes
+during publication and that every captured input stays intact. The stored
+result must match the test encoder, both detail lookups, and the sibling's
+result byte for byte. Event responses are checked against PostgreSQL. The
+HTTP recorder alone is not worker evidence: the probe also checks the child
+exit, process retirement, committed result and API shutdown.
+
+The result is preparation only: `NOT_EVALUATED`, null `defense_verdict`
+and `measurements`, and ordered `NOT_INGESTED` requirements. A declaration
+does not verify a PCAP. No asset, traffic or measured evidence is needed.
+
+Both publications are **first attempts on different Runs**. Once per batch,
+the probe also selects a completed Run again and requires exit 69 with no
+database change. A separate in-memory check varies attempt, generation and
+owner metadata over the same stored bytes; it creates no lease. Neither
+check proves a second claim on one Run, daemon recovery or W2 acceptance.
+Final Node and browser producer parity is separate.
+
 ## Storage integrity and disposal checks
 
 The [A15 tests](../tests/runs/test_offline_integrity.py) use an isolated
@@ -373,7 +405,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A11 | [Concurrent final-place admission, reservations, size boundaries and late slot retirement](#capacity-and-retirement-checks) | Repeat on the integrated candidate. Synthetic size controls do not establish worker reachability. |
 | A12 | [HTTP, ASGI and storage controls](#request-rejection-checks) cover malformed input, legacy denial and pre-admission effects | Revalidate on the final integrated candidate. The audit is scoped to the observed paths. |
 | A13 | [Concurrent pages, storage readiness and outage reads](#read-consistency-and-recovery-checks) supplement the four GET families after reconciliation | Repeat on the integrated candidate. Worker outage and browser stale-state checks are separate. |
-| A14 | New preparation result matched stored bytes and no verdict | Earlier categorical cases are synthetic; actual repeat attempts and final producer coverage remain. |
+| A14 | [Paired supervised publications, SQL and HTTP readback](#manifest-reproducibility-checks) supplement the pure variants | Actual repeat claims on the same Run remain deferred under W2. Final producer parity is separate. |
 | A15 | [PostgreSQL privileges, integrity, API disposal and supervised refusals](#storage-integrity-and-disposal-checks) | Worker secondary failures use a model. The real driver and reconnect matrix remains deferred under W2. |
 | A16 | Fresh post-recovery GET bytes plus two separate replay sets | Need full final-producer status/error/mutation, receipt and identity-transition matrices. The frozen corpus is not regenerated. |
 | A17 | Cold history, selection, closure and no saved intent | Need storage faults, receipt-bound and unrelated selections, late callbacks, polling deadline, retry and cancellation combinations in real browsers. |

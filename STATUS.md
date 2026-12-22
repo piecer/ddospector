@@ -325,9 +325,15 @@ DB 중단 중 요청 ID 조회는 503이었다. 복구 후 조회와 같은 요�
 
 등록 트랜잭션을 중단하거나 커밋한 뒤 연결 정리 오류를 주입했다. 최초 응답은 유지됐고 닫힘을 확인하지 못한 연결은 슬롯을 점유한 채 종료 미완료로 보고됐다. 단일 워커 CLI의 설정 누락·할당량 불일치 거절은 실제 실행했고, 워커의 복합 정리 오류는 DB 없는 제어 흐름 시험으로 구분했다.
 
+## S02 A14 · 오프라인 준비 결과 재현성 (2026-12-22)
+
+[준비 결과 검증](docs/S02_VERIFICATION_STATUS.md#manifest-reproducibility-checks)은 같은 스냅샷을 서로 다른 요청으로 등록하고, 단일 워커를 한 번에 하나씩 실행해 독립 기대값·DB 결과·HTTP 응답을 바이트 단위로 대조한다. 증거는 요구 목록일 뿐이며 측정값과 방어 판정은 없다.
+
+두 Run은 각각 첫 시도다. 완료된 Run의 재실행은 거절되며, 시도 번호를 바꾼 메모리 시험은 실제 재시도나 장애 복구를 입증하지 않는다.
+
 ## 다음
 
-1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A14에서 감독형 단일 워커의 준비 결과 재현성과 평가·측정값 부재를 확인한다. 자동 재시도·다중 워커 등 W2는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A16에서 실제 HTTP 응답과 Node·Chromium 클라이언트의 해석, 변조 거절과 복구 영수증을 대조한다. 자동 재시도·다중 워커 등 W2는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
