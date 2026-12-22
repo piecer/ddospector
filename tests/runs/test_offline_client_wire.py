@@ -1,0 +1,75 @@
+"""A16 producer gate. Keep opt-in browser replay separate from ordinary pytest."""
+
+import json
+
+import pytest
+from offline_fixtures import application_probe
+
+pytestmark = pytest.mark.requires_docker
+
+
+def test_fresh_offline_client_wire(owned_pg, record_property):
+    directory = owned_pg.directory / "application-client-wire"
+    record_property("client_wire_directory", str(directory))
+    result = application_probe(owned_pg, "client-wire")
+    assert result["unowned_denied"] and result["case"] == "client-wire"
+    proof = result["client_wire"]
+    assert proof["source_bytes"] == 8192
+    assert proof["worker_exit"] == 0
+    assert set(proof["states"]) == {
+        "QUEUED",
+        "RUNNING",
+        "CANCEL_REQUESTED",
+        "CANCELLED",
+        "FAILED",
+        "TIMED_OUT",
+        "SUCCEEDED",
+    }
+    assert set(proof["kinds"]) == {"create", "cancel", "detail", "request", "events", "list"}
+    assert proof["receipts"] == ["initial", "queued", "terminal"]
+    for server in ("api", "ack", "config", "unavailable"):
+        start = json.loads((directory / f"{server}-started.json").read_bytes())
+        exit_record = json.loads((directory / f"{server}-exit.json").read_bytes())
+        assert start["identity"] == exit_record["identity"]
+        assert exit_record["reaped"] and exit_record["absent"] and not exit_record["rescued"]
+        (drain,) = [
+            json.loads(line)
+            for line in (directory / f"{server}-stderr.log").read_bytes().splitlines()
+            if b'"s02_api_drain"' in line
+        ]
+        assert drain["outcome"] == "CLEAN"
+        for key in ("retained_operations", "source_pending", "db_pending", "disposal_unconfirmed"):
+            assert drain[key] == 0
+    entries = json.loads((directory / "wire.json").read_bytes())
+    assert proof["entry_count"] == len(entries) == len({entry["label"] for entry in entries})
+    assert {
+        e["label"]: e["context"]["status"] for e in entries if e["label"].startswith("sql-")
+    } == {
+        "sql-control": 200,
+        "sql-record": 503,
+        "sql-record-link": 503,
+        "sql-snapshot": 503,
+        "sql-snapshot-link": 503,
+        "sql-result": 503,
+        "sql-result-link": 503,
+    }
+    assert {entry["expected"] for entry in entries} == {
+        "ACCEPT",
+        "LIVE_NOT_AVAILABLE",
+        "RUN_DB_NOT_CONFIGURED",
+        "RUN_DB_NOT_READY",
+        "RUN_DB_UNAVAILABLE",
+        "RUN_COMMIT_UNCERTAIN",
+        "RUN_BUSY",
+        "RUN_RETENTION_FULL",
+        "RUN_NOT_FOUND",
+        "RUN_SOURCE_NOT_FOUND",
+        "RUN_SOURCE_CONFLICT",
+        "SCENARIO_STATE_CORRUPT",
+        "SCENARIO_STATE_UNAVAILABLE",
+        "RUN_IDEMPOTENCY_CONFLICT",
+        "RUN_BODY_TOO_LARGE",
+        "VALIDATION_ERROR",
+        "RUN_QUEUE_FULL",
+        "RUN_STATE_CORRUPT",
+    }

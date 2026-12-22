@@ -15,6 +15,7 @@ export type Node = {
   step: number;
   type: string;
   reason: string | null;
+  afterCancelRequest: boolean;
 };
 export const admission: Node = {
   state: "QUEUED",
@@ -24,6 +25,7 @@ export const admission: Node = {
   step: 0,
   type: "QUEUED",
   reason: null,
+  afterCancelRequest: false,
 };
 export function successors(n: Node): Node[] {
   if (terminal(n.state) || n.count >= 16) return [];
@@ -40,6 +42,7 @@ export function successors(n: Node): Node[] {
       state,
       type,
       reason,
+      afterCancelRequest: n.state === "CANCEL_REQUESTED",
       attempt,
       generation,
       step,
@@ -90,6 +93,11 @@ export function matching(s: Summary): Node[] {
       n.state === s.state &&
       n.attempt === s.attempt &&
       n.generation === s.generation &&
+      // LEASE_REVOKED can be immediate or follow durable intent. Only the
+      // latter has two timestamps and can finish at or after the deadline.
+      (s.state !== "CANCELLED" ||
+        s.cancel_requested_at === s.finished_at ||
+        n.afterCancelRequest) &&
       (["FAILED", "TIMED_OUT"].includes(s.state)
         ? n.reason === s.failure_code
         : s.failure_code === null),

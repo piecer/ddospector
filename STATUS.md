@@ -331,9 +331,17 @@ DB 중단 중 요청 ID 조회는 503이었다. 복구 후 조회와 같은 요�
 
 두 Run은 각각 첫 시도다. 완료된 Run의 재실행은 거절되며, 시도 번호를 바꾼 메모리 시험은 실제 재시도나 장애 복구를 입증하지 않는다.
 
+## S02 A16 · HTTP 응답과 복구 영수증 (2026-12-22)
+
+[클라이언트 검증](docs/S02_VERIFICATION_STATUS.md#client-wire-and-receipt-checks)에서 OFFLINE API가 반환한 409 `LIVE_NOT_AVAILABLE`을 Runs 응답 디코더가 잘못된 응답으로 처리하는 문제를 재현했다. 클라이언트가 확인하는 문구를 서버와 맞췄다. 상태·코드·문구가 다른 응답은 계속 거절하며 실행 권한은 바뀌지 않는다.
+
+취소 요청과 완료 시각이 다르면 두 이벤트가 모두 가능한 이력만 허용한다. 기한 전에 취소를 요청한 경우 기한 이후의 완료는 허용하되, 중간 요청이 들어갈 수 없는 응답과 영수증은 거절한다.
+
+Node와 Chromium에서 새 HTTP 응답, 변조 대조군, 기존 고정 자료를 구분해 대조했다. Chromium 새로고침 전후에 최초·대기·완료 영수증 바이트가 일치했다. 실제 화면 조작이나 저장소 장애 시험은 별도다.
+
 ## 다음
 
-1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A16에서 실제 HTTP 응답과 Node·Chromium 클라이언트의 해석, 변조 거절과 복구 영수증을 대조한다. 자동 재시도·다중 워커 등 W2는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A17에서 실제 브라우저의 저장소 장애, 선택 변경과 늦은 응답, 조회 기한, 재전송·취소를 한국어와 영어로 검증한다. 자동 재시도·다중 워커 등 W2는 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 

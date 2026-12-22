@@ -30,6 +30,27 @@ def application_probe(owner, case):
             for p in sorted((ROOT / "src").rglob("*.py"))
         },
     }
+    if case == "client-wire":
+        for name in (
+            "tests/api/scenario_producer.py",
+            "tests/runs/offline_fixtures.py",
+            "tests/runs/offline_probe.py",
+            "tests/runs/offline_client_probe.py",
+            "tests/runs/test_offline_client_wire.py",
+            "tests/runs/offline_replay_probe.py",
+            "tests/runs/offline_manifest_probe.py",
+            "tests/runs/manifest_cases.py",
+            "tests/runs/http_producer_probe.py",
+            "tests/runs/http_atomic_probe.py",
+            "tests/runs/http_state_probe.py",
+            "tests/runs/http_terminal_probe.py",
+            "tests/runs/offline_durability_probe.py",
+            "tests/runs/lease_recovery_probe.py",
+            "tests/runs/phase1_probe.py",
+            "tools/s02_harness.py",
+            "src/aiddos/runs/migrations/001_offline_runs.sql",
+        ):
+            handoff["source"][name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if case.startswith("manifest-"):
         for name in (
             "tests/api/scenario_producer.py",
