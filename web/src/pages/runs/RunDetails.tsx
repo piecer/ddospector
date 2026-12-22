@@ -95,7 +95,7 @@ export function RunDetails({
         <Button
           variant="danger"
           onClick={() => void c.cancel()}
-          disabled={!v.canCancel || v.reading}
+          disabled={!c.canCancel}
         >
           {v.cancelling
             ? t("Requesting cancellation…", "취소 요청 중…")

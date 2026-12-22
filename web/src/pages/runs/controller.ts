@@ -6,7 +6,6 @@ import { runAPI } from "./transport";
 import { RunError } from "./errors";
 import { RunObserver, matchesReceipt } from "./observer";
 import { terminal } from "./grammar";
-import { bindList } from "./checkpoint";
 import { canonical } from "../scenarios/json";
 import { requireValue } from "./wire";
 type Hold = { epoch: number; receipt: Receipt };
@@ -60,11 +59,12 @@ export class RunsController {
   }
   select(id: string, summary: Summary | null = null) {
     if (this.view?.id === id) {
-      if (summary && this.view.detail) bindList(summary, this.view.detail.run);
+      if (summary) this.view.bindSummary(summary);
       return this.view;
     }
+    const next = new RunObserver(id, summary);
     this.view?.close();
-    this.view = new RunObserver(id, summary);
+    this.view = next;
     this.changed();
     return this.view;
   }
@@ -90,6 +90,10 @@ export class RunsController {
     if (!this.canPoll(v)) return;
     v.timer = setTimeout(() => {
       v.timer = null;
+      if (this.visible(v) && performance.now() - v.started >= 300_000) {
+        this.changed(); // Render the budget notice even though no GET settles.
+        return;
+      }
       void this.viewOperation(false, v);
     }, 1000);
   }
@@ -103,8 +107,7 @@ export class RunsController {
     const detail = await this.store.validate(input);
     if (!this.owns(h)) return;
     if (this.visible(v) && v!.id === detail.run.id) {
-      v!.validate(detail);
-      v!.publish(detail);
+      v!.publish(detail, resolve);
     }
     this.error = null;
     await this.store.accept(detail, resolve);
@@ -232,7 +235,26 @@ export class RunsController {
     });
   }
   async read() {
+    const view = this.view;
+    if (view?.recoveryEpoch === this.store.epoch && this.store.receipt) {
+      if (this.busy || view.reading || view.cancelling) return;
+      view.reading = true;
+      this.changed();
+      try {
+        await this.recover();
+      } finally {
+        view.reading = false;
+        if (this.visible(view)) this.changed();
+      }
+      return;
+    }
     return this.viewOperation(false);
+  }
+  get canCancel() {
+    const v = this.view;
+    if (!v?.canCancel) return false;
+    // A held A must not block a separately verified B.
+    return !this.busy || !matchesReceipt(this.store.receipt, v.id, v.detail!.run.request_id);
   }
   async cancel() {
     return this.viewOperation(true);
@@ -245,7 +267,7 @@ export class RunsController {
       !v.active ||
       v.reading ||
       v.cancelling ||
-      (cancel && !v.canCancel)
+      (cancel && !this.canCancel)
     )
       return;
     const h = this.hold(),
@@ -266,23 +288,21 @@ export class RunsController {
     const eligible = () => (bound ? this.owns(bound) : this.visible(v));
     const work = async () => {
       if (!eligible() || (automatic && !this.canPoll(v))) return;
+      // The preceding receipt turn can fail, finish the run or switch views
+      // after the click but before this serialized operation reaches the wire.
+      if (cancel && (!this.visible(v) || !v.cancellationEligible)) return;
       try {
         const detail = cancel
           ? await runAPI.cancel(v.id)
           : await runAPI.get(v.id);
         if (!eligible()) return;
         requireValue(detail.run.id === v.id);
-        if (bound) await this.receive(detail, bound, v, !cancel);
-        else {
-          if (
-            matchesReceipt(captured, detail.run.id, detail.run.request_id) ||
-            matchesReceipt(
-              this.store.receipt,
-              detail.run.id,
-              detail.run.request_id,
-            )
-          )
-            throw new RunError("RECOVERY_READ_REQUIRED");
+        if (bound) {
+          // A background read may advance a checkpoint, but a failed clear
+          // requires a fresh explicit read before another removal attempt.
+          const resolve = !cancel && !(automatic && this.store.resolved);
+          await this.receive(detail, bound, v, resolve);
+        } else {
           await v.accept(detail, this.store, captured);
         }
       } catch (e) {

@@ -24,6 +24,9 @@ export class ReceiptStore {
   private init: Promise<void> | null = null;
   private savedText: string | null = null;
   private persisted = false;
+  // A later removal failure can replace the displayed primary notice, not
+  // the user's obligation to recheck before another persistence attempt.
+  checkpointUnsaved = false;
   private reserving = false;
   constructor(public readonly storage: StoragePort) {}
   get blocked() {
@@ -119,12 +122,15 @@ export class ReceiptStore {
     if (after.text === text) {
       this.savedText = text;
       this.persisted = true;
-      this.notice = null;
+      this.checkpointUnsaved = false;
+      // Confirming a write (including Recheck) does not confirm a removal.
+      this.notice = this.resolved ? "RECOVERY_CLEAR_UNCONFIRMED" : null;
       return true;
     }
     if (after.text === preimage || after.text === null) {
       this.savedText = after.text;
       this.persisted = after.text !== null;
+      this.checkpointUnsaved = !initial;
       this.notice =
         initial && after.text === null
           ? "RECOVERY_MEMORY_ONLY"
@@ -185,11 +191,7 @@ export class ReceiptStore {
       detail = await this.validate(input);
     requireValue(this.receipt && this.epoch === epoch);
     this.receipt = freeze({ ...this.receipt, checkpoint: checkpoint(detail) });
-    if (
-      !this.blocked &&
-      this.persisted &&
-      this.notice !== "RECOVERY_CHECKPOINT_UNSAVED"
-    )
+    if (!this.blocked && this.persisted && !this.checkpointUnsaved)
       await this.write(this.receipt, this.savedText);
     if (resolve) {
       this.resolved = true;
@@ -201,6 +203,7 @@ export class ReceiptStore {
     this.original = null;
     this.savedText = null;
     this.persisted = false;
+    this.checkpointUnsaved = false;
     this.notice = null;
     this.resolved = false;
     this.epoch++;

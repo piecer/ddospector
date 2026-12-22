@@ -219,6 +219,12 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
           {c.store.notice && (
             <Notice tone="warning">{errorText(locale, c.store.notice)}</Notice>
           )}
+          {c.store.checkpointUnsaved && c.store.notice !== "RECOVERY_CHECKPOINT_UNSAVED" && (
+            <Notice tone="warning">{errorText(locale, "RECOVERY_CHECKPOINT_UNSAVED")}</Notice>
+          )}
+          {pending && c.store.resolved && c.store.notice !== "RECOVERY_CLEAR_UNCONFIRMED" && (
+            <Notice tone="warning">{errorText(locale, "RECOVERY_CLEAR_UNCONFIRMED")}</Notice>
+          )}
           {c.error && (
             <Notice tone="danger">{errorText(locale, c.error)}</Notice>
           )}

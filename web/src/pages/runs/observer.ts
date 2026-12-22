@@ -3,6 +3,7 @@ import type { ReceiptStore } from "./storage";
 import { parseDetail, requireValue, uuid } from "./wire";
 import { bindList, compareDetail } from "./checkpoint";
 import { terminal } from "./grammar";
+import { RunError } from "./errors";
 export function matchesReceipt(
   receipt: Receipt | null,
   id: string,
@@ -23,33 +24,52 @@ export class RunObserver {
   reading = false;
   cancelling = false;
   error: string | null = null;
+  // A refused ordinary response may select a retry mode, never a new run ID.
+  recoveryEpoch: number | null = null;
   timer: ReturnType<typeof setTimeout> | null = null;
+  private selected: Summary | null = null;
   constructor(
     public readonly id: string,
-    public readonly summary: Summary | null = null,
+    summary: Summary | null = null,
   ) {
     requireValue(uuid(id));
-    if (summary) requireValue(summary.id === id);
+    if (summary) this.bindSummary(summary);
   }
-  get canCancel() {
+  get summary() {
+    return this.selected;
+  }
+  bindSummary(summary: Summary) {
+    requireValue(summary.id === this.id);
+    if (this.selected) bindList(this.selected, summary);
+    if (this.detail) bindList(summary, this.detail.run);
+    // Selection can strengthen a direct-ID view, never replace a previous pin.
+    this.selected ??= summary;
+  }
+  get cancellationEligible() {
     return (
       this.active &&
       !!this.detail &&
       !this.stale &&
-      !terminal(this.detail.run.state) &&
-      !this.cancelling
+      !terminal(this.detail.run.state)
     );
+  }
+  get canCancel() {
+    return this.cancellationEligible && !this.cancelling && !this.reading;
   }
   validate(value: Detail): void {
     requireValue(this.active && value.run.id === this.id);
     if (this.summary) bindList(this.summary, value.run);
     if (this.detail) compareDetail(this.detail, value);
   }
-  publish(value: Detail): void {
+  publish(value: Detail, verifiedRead = true): void {
     this.validate(value);
     this.detail = value;
+    // A replay ACK may advance the checkpoint, but cannot remedy a failed read
+    // or cancellation. Wait for the authoritative GET before enabling mutations.
+    if (this.stale && !verifiedRead) return;
     this.stale = false;
     this.error = null;
+    this.recoveryEpoch = null;
   }
   async accept(
     value: Detail,
@@ -57,10 +77,14 @@ export class RunObserver {
     captured: Receipt | null = null,
   ) {
     const detail = await parseDetail(value);
-    requireValue(
-      !matchesReceipt(captured, detail.run.id, detail.run.request_id) &&
-        !matchesReceipt(store.receipt, detail.run.id, detail.run.request_id),
-    );
+    requireValue(this.active && detail.run.id === this.id);
+    if (matchesReceipt(store.receipt, this.id, detail.run.request_id)) {
+      this.recoveryEpoch = store.epoch;
+      throw new RunError("RECOVERY_READ_REQUIRED");
+    }
+    // A retired match still invalidates this read, but there is no longer a
+    // saved selector to retry. Never borrow a different receipt's selector.
+    requireValue(!matchesReceipt(captured, this.id, detail.run.request_id));
     this.publish(detail);
   }
   stop() {
