@@ -43,6 +43,8 @@ export function compareCheckpoint(old: Checkpoint, next: Checkpoint): void {
     requireValue(next.run[key] >= old.run[key]);
   for (const key of ["started_at", "cancel_requested_at"] as const)
     if (old.run[key] !== null) requireValue(next.run[key] === old.run[key]);
+    else if (next.run[key] !== null)
+      requireValue(moment(next.run[key]) >= moment(old.run.updated_at));
   requireValue(
     moment(next.run.updated_at) >= moment(old.run.updated_at) &&
       reachable(old.run, next.run),

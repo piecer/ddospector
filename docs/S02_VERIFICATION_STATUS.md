@@ -5,6 +5,51 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Client wire and receipt checks
+
+From the checkout root run `.venv/bin/python -B tests/runs/verify_client_wire.py --output "$OUT"`
+with the project dependencies, owned Docker fixture and matching Playwright Chromium
+installed in the local browser cache. Set `OUT` to a new absolute directory outside
+the checkout under a private parent. The launcher and dedicated config refuse
+remote browser endpoints. The launcher uses an environment allowlist, a bounded
+producer and browser run, and separate process retirement records.
+Run separately from other pytest jobs. The [launcher](../tests/runs/verify_client_wire.py)
+requires the new non-skipped producer test's JUnit property, not the newest file on disk.
+The ordinary browser suite does not run this dedicated check.
+
+The [producer](../tests/runs/offline_client_probe.py) records loopback HTTP bodies
+for all six Runs operations, seven states and the Runs error codes. A supervised
+worker prepares one selected Run. PostgreSQL request, snapshot, events and result
+bytes are checked independently of the browser. SQL fixtures supply the claim,
+failure, elapsed deadline and quota damage cases. Requeue uses explicit reconciliation;
+the uncertain cancel loses its acknowledgement after commit. A missing socket is
+not an outage test. An invalid private registry and a refused symlink exercise
+the two S01 read errors on new requests. The OFFLINE endpoint refuses a LIVE request before admission.
+The Runs client now expects the server's exact 409 `LIVE_NOT_AVAILABLE` message,
+not the old draft message. This changes no execution authority.
+
+The [parser replay](../web/e2e/runs-client.case.ts) checks source digests and feeds
+the same bytes to Node and an in-memory build of the client in Chromium. It records
+ordered labels, hashes and verdicts in `parity.json`. Fresh HTTP, [synthetic
+controls](../web/e2e/runs-client-controls.ts) and the unchanged frozen corpus remain
+separate. Controls cover malformed input, status/code and selector mismatches,
+closed fields, byte limits and recomputed hashes. Six extra SQL copies of the
+worker publication each break one digest or link. Compare their actual HTTP 503s
+with the corresponding synthetic invalid details and independently repaired
+positive controls. A self-consistent alternate source
+can pass an unbound parse but must fail against a saved request or a pinned list.
+
+The [receipt checks](../web/e2e/fixtures/runs-client.ts) compare independent canonical
+bytes at initial, queued and successful checkpoints across Chromium reloads. The
+8,192-byte source stays outside the 2,048-byte receipt. A [separate path model](../web/e2e/fixtures/runs-checkpoints.ts)
+checks counter tuples and transitions using representative timestamps. A cancellation
+finishing later than its request requires a reachable prior cancellation intent,
+even when its counters alone match an immediate cancellation. Tests cover
+direct and stale-list observations, requeue, equal-count conflicts, terminal changes
+and identity checks at dispatch and settlement. The latter use controlled client
+callbacks, not network races. A routed parser document and real session storage do
+not substitute for the A17 UI and storage-fault cases, W2 or final integrated acceptance.
+
 ## Manifest reproducibility checks
 
 The [A14 matrix](../tests/runs/manifest_cases.py) covers replay with and
@@ -407,7 +452,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A13 | [Concurrent pages, storage readiness and outage reads](#read-consistency-and-recovery-checks) supplement the four GET families after reconciliation | Repeat on the integrated candidate. Worker outage and browser stale-state checks are separate. |
 | A14 | [Paired supervised publications, SQL and HTTP readback](#manifest-reproducibility-checks) supplement the pure variants | Actual repeat claims on the same Run remain deferred under W2. Final producer parity is separate. |
 | A15 | [PostgreSQL privileges, integrity, API disposal and supervised refusals](#storage-integrity-and-disposal-checks) | Worker secondary failures use a model. The real driver and reconnect matrix remains deferred under W2. |
-| A16 | Fresh post-recovery GET bytes plus two separate replay sets | Need full final-producer status/error/mutation, receipt and identity-transition matrices. The frozen corpus is not regenerated. |
+| A16 | [Fresh OFFLINE HTTP, Node/Chromium replay, mutations, reload and transition checks](#client-wire-and-receipt-checks) | Repeat against the final integrated source. The frozen corpus is not regenerated; controlled callbacks are not real browser races. |
 | A17 | Cold history, selection, closure and no saved intent | Need storage faults, receipt-bound and unrelated selections, late callbacks, polling deadline, retry and cancellation combinations in real browsers. |
 | A18 | Browser observed both recovered states and new completion through real HTTP | No browser-originated mutation in this check. Combined lost acknowledgement, unavailable/corrupt or maximum source, held cleanup, SQL abort and outage routes still need integrated evidence. |
 | A19 | Six locale/width combinations per branch, sampled literals, progress and timeline | Missing maximum-content and remaining states, complete keyboard reachability and combined Agent/Campaign/S01 checks on the same candidate. |

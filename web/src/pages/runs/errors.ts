@@ -57,7 +57,7 @@ export const errors: Record<string, readonly [number, string]> = {
   VALIDATION_ERROR: [422, "Invalid request data."],
   LIVE_NOT_AVAILABLE: [
     409,
-    "LIVE execution is unavailable in this draft workspace.",
+    "LIVE execution requires the operator runtime authority.",
   ],
 };
 export class RunError extends Error {

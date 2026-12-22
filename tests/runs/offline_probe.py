@@ -107,8 +107,10 @@ def execute(handoff):
         "module": app_module.__file__,
         "pid": h.process_identity(),
     }
-    if handoff["case"].startswith(("integrity-", "manifest-")):
-        if handoff["case"].startswith("manifest-"):
+    if handoff["case"] == "client-wire" or handoff["case"].startswith(("integrity-", "manifest-")):
+        if handoff["case"] == "client-wire":
+            from offline_client_probe import exercise
+        elif handoff["case"].startswith("manifest-"):
             from offline_manifest_probe import exercise
         else:
             from offline_integrity_probe import exercise
