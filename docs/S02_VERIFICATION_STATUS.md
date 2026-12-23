@@ -5,6 +5,10 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+The [contract alignment proposal](S02_CONTRACT_ALIGNMENT.md) separates differences
+in behavior from narrower scope and missing evidence. It is not a replacement
+for the original contract or the independent R01 decision.
+
 ## Canonical local gates
 
 Use an isolated checkout with the [locked dependencies and pinned local image](DEV_SETUP.md).
