@@ -598,6 +598,10 @@ The [M2-1 decision](IMPLEMENTATION_CAMPAIGN.md#m2-1) sets the order of work,
 not a waiver. Start with the admission evidence below. The groups organize
 the [open proofs](#what-carries-forward); the [original acceptance matrix](stages/S02_RUNS.md#10-acceptance-matrix--all-required-no-inherited-substitutions)
 still governs each row. Do not count a partial witness as a closed row.
+Use the [integrated candidate plan](S02_ACCEPTANCE_PLAN.md) to find the
+representative tests and the evidence each one cannot replace. The
+[worker mode comparison](PHASE1_WORKER.md#error-contracts-by-mode) is not
+permission to start the legacy daemon.
 
 | Review in order | Rows | What a reviewer still needs |
 |---|---|---|
