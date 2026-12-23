@@ -4,6 +4,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const webRoot = dirname(fileURLToPath(import.meta.url));
 const root = resolve(webRoot, "..");
+// Both startup-setting namespaces could redirect the supposedly isolated API.
+if (Object.keys(process.env).some(key => /^(DDOSPECTOR|AIDDOS)_/.test(key)))
+  throw Error("BLOCKED: ambient application settings");
+if (process.env.PW_TEST_CONNECT_WS_ENDPOINT || process.env.SELENIUM_REMOTE_URL)
+  throw Error("BLOCKED: local Chromium required");
 const scratch = process.env.TMPDIR || join(root, ".cache", "e2e");
 mkdirSync(scratch, { recursive: true });
 const stateRoot = mkdtempSync(join(scratch, "ddospector-ui-e2e-"));
@@ -20,6 +25,8 @@ const artifacts = join(
 export default defineConfig({
   testDir: "./e2e",
   testIgnore: "runs.spec.ts",
+  forbidOnly: true,
+  failOnFlakyTests: true,
   fullyParallel: false,
   workers: 1,
   retries: 0,

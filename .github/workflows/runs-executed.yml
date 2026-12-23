@@ -23,11 +23,20 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-      - name: Locked dependencies
-        run: uv sync --frozen
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Locked dependencies and full Chromium
+        run: |
+          uv sync --frozen
+          npm --prefix web ci
+          npm --prefix web exec -- playwright install --no-shell chromium
       - name: Require the preloaded pinned image
         run: |
           ACTUAL_IMAGE_ID=$(docker image inspect postgres:16.6-alpine3.21 --format '{{.Id}}')
           test "$ACTUAL_IMAGE_ID" = "$IMAGE_DIGEST"
-      - name: Execute Runs acceptance
+      - name: Execute Runs and fresh Node parity
         run: make test-runs
+      - name: Execute browser and supervised pipeline gates
+        run: make test-e2e

@@ -7,7 +7,8 @@
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "tsc -b && vite build",
     "test": "vitest run",
-    "lint": "eslint src --max-warnings 0",
+    "test:runs-parity": "vitest run --config vitest.runs-parity.config.ts",
+    "lint": "eslint src tests/runs-parity vitest.runs-parity.config.ts 'playwright.runs*.config.ts' 'e2e/runs-*.ts' 'e2e/fixtures/runs-*.ts' --max-warnings 0",
     "typecheck": "tsc -b",
     "test:e2e": "playwright test"
   },

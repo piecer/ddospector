@@ -30,8 +30,9 @@ No API reply is synthesized. Playwright records the original receipt, replay
 checkpoint when applicable and actual response bytes. The launcher compares
 the API response order with the browser trace and checks the stored request,
 snapshot, one queued job, initial event and one reservation independently.
-The ordinary E2E suite does not run this case. The default A04 invocation
-starts no worker. Neither mode enables LIVE execution.
+`make test-e2e-web` does not run this case. The aggregate `make test-e2e`
+runs it in pipeline mode after the ordinary suite. The standalone A04 invocation
+without `--pipeline` starts no worker. Neither mode enables LIVE execution.
 
 ### Reproduce the replay check
 

@@ -76,12 +76,15 @@ def test_long_docker_free_suites_are_split_across_independent_jobs():
     assert "uv sync --frozen" in e2e
     assert "npm --prefix web ci" in e2e
     assert "playwright install --with-deps chromium" in e2e
-    assert "run: make test-e2e" in e2e
+    assert "run: make test-e2e-web\n" in e2e
+    assert "run: make test-e2e\n" not in e2e
     runs = job_block(text, "runs-docker")
     assert "Container prerequisite classification (not acceptance)" in runs
-    assert "lookup only; never installs or pulls" in runs
+    assert "runs owned PG tests when available" in runs
+    assert "never installs or pulls" in runs
     assert "docker pull" not in runs
-    assert "run: make test-runs" in runs
+    assert "run: make test-runs-classify\n" in runs
+    assert "run: make test-runs\n" not in runs
     assert "reports BLOCKED and exits 0" in runs
     assert_required_gate(text)
 
@@ -100,7 +103,12 @@ def test_runs_acceptance_requires_a_preloaded_dedicated_runner():
     assert "docker pull" not in text
     assert f'IMAGE_DIGEST: "{IMAGE_DIGEST}"' in text
     assert 'test "$ACTUAL_IMAGE_ID" = "$IMAGE_DIGEST"' in text
-    assert "run: make test-runs" in text
+    required = [text.index(s) for s in (
+        'actions/setup-node@', 'npm --prefix web ci', 'playwright install --no-shell chromium',
+        'test "$ACTUAL_IMAGE_ID" = "$IMAGE_DIGEST"',
+        'run: make test-runs\n', 'run: make test-e2e\n',
+    )]
+    assert required == sorted(required)
     assert "persist-credentials: false" in text
 
 

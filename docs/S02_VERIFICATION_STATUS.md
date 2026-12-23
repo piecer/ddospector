@@ -5,6 +5,40 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Canonical local gates
+
+Use an isolated checkout with the [locked dependencies and pinned local image](DEV_SETUP.md).
+Run the gates serially. Keep JUnit, private browser data and the referenced invocation
+directories together. Neither command is an authorization to use active services.
+
+- `make test` includes `make test-runs`. The latter checks the local image ID without
+  pulling it, runs the whole Runs pytest suite, then invokes `npm --prefix web run test:runs-parity`.
+  The [gate](../tools/runs_gate.py) requires the unique passing producer in this run's
+  `implementation-evidence/test-runs-<id>.xml`, the same invocation ID and wire digest,
+  no skips, and the matching Node JSON receipt beside it. The [Node check](../web/tests/runs-parity/capture.parity.ts)
+  uses the Chromium decoder inputs, including the actual HTTP bytes, separate controls
+  and frozen rows. `make test-web` still runs independently without that private capture.
+- `make test-e2e` checks local prerequisites, rebuilds `web/dist`, runs `make test-e2e-web`
+  and waits for its API and UI to exit. The dedicated launchers then run A16 with a
+  **new** producer, A17 and A19 against that capture, and A04/A18 with fresh owned
+  PostgreSQL fixtures and selected workers. The log prints a new private temporary
+  directory containing `client/` and `pipeline/`; preserve it before temporary cleanup.
+  The ordinary suite and these records are separate. Never add parser rows or
+  browser replays to the pytest total.
+- Hosted CI uses `make test-e2e-web` and `make test-runs-classify`. The latter runs
+  Runs pytest, including owned PostgreSQL tests when available. It permits prerequisite
+  skips without failing the job and does not run Node parity.
+  The manual [dedicated workflow](../.github/workflows/runs-executed.yml) checks its
+  preloaded image and runs both strict targets. A successful local command does not
+  establish a hosted run, deferred worker fault coverage, or active acceptance.
+
+The automatic daemon is **not** the selected worker. In particular, the existing
+[classifier tests](../tests/runs/test_supervised_worker.py) distinguish a supervised
+uncertain COMMIT from daemon classification of 40003 and 08007. Those tests do not
+establish the [§7.1](stages/S02_RUNS.md) reconnect and affected-ID reconciliation
+contract. The original unconditional LIVE denial and the current authority-dependent
+legacy route must also be distinguished. These checks use closed authority only.
+
 ## Local release checks
 
 Run [the A20 checks](../tests/runs/test_offline_release.py) from the checkout
@@ -139,7 +173,7 @@ The corresponding HTTP replies must all match the actual cancelled B.
 
 This is not proof of cancellation during work, failure or outage recovery,
 held API cleanup under saturation, worker SQL-abort recovery, W2, layout or
-full S02 acceptance. The dedicated checks are not part of `make test-e2e`.
+full S02 acceptance. The dedicated launcher runs after the ordinary suite in `make test-e2e`.
 
 ## Browser recovery and observation
 
@@ -181,7 +215,7 @@ it does not accelerate the separate worker deadline test.
 The launcher checks `recovery/results.json` and per-case records for both locales,
 matching browser version, capture and asset digests, and no skips or retries.
 This is controlled UI evidence, not the A18 real transport/worker chain, A19
-layout acceptance or an ordinary `make test-e2e` case.
+layout acceptance or an ordinary `make test-e2e-web` case.
 
 ## Client wire and receipt checks
 
