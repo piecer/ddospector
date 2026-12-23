@@ -5,6 +5,64 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Local release checks
+
+Run [the A20 checks](../tests/runs/test_offline_release.py) from the checkout
+root, separately from any other pytest job. Use the locked environment, the
+cached harness image and a short private temporary root. Keep the JUnit file
+and its referenced invocation directories private. Do not supply a database
+URL, a running service or an existing container.
+
+    # Choose a new private receipt path. A blocked or skipped case is not a pass.
+    uv run --frozen --offline pytest -q tests/tooling/test_blocked_classification.py tests/runs/test_harness.py tests/runs/test_offline_release.py --junitxml="$OUT/release.xml"
+
+**Ownership and failure.** `release_isolation_directory` identifies three
+separate test directories. One owner creates a container and anonymous volume
+without starting PostgreSQL. Its private Unix listener records whether any
+connection reaches it. A contender using the same name and labels must stop
+at the name check, without creating, adopting or removing anything. The
+fixture rejects attempts to connect to the unregistered endpoint before the
+native driver or socket call. Another owner writes and reads a value in its
+own PostgreSQL fixture, then raises a deliberate exception. Its original error
+must survive cleanup. Compare the sentinel metadata and volume linkage before
+and after that cleanup; only the sentinel owner then releases its resources.
+The [journal checks](../tests/runs/release_readback.py) compare child start and
+reap identities, command targets, create receipts, revalidation and the exact
+container and volume absence lookups. Negative controls alter copies, never
+use journal text as permission to run a command. The existing harness tests
+cover additional signal and failure cases; modeled custody loss is not a
+real lost Docker acknowledgement.
+
+**API shutdown.** Each `release_directory` belongs to a separate local
+[probe](../tests/runs/offline_release_probe.py) process. It uses the application's
+ASGI lifespan and request routes with an owned PostgreSQL socket, not a new
+network listener or a deployed API. The clean control reads the empty list
+and waits for actual retirement. The mixed case holds an S01 file read through
+the request deadline, delays return from a completed SQL call and a local
+close, and injects a close error with an open handle. These are controlled
+barriers, not database outages or worker faults. Four charged operations
+produce `RUN_BUSY` before shutdown. During the single shared one-second grace,
+after lifespan failure and after releasing the barriers, fresh list and
+admission requests must return `RUN_DB_UNAVAILABLE` instead.
+
+Compare `shutdown.json` saved before release with the one stderr diagnostic
+in `diagnostic.jsonl`, the ASGI outcome in `result.json` and the process record
+in `launch.json`. The mixed diagnostic must retain four operations: one source
+pending, two DB pending and one unconfirmed disposal. The lifespan reports
+`shutdown.failed` with `S02_DRAIN_INCOMPLETE`. After late finalizers only the
+unconfirmed handle remains charged. No second close or reinitialization is
+allowed. The original source and all five tables remain unchanged. The probe
+can exit successfully **because it observed the failure**; neither this exit
+nor subsequent fixture cleanup is a clean API drain. The probe does not kill
+the API on request timeout or exercise rescue of a permanently stuck process.
+
+**Still open.** These local checks do not close [the full matrix](#what-carries-forward).
+Deferred W2 paths, the integrated final producer, review and exact-commit
+checks on that candidate remain separate. Active verification also needs
+explicit authorization, a persistent owned PG16 socket and schema, backup and
+preservation checks, listener ownership, and a supervised API and worker
+lifecycle. No test fixture grants authority to access active storage.
+
 ## Keyboard and layout
 
 Use the [A16 prerequisites](#client-wire-and-receipt-checks). For the dedicated
@@ -576,7 +634,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A17 | [Controlled EN/KO Chromium recovery, storage faults, selection, deadlines, retries and cancellation](#browser-recovery-and-observation) | Repeat on the integrated candidate. The tab's routed replies and virtual time do not prove server effects or real elapsed deadlines. |
 | A18 | [Browser submission, lost acknowledgement and replay with maximum unavailable source, queued cancellation, held receipt and supervised completion](#supervised-browser-pipeline) | Running cancellation, failure, held cleanup, SQL abort, outage and prior-data versus fresh unavailable paths still need integrated evidence. W2 remains deferred. |
 | A19 | [EN/KO keyboard, focus, maximum S01 content, states and ordered events; separate real API library and lock checks](#keyboard-and-layout) | Repeat both checks on the integrated candidate. Controlled layout observations do not establish W2 effects or deployment readiness. |
-| A20 | Scoped review and owned cleanup evidence only | Full integrated I3/W2 review, foreign-resource sentinels, drain/disposal, canonical final-source, exact-commit and authorized active checks remain separate. |
+| A20 | [Owned sentinel and failure cleanup, clean and incomplete ASGI shutdown, retained custody and closed admission](#local-release-checks) | Not a permanent-hang rescue or full I3/W2 acceptance. Integrated final-source review, canonical and exact-commit gates, and authorized active checks remain separate. |
 
 ## Historical checkpoint
 

@@ -30,6 +30,23 @@ def application_probe(owner, case):
             for p in sorted((ROOT / "src").rglob("*.py"))
         },
     }
+    if case in {"release-clean", "release-mixed"}:
+        for name in (
+            "tests/api/scenario_producer.py",
+            "tests/runs/offline_fixtures.py",
+            "tests/runs/offline_probe.py",
+            "tests/runs/offline_capture_probe.py",
+            "tests/runs/offline_release_probe.py",
+            "tests/runs/release_readback.py",
+            "tests/runs/test_offline_release.py",
+            "tests/runs/conftest.py",
+            "tests/runs/lease_recovery_probe.py",
+            "tests/runs/phase1_probe.py",
+            "tools/normal_wire.py",
+            "tools/s02_harness.py",
+            "src/aiddos/runs/migrations/001_offline_runs.sql",
+        ):
+            handoff["source"][name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if case == "client-wire":
         for name in (
             "tests/api/scenario_producer.py",
@@ -158,4 +175,12 @@ def application_probe(owner, case):
     # Public diagnostics only. Driver messages stay out of pytest tracebacks.
     assert not result.timed_out, "APPLICATION_PROBE_TIMEOUT"
     assert result.code == 0, f"APPLICATION_PROBE_FAILED: {output}"
+    if case in {"release-clean", "release-mixed"}:
+        # Never persist driver messages. A single exact line must account for
+        # all non-warning bytes, including after the second shutdown call.
+        raw = result.stderr.encode()
+        lines = [line for line in raw.splitlines(keepends=True) if line != h.WARNING]
+        if lines != [(output / "shutdown.json").read_bytes() + b"\n"]:
+            raise AssertionError("RELEASE_DRAIN_DIAGNOSTIC_MISMATCH")
+        (output / "diagnostic.jsonl").write_bytes(lines[0])
     return json.loads((output / "result.json").read_text())
