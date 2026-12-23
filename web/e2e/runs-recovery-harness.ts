@@ -270,7 +270,10 @@ export class Recovery {
 }
 
 export const test = base.extend<{ ui: Recovery }, { data: Data }>({
-  data: [async ({}, use) => { await use(await inputs()); }, { scope: "worker" }],
+  data: [async ({ browserName }, use) => {
+    expect(browserName).toBe("chromium");
+    await use(await inputs());
+  }, { scope: "worker" }],
   ui: async ({ page, context, data, browser }, use, info) => {
     const ui = new Recovery(page, data);
     page.on("pageerror", e => ui.errors.push(e.name));

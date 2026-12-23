@@ -3,7 +3,7 @@ import { defineConfig } from "@playwright/test";
 import { isAbsolute, join } from "node:path";
 import { mkdtempSync, readdirSync, realpathSync, statSync } from "node:fs";
 
-// Explicit opt-in; never adopt a workspace server or write to the default suite.
+// Dedicated launcher; never adopt a workspace server or write to the default suite.
 if (process.env.PW_TEST_CONNECT_WS_ENDPOINT || process.env.SELENIUM_REMOTE_URL)
   throw Error("A16 requires a local browser");
 const output = process.env.A16_OUTPUT;

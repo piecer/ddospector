@@ -1,14 +1,25 @@
 import { setTimeout as nativeWait } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { useToolTranscript } from "./useToolTranscript";
+import { toolClient } from "./chat-tool-client";
 import { parseTurn } from "./chat-wire";
 import { turn, response, tid, rid } from "./chat-test-fixtures";
 import { call, savedCall, transcript } from "./chat-tool-test-fixtures";
+beforeEach(() => {
+  vi.spyOn(toolClient, "tools");
+});
+// Virtual time schedules GETs, but it does not complete body decoding or digests.
+const advance = async (ms = 0) => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
+const lastRead = () => vi.mocked(toolClient.tools).mock.results.at(-1)?.value;
 const flush = async (ms = 0) => {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
-    await nativeWait(15);
+    await lastRead();
   });
 };
 afterEach(() => {
@@ -54,14 +65,15 @@ it("late old-view GET cannot replace a new visible turn and keeps its owned slot
     ({ t }) => useToolTranscript(t, true, 0),
     { initialProps: { t: parseTurn(turn) } },
   );
-  await flush();
+  await advance();
   rerender({ t: parseTurn({ ...turn, id: rid }) });
-  await flush(1000);
+  await advance(1000);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(result.current.record).toBeNull();
   await act(async () => {
     oldRead(response(transcript));
-    await nativeWait(15);
+    // Navigation aborted this GET. Its slot must retire before the next timer.
+    await Promise.allSettled([lastRead()]);
   });
   expect(result.current.record).toBeNull();
   await flush(500);
@@ -79,7 +91,7 @@ it("terminal observation needs a fresh completion-spaced GET, never the old infl
     ({ t }) => useToolTranscript(t, true, 0),
     { initialProps: { t: current } },
   );
-  await flush();
+  await advance();
   expect(fetch).toHaveBeenCalledTimes(1);
   rerender({
     t: parseTurn({
@@ -90,21 +102,21 @@ it("terminal observation needs a fresh completion-spaced GET, never the old infl
       finished_at: turn.created_at,
     }),
   });
-  await flush(1000);
+  await advance(1000);
   expect(fetch).toHaveBeenCalledTimes(1);
   await act(async () => {
     completions[0](response(transcript));
-    await nativeWait(15);
+    await lastRead();
   });
   await flush(499);
   expect(fetch).toHaveBeenCalledTimes(1);
-  await flush(1);
+  await advance(1);
   expect(fetch).toHaveBeenCalledTimes(2);
   await act(async () => {
     completions[1](
       response({ ...transcript, revision: 2, calls: [savedCall] }),
     );
-    await nativeWait(15);
+    await lastRead();
   });
   await flush(5000);
   expect(fetch).toHaveBeenCalledTimes(2);
@@ -206,23 +218,21 @@ it("lost decision ACK stays GET-only across explicit view reload, never re-enabl
   );
   await flush();
   await act(async () => {
-    void result.current.decide(
+    await result.current.decide(
       result.current.record!.calls[0],
       "approve",
       true,
     );
-    await nativeWait(15);
   });
   expect(result.current.decisionState).toBe("unknown");
   rerender({ epoch: 1 });
   await flush();
   await act(async () => {
-    void result.current.decide(
+    await result.current.decide(
       result.current.record!.calls[0],
       "approve",
       true,
     );
-    await nativeWait(15);
   });
   expect(fetch.mock.calls.filter(([, i]) => i?.method === "POST")).toHaveLength(
     1,
@@ -289,21 +299,30 @@ it("visible companion groups share one completion-spaced request slot", async ()
 it("read revision and terminal immutability reject stale higher-revision rewrites", async () => {
   vi.useFakeTimers();
   let revision = 2;
-  const fetch = vi.fn(async () =>
-    response({
+  const fetch = vi.fn(async () => {
+    // Regression control: delivery can outlive the old 15 ms wall-clock wait.
+    if (revision === 3) await nativeWait(60);
+    return response({
       ...transcript,
       revision,
       calls: revision === 2 ? [savedCall] : [call],
-    }),
-  );
+    });
+  });
   vi.stubGlobal("fetch", fetch);
   const { result, unmount } = renderHook(() =>
     useToolTranscript(parseTurn(turn), true, 0),
   );
   await flush();
+  expect(result.current.record?.revision).toBe(2);
+  expect(result.current.stale).toBe(false);
   revision = 3;
-  await flush(500);
+  await flush(499);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await flush(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect((await lastRead())?.revision).toBe(3);
   expect(result.current.stale).toBe(true);
+  expect(result.current.record?.revision).toBe(2);
   expect(result.current.record?.calls[0].status).toBe("succeeded");
   unmount();
 });

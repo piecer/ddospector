@@ -161,6 +161,13 @@ This build defaults to loopback development. It has no production login or RBAC.
 
 ## Verification
 
+The [local Runs gates](docs/S02_VERIFICATION_STATUS.md#canonical-local-gates)
+require the preloaded PostgreSQL image. `make test-runs` includes fresh Node
+parity. `make test-e2e` rebuilds the UI and runs the ordinary browser suite,
+dedicated Chromium checks and supervised database pipeline serially. Use
+`make test-e2e-web` for just the Docker-free browser suite. The classification
+target `make test-runs-classify` is not an acceptance result.
+
 For the current Phase-1 scope, run `make test-phase1`, `make test-web`,
 `make lint` and `make build`. The dedicated real-browser/operator procedure is
 documented in `docs/PHASE1_LOCAL.md`; the full old S02/W2 targets are not replaced

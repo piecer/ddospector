@@ -1,10 +1,13 @@
 .DEFAULT_GOAL := help
+# Pytest suites share a basetemp; never race it under make -j test.
+.NOTPARALLEL:
 .PHONY: help setup api web test test-api test-chat test-web test-tooling test-runs test-evidence test-phase3-config lint build test-e2e doctor runs-inspect runs-reconcile
 help:
 	@printf '%s\n' 'DDoSpector · local UI workspace' '  make setup     Locked Python and web dependencies' '  make api       Local API on 127.0.0.1:5180' '  make web       UI on 127.0.0.1:5173 (separate terminal)' '  make test      API and UI unit/integration suites' '  make lint      Ruff, ESLint and TypeScript checks' '  make build     Production UI build' '  make test-e2e  Real Chromium + isolated API/browser state'
 	@printf '%s\n' '  make test-phase3-config  Zero-network deployment-profile and CLI tests'
 	@printf '%s\n' '  make doctor  Prerequisite check; reports BLOCKED for absent tooling and never installs'
 	@printf '%s\n' '  make test-chat   Chat API and owned local-provider protocol tests'
+	@printf '%s\n' '  make test-runs  Owned PostgreSQL + fresh Node parity (requires pinned image)' '  make test-e2e-web  Docker-free browser suite only' '  make test-e2e also runs the owned Runs browser and worker gates'
 	@printf '%s\n' '  make runs-inspect RUN_ID=<id>  Read-only stuck-Run eligibility check'
 	@printf '%s\n' '  make runs-reconcile RUN_ID=<id> EXPECTED_STATE=<state> EXPECTED_GENERATION=<n>  Exact compare-and-set recovery'
 setup:
@@ -47,19 +50,36 @@ test-evidence:
 	uv run --frozen pytest tests/evidence -q
 test-phase3-config:
 	uv run --frozen pytest tests/lab -q
+.PHONY: test-runs-classify
+test-runs-classify:
+	@printf '%s\n' 'Runs pytest, including owned PostgreSQL when available; not Runs acceptance.'
+	uv run --frozen pytest tests/runs -q
 test-runs:
-	@mkdir -p implementation-evidence
-	@id=$$(.venv/bin/python -c 'import uuid; print(uuid.uuid4().hex)'); \
-	uv run --frozen pytest tests/runs -q --junitxml=implementation-evidence/test-runs-$$id.xml
-	@printf '%s\n' 'I0 + I1 admission tests. Worker/remaining API/Node parity/Runs UI/full S02 E2E: OPEN.'
+	@set -eu; umask 077; \
+	id=$$(uv run --frozen python -B -m tools.runs_gate test); \
+	export S02_RUNS_INVOCATION="$$id"; \
+	xml="implementation-evidence/test-runs-$$id.xml"; \
+	printf 'Runs JUnit: %s\n' "$$xml"; \
+	uv run --frozen pytest tests/runs -q --junitxml="$$xml"; \
+	.venv/bin/python -B -m tools.runs_gate parity
 lint:
 	uv run --frozen ruff check src tests/api tests/chat tests/runs tests/tooling tests/evidence tests/lab tools
 	npm --prefix web run lint
 	npm --prefix web run typecheck
 build:
 	npm --prefix web run build
-test-e2e:
+.PHONY: test-e2e-web
+test-e2e-web:
 	npm --prefix web run test:e2e
+test-e2e:
+	uv run --frozen python -B -m tools.runs_gate browser
+	$(MAKE) build
+	$(MAKE) test-e2e-web
+	@set -eu; umask 077; \
+	out=$$(.venv/bin/python -B -c 'import tempfile; print(tempfile.mkdtemp(prefix="runs-ui-"))'); \
+	printf 'Runs browser evidence: %s\n' "$$out"; \
+	.venv/bin/python -B tests/runs/verify_client_wire.py --recovery-ui --layout-ui --output "$$out/client"; \
+	.venv/bin/python -B tests/runs/verify_replay_ui.py --pipeline --output "$$out/pipeline"
 
 .PHONY: phase1-local phase1-open phase1-worker
 phase1-local phase1-open phase1-worker: export PHASE1_WORKSPACE := $(WORKSPACE)

@@ -1,6 +1,8 @@
-"""A16 producer gate. Keep opt-in browser replay separate from ordinary pytest."""
+"""A16 producer gate. Bind the completed capture before launching any consumer."""
 
+import hashlib
 import json
+import os
 
 import pytest
 from offline_fixtures import application_probe
@@ -40,7 +42,11 @@ def test_fresh_offline_client_wire(owned_pg, record_property):
         assert drain["outcome"] == "CLEAN"
         for key in ("retained_operations", "source_pending", "db_pending", "disposal_unconfirmed"):
             assert drain[key] == 0
-    entries = json.loads((directory / "wire.json").read_bytes())
+    wire = (directory / "wire.json").read_bytes()
+    entries = json.loads(wire)
+    if invocation := os.environ.get("S02_RUNS_INVOCATION"):
+        record_property("runs_invocation", invocation)
+        record_property("wire_sha256", hashlib.sha256(wire).hexdigest())
     assert proof["entry_count"] == len(entries) == len({entry["label"] for entry in entries})
     # Browser geometry needs real ordered pages, including intermediate states.
     pages = {e["label"]: e for e in entries if e["context"]["kind"] == "events"}

@@ -22,5 +22,8 @@
       "@testing-library/jest-dom"
     ]
   },
-  "include": ["src", "vite.config.ts", "playwright.config.ts", "e2e"]
+  "include": [
+    "src", "vite.config.ts", "playwright.config.ts", "e2e",
+    "playwright.runs*.config.ts", "vitest.runs-parity.config.ts", "tests/runs-parity"
+  ]
 }
