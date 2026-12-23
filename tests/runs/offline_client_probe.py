@@ -230,6 +230,15 @@ def exercise(handoff, result):
             )
             return reply
 
+        def history(label, key, origin="natural"):
+            # Freeze the event page before the next transition, even when the
+            # later history has the same Run ID. The read must not change SQL.
+            baseline = snapshot(db)
+            page = capture("history-" + label, "events", 200, key=key, origin=origin)
+            rows = [raw for rid, _, raw in baseline[2] if str(rid) == key]
+            assert rows and rows == list(map(canonical, page["items"]))
+            assert snapshot(db) == baseline
+
         capture("unmigrated", "list", 503, error="RUN_DB_NOT_READY", origin="no-schema")
         absent = Path(data["socket"]) / "absent"
         assert not absent.exists()
@@ -256,6 +265,7 @@ def exercise(handoff, result):
         assert captured["digest"] == digest(captured) and captured["source_revision"] == 2
         old = capture("stale-list", "list", 200)
         assert old["items"] == [queued["run"]]
+        history("queued", run)
         before = snapshot(db)
         assert list(map(len, before)) == [1, 1, 1, 0, 1]
         assert before[0][0][3] == canonical(value) and before[0][0][5] == canonical(captured)
@@ -324,16 +334,20 @@ def exercise(handoff, result):
             capture("busy", "cancel", 429, {}, other, "RUN_BUSY", "quota-lock")
         cancelled = capture("cancelled", "cancel", 200, {}, other)
         assert cancelled["run"]["state"] == "CANCELLED"
+        history("cancelled", other)
         # These transitions use disclosed SQL setup, not claims by a live daemon.
         failed = enqueue("failure-start")
         seed(data, failed, "FAILED")
         capture("failed", "detail", 200, key=failed["run"]["id"], origin="sql-terminal")
+        history("failed", failed["run"]["id"], "sql-terminal")
         elapsed = enqueue("timeout-start")["run"]["id"]
         seed_elapsed_deadline(data, elapsed)
         capture("timed-out", "cancel", 200, {}, elapsed, origin="sql-aged")
+        history("timed-out", elapsed, "sql-aged")
         key = enqueue("before-claim")["run"]["id"]
         claim(data, key, expired=True)
         active = capture("running", "detail", 200, key=key, origin="sql-claim")
+        history("running", key, "sql-claim")
         exit_code, action = invoke_reconcile(
             data,
             "reconcile",
@@ -347,9 +361,11 @@ def exercise(handoff, result):
         assert exit_code == 0 and action["status"] == "RECONCILED"
         requeued = capture("requeued", "detail", 200, key=key, origin="sql-claim-reconciled")
         assert requeued["run"]["state"] == "QUEUED" and requeued["run"]["attempt"] == 1
+        history("requeued", key, "sql-claim-reconciled")
         pending = enqueue("before-pending")["run"]["id"]
         claim(data, pending)
         capture("pending", "cancel", 202, {}, pending, origin="sql-claim")
+        history("pending", pending, "sql-claim")
         capture("final-list", "list", 200, origin="mixed-sql-and-worker")
         final = snapshot(db)
         assert final[0][0] == before[0][0] and final[3] == after[3]

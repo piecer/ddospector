@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Activity, ShieldCheck, RefreshCw } from "lucide-react";
 import {
   Badge,
@@ -51,6 +51,7 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
   const [directId, setDirectId] = useState(""),
     [directInvalid, setDirectInvalid] = useState(false);
   const invoker = useRef<HTMLElement | null>(null);
+  const lookup = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     void c.start();
     return () => c.leave();
@@ -133,9 +134,11 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
     listState === "ready" &&
     c.store.canSubmit &&
     !c.busy;
-  function show(id: string, summary: Summary | null = null) {
+  function show(from: HTMLElement | null, id: string, summary: Summary | null = null) {
     try {
       const v = c.select(id, summary);
+      // Only a successful selection replaces the origin of the open detail.
+      invoker.current = from;
       setDirectInvalid(false);
       if (!v.detail) void c.read();
     } catch {
@@ -147,6 +150,16 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
     setPageRequest({ after: 0, reload: pageRequest.reload + 1 });
   }
   const pending = c.store.receipt;
+  const pendingFocused = useRef(false);
+  const pendingId = pending?.checkpoint?.run.id;
+  useLayoutEffect(() => {
+    // A late receipt GET may remove the focused invoker after details closed.
+    // Only replace focus lost with that button; never follow a later selection.
+    if (!pendingId && pendingFocused.current) {
+      pendingFocused.current = false;
+      if (!c.view && document.activeElement === document.body) lookup.current?.focus();
+    }
+  }, [c, pendingId]);
   return (
     <div className="page-stack operations-page runs-page">
       <PageHeader
@@ -244,8 +257,12 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
             <Button onClick={() => void c.recheck()} disabled={c.busy}>
               {t("Recheck recovery storage", "복구 저장소 다시 확인")}
             </Button>
-            {pending?.checkpoint && (
-              <Button onClick={() => show(pending.checkpoint!.run.id)}>
+            {pendingId && (
+              <Button
+                onFocus={() => { pendingFocused.current = true; }}
+                onBlur={() => { pendingFocused.current = false; }}
+                onClick={(e) => show(e.currentTarget, pendingId)}
+              >
                 {t("View pending run", "보류된 실행 보기")}
               </Button>
             )}
@@ -258,7 +275,7 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
             "Submission verified. The run may continue independently.",
             "제출을 확인했습니다. 실행은 독립적으로 계속될 수 있습니다.",
           )}{" "}
-          <Button onClick={() => show(c.createdId!)}>
+          <Button onClick={(e) => show(e.currentTarget, c.createdId!)}>
             {t("View submitted run", "제출한 실행 보기")}
           </Button>
         </Notice>
@@ -443,12 +460,15 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              show(directId);
+              // Enter in the input can name the default button as submitter.
+              const submitter = (e.nativeEvent as SubmitEvent).submitter;
+              show(document.activeElement === lookup.current ? lookup.current : submitter, directId);
             }}
             className="runs-form"
           >
             <Field label={t("Read a run by exact ID", "정확한 ID로 실행 읽기")}>
               <input
+                ref={lookup}
                 value={directId}
                 onChange={(e) => setDirectId(e.target.value)}
                 spellCheck={false}
@@ -520,10 +540,7 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
                     <td>
                       <Button
                         variant="ghost"
-                        onClick={(e) => {
-                          invoker.current = e.currentTarget;
-                          show(run.id, run);
-                        }}
+                        onClick={(e) => show(e.currentTarget, run.id, run)}
                       >
                         {run.id}
                       </Button>
@@ -592,7 +609,10 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
           locale={locale}
           onClose={() => {
             c.leave();
-            invoker.current?.focus();
+            const from = invoker.current;
+            invoker.current = null;
+            // The receipt may have cleared or the history page may have changed.
+            (from?.isConnected && !from.matches(":disabled") ? from : lookup.current)?.focus();
           }}
         />
       )}

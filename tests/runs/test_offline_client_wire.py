@@ -42,6 +42,27 @@ def test_fresh_offline_client_wire(owned_pg, record_property):
             assert drain[key] == 0
     entries = json.loads((directory / "wire.json").read_bytes())
     assert proof["entry_count"] == len(entries) == len({entry["label"] for entry in entries})
+    # Browser geometry needs real ordered pages, including intermediate states.
+    pages = {e["label"]: e for e in entries if e["context"]["kind"] == "events"}
+    assert set(pages) == {
+        "history", "history-queued", "history-cancelled", "history-failed", "history-timed-out",
+        "history-running", "history-requeued", "history-pending",
+    }
+    by_label = {e["label"]: e for e in entries}
+
+    def body(row):
+        path = directory / "producer-corpus" / row["folder"] / (row["file"] + ".body")
+        return json.loads(path.read_bytes())
+
+    for label, row in pages.items():
+        run = body(by_label["terminal" if label == "history" else label[8:]])["run"]
+        page = body(row)
+        assert row["context"]["id"] == page["run_id"] == run["id"]
+        assert page["total"] == len(page["items"]) == run["event_count"]
+        assert page["items"][0]["at"] == run["created_at"]
+        last = page["items"][-1]
+        assert last["at"] == run["updated_at"]
+        assert all(last[k] == run[k] for k in ("state", "attempt", "generation"))
     assert {
         e["label"]: e["context"]["status"] for e in entries if e["label"].startswith("sql-")
     } == {
