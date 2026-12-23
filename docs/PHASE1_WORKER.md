@@ -37,6 +37,43 @@ computation and connection cleanup. The directory must not be replaced while the
 workspace is in use; this is a single-machine cooperating-entrypoint guarantee,
 not distributed exclusion or protection against an unrelated database writer.
 
+## Error contracts by mode
+
+The [alignment proposal](S02_CONTRACT_ALIGNMENT.md) distinguishes the supported
+selected worker from the unaccepted daemon. Diagnose the transaction **before**
+deciding who can act next. An error label alone never authorizes another write.
+
+| Evidence | Selected worker after startup | Original S02 automatic requirement, not an operator procedure |
+|---|---|---|
+| Failure before a mutating COMMIT | Preserve the primary cause. Abandon this invocation; no reconnect. | No inference of a committed claim. Only transient causes qualify for bounded recovery after actual retirement. |
+| Definitive abort, including `55P03`, `40P01`, `40001`, `57014` | Keep the specific abort diagnosis even at COMMIT. Exit 75; do not publish a task failure. | Retire work and connection first. No continuation with the old token. |
+| Mutating COMMIT issued, no definitive outcome | `COMMIT_UNCERTAIN`, exit 75. Read the stored identity and history; failed readback stays unresolved. | After safe retirement and bounded reconnect, read the exact affected Run before recovery or another claim. Neither absence nor a nonterminal read restores the old token. |
+| Confirmed commit, later cleanup error | Keep the stored result authoritative. An unsafe exit is not rollback. | Never repeat a close of uncertain disposition. Pending work or an unconfirmed handle prevents reconnect. |
+| Healthy guarded no-match (`STALE_CLAIM`) | Abandon the claim and exit 75, not a retry. | A healthy settled connection can be reused. A repository error during retirement is a different branch. |
+
+The last column describes [§7.1 of the original contract](stages/S02_RUNS.md),
+not evidence that the daemon meets it. In particular:
+
+- **D1:** the [existing classifiers](../src/aiddos/runs/worker_connection.py)
+  distinguish `40003` and `08007` after a mutating COMMIT. The selected worker
+  treats both as uncertain. The daemon maps the former to `REPOSITORY_UNEXPECTED`
+  (exit 75) and the latter to `CONNECTION_FAILURE` (eligible for reconnect).
+  Only `COMMIT_UNCERTAIN` sets the pending affected-ID lookup in the
+  [coordinator](../src/aiddos/runs/worker.py). The lookup exists, but these two
+  diagnoses do not select it. This is not evidence of duplicate publication.
+- **D2:** a rollback error raised inside the stale-claim handler can reach the
+  outer exit path rather than the inner transient-error branch. This is a static
+  finding, not an observed database failure. Do not infer it from the normal
+  stale-owner test or change the automatic retry policy on that basis.
+- **D4:** `REQUEUED` does not reset the attempt. A previously attempted Run is
+  not eligible for selected execution. Another eligible Run must be explicitly
+  selected; never create a replacement to resolve uncertainty.
+
+The [selected coordinator model](../tests/runs/test_supervised_worker.py) checks
+the diagnostic and the number of connections and claims together. The
+[supervised PostgreSQL cases](../tests/runs/test_phase1_postgres.py) address
+stored state separately. Neither is full automatic-worker acceptance.
+
 ## Outcomes
 
 | Exit | Meaning |

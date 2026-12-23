@@ -2,8 +2,10 @@
 
 import asyncio
 import fcntl
+import json
 import os
 import sys
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -169,8 +171,6 @@ def test_non_success_never_claims_again(monkeypatch, coordinator_model, stopped_
 def test_claim_commit_diagnostic_never_enables_reconnect(
     monkeypatch, coordinator_model, capfd, state, selected,
 ):
-    import json
-
     run_id = "b81c0a84-4c4a-441f-a969-afd548e700d0"
 
     async def recover(owner):
@@ -194,6 +194,46 @@ def test_claim_commit_diagnostic_never_enables_reconnect(
     diagnostic = json.loads(capfd.readouterr().err)
     assert diagnostic["phase"] == "CLAIM" and diagnostic["outcome"] == "EXIT75"
     assert diagnostic["primary"] == ("COMMIT_UNCERTAIN" if selected else "REPOSITORY_UNEXPECTED")
+
+
+@pytest.mark.parametrize("state,issued,primary", [
+    ("08007", False, "CONNECTION_FAILURE"),
+    ("08007", True, "COMMIT_UNCERTAIN"),
+    ("40003", False, "REPOSITORY_UNEXPECTED"),
+    ("40003", True, "COMMIT_UNCERTAIN"),
+    ("40001", True, "SERIALIZATION_FAILURE"),
+])
+def test_selected_claim_evidence_does_not_grant_a_second_attempt(
+    monkeypatch, coordinator_model, capfd, state, issued, primary,
+):
+    # A coordinator model checks the selected exit, not the daemon or a database outcome.
+    selected = str(uuid4())
+
+    async def reject():
+        raise psycopg.errors.lookup(state)("private driver detail")
+
+    async def claim(owner, *, run_id):
+        coordinator_model.append(("claim", run_id))
+        if coordinator_model.count("connect") != 1:
+            raise RuntimeError("unexpected reconnect")
+        owner.affected = run_id
+        await owner.call(reject, commit=issued)
+
+    monkeypatch.setattr(worker.transitions, "claim", claim)
+    assert asyncio.run(worker.run(run_id=selected)) == 75
+    assert coordinator_model == ["connect", ("claim", selected)]
+    raw = capfd.readouterr().err
+    assert len(raw.encode()) <= 512 and len(raw.splitlines()) == 1
+    assert json.loads(raw) == {
+        "schema_version": 1,
+        "kind": "worker_repository_failure",
+        "phase": "CLAIM",
+        "primary": primary,
+        "rollback": "NOT_NEEDED",
+        "close": "CLOSED",
+        "work": "QUIESCENT",
+        "outcome": "EXIT75",
+    }
 
 
 def test_repository_error_exits_without_reconnect(monkeypatch, coordinator_model):
