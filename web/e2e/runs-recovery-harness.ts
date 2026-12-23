@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { build } from "vite";
-import type { Detail, Request as Intent, RunEvent } from "../src/pages/runs/types";
+import type { Detail, EventPage, Request as Intent, RunEvent } from "../src/pages/runs/types";
 import { workspaceFixture } from "../src/test/fixtures";
 import { vectors } from "./runs-client-vectors";
 import { monitor, type Fault, type Operation } from "./fixtures/runs-recovery-storage";
@@ -92,6 +92,8 @@ function events(d: Detail, data: Data) {
 }
 
 export class Recovery {
+  // A19 supplies captured pages; A17 retains its controlled timelines.
+  timeline?: (d: Detail) => EventPage;
   readonly requests: { method: string; path: string; body: string | null; status?: number; hash?: string }[] = [];
   readonly errors: string[] = [];
   readonly steps: Step[] = [];
@@ -173,10 +175,12 @@ export class Recovery {
           return await send(ok({ revision: 2, scenario_id: versions[1].id, versions, execution_enabled: false }));
         if (path === `${runs}?after=0&limit=20`) return await send(this.listError
           ? ok(this.data.body("unavailable"), 503) : ok({ schema_version: 1, after: 0,
-            limit: 20, next_after: null, through: this.list.length, total: this.list.length,
-            items: this.list.map(d => d.run) }));
+            limit: 20, next_after: this.list.length > 20 ? 20 : null,
+            through: this.list.length, total: this.list.length,
+            items: this.list.slice(0, 20).map(d => d.run) }));
         for (const d of this.observed.values()) if (path === `${detail(d)}/events?after=0&limit=16`)
-          return await send(this.eventError ? ok(this.data.body("unavailable"), 503) : ok(events(d, this.data)));
+          return await send(this.eventError ? ok(this.data.body("unavailable"), 503)
+            : ok(this.timeline ? this.timeline(d) : events(d, this.data)));
       }
       const step = this.steps.shift();
       expect([method, path]).toEqual([step?.method, step?.path]);
@@ -210,7 +214,7 @@ export class Recovery {
   }
   async ready() {
     await expect(this.page.locator("html")).toHaveAttribute("lang", this.locale);
-    await expect(this.page.locator(".runs-table tbody tr")).toHaveCount(this.list.length);
+    await expect(this.page.locator(".runs-table tbody tr")).toHaveCount(Math.min(20, this.list.length));
     await expect(this.button("Start run", "실행 시작")).toBeDisabled();
   }
   async selectVersion() {
@@ -232,7 +236,7 @@ export class Recovery {
   async fault(op: Operation, effect: Fault) {
     await this.page.evaluate(f => { window.recoveryProbe.fault = f; }, { op, effect });
   }
-  async snapshot(label: string) {
+  async snapshot(label: string, layout?: unknown) {
     const row = await this.page.evaluate(() => {
       const { value, operations, dispatches, fault, violations, deniedReads } = window.recoveryProbe;
       return { saved: value(), operations, dispatches, fault, violations, deniedReads,
@@ -240,7 +244,7 @@ export class Recovery {
         warnings: [...document.querySelectorAll(".runs-page .notice-warning")].map(n => n.textContent),
         focus: document.activeElement?.getAttribute("class"), locale: document.documentElement.lang };
     });
-    this.snapshots.push({ label, ...row });
+    this.snapshots.push({ label, ...row, layout });
     expect(row.violations).toEqual([]);
     return { ...row, changes: row.operations.filter(op => op.op !== "read") };
   }

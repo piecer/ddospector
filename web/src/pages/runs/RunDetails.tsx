@@ -23,6 +23,7 @@ export function RunDetails({
   const [events, setEvents] = useState<EventPage | null>(null),
     [eventError, setEventError] = useState(false),
     [reload, setReload] = useState(0);
+  const [cancelFocused, setCancelFocused] = useState(false);
   const id = v.id,
     count = d?.run.event_count;
   useEffect(() => {
@@ -94,8 +95,15 @@ export function RunDetails({
         </Button>
         <Button
           variant="danger"
-          onClick={() => void c.cancel()}
-          disabled={!c.canCancel}
+          // Avoid dropping focus on a poll. The guard and controller both
+          // refuse activation; once blurred, unavailable actions leave Tab order.
+          onFocus={() => setCancelFocused(true)}
+          onBlur={() => setCancelFocused(false)}
+          onClick={() => {
+            if (c.canCancel) void c.cancel();
+          }}
+          disabled={!c.canCancel && !cancelFocused}
+          aria-disabled={!c.canCancel}
         >
           {v.cancelling
             ? t("Requesting cancellation…", "취소 요청 중…")

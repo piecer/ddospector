@@ -41,7 +41,8 @@ export function vectors(root: string, directory: string) {
   assert.ok(launch.actual_exit === 0 && launch.timed_out === false && result.unowned_denied);
   assert.equal(result.client_wire.entry_count, entries.length);
   assert.equal(result.client_wire.worker_exit, 0);
-  assert.equal(entries.length, 274);
+  const timelines = ["queued", "cancelled", "failed", "timed-out", "running", "requeued", "pending"];
+  assert.equal(entries.length, 274 + timelines.length);
   for (const entry of entries) {
     assert.match(entry.folder, /^(client-wire-(api|unavailable|config)|uncertain-ack)$/);
     const corpus = join(directory, "producer-corpus", entry.folder);
@@ -71,6 +72,12 @@ export function vectors(root: string, directory: string) {
       context: entry.context, base64: raw.toString("base64") });
   }
   const body = (label: string) => JSON.parse(bodies.get(label)!.toString());
+  for (const label of timelines) {
+    const page = body("history-" + label), { run } = body(label);
+    assert.equal(page.run_id, run.id);
+    assert.equal(page.items.length, run.event_count);
+    assert.equal(page.items.at(-1).state, run.state);
+  }
   const sample = { queued: body("queued"), terminal: body("terminal"),
     other: body("other"), running: body("running"), requeued: body("requeued"),
     pending: body("pending"), stale: body("stale-list") } satisfies Sample;

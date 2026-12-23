@@ -1,6 +1,14 @@
 .runs-page {
   min-width: 0;
 }
+/* Leave room for the sticky workspace bar during native keyboard scrolling. */
+html:has(.runs-page) {
+  scroll-padding-block: 76px 12px;
+}
+/* The fixed sidebar has its own scrolling region above the safety footer. */
+.app-shell:has(.runs-page) .navigation {
+  scroll-padding-block: 8px;
+}
 .runs-page .panel,
 .runs-page .panel-body,
 .runs-page .field,
@@ -58,7 +66,7 @@
 .runs-page pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 420px;
+  max-height: min(420px, max(96px, 100dvh - 96px));
   overflow: auto;
   padding: 16px;
   background: var(--panel-raised);
@@ -90,6 +98,21 @@
 .runs-page .runs-table {
   width: 100%;
   min-width: 600px;
+  border-spacing: 0;
+  text-align: left;
+}
+.runs-page .runs-table th,
+.runs-page .runs-table td {
+  /* Reserve the entire outline inside the keyboard-scrollable history. */
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.runs-page .runs-table th {
+  color: var(--muted);
+  font-size: 12px;
+}
+.runs-page .runs-table tr:focus-within {
+  background: var(--panel-raised);
 }
 .runs-page .runs-table td {
   vertical-align: top;
@@ -99,6 +122,7 @@
 .runs-page .runs-table .button {
   text-align: left;
   white-space: normal;
+  scroll-margin-inline: 10px;
 }
 .runs-page .runs-progress {
   display: grid;
@@ -113,7 +137,7 @@
 .runs-page .runs-progress small {
   color: var(--muted);
 }
-.runs-page .runs-read-retry[aria-disabled="true"] {
+.runs-page .runs-toolbar .button[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.52;
 }

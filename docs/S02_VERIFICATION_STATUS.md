@@ -5,6 +5,46 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
+## Keyboard and layout
+
+Use the [A16 prerequisites](#client-wire-and-receipt-checks). For the dedicated
+matrix, run the following from the checkout root in a separate invocation:
+
+    # Use a new private output path outside the checkout. Add --recovery-ui for A17 too.
+    .venv/bin/python -B tests/runs/verify_client_wire.py --output "$OUT" --layout-ui
+
+The [controlled Chromium matrix](../web/e2e/runs-layout.case.ts) exercises the
+current application in English and Korean at 1440×1000, 1024×900, 390×844 and
+780×380. The producer captures ordered event pages at the matching transitions
+and compares them with PostgreSQL before moving on. The browser replays the
+captured bodies, including some original acknowledgement bodies as detail reads.
+It uses a closed test workspace, controlled list pages and a paused application
+clock. No browser mutation, new worker transition or elapsed deadline is proved
+by this replay. The [readback](../tests/runs/layout_readback.py) checks each
+case and viewport against the same invocation's capture, including the hashes
+of the detail and timeline replies, storage changes and the application bundle
+identity shared by the cases. Inspect `layout/results.json`, the case JSON
+files and the viewport captures under `layout/pw-*`.
+
+Tab travel and focus restoration are separate from [literal measurements](../web/e2e/runs-layout-checks.ts).
+The latter center noninteractive values for inspection, compare visible UUID and
+digest fragments, and use arrow keys from the start of the long objective to
+cover its rendered text. Checks include the maximum S01 record, all Run states,
+requeue, chronological events, a full history page and page changes, a stale
+detail, pending reads, receipt retirement and scrolling the complete record.
+The progress values are durable counters, not packet rates or defense results.
+
+Separately, `make test-e2e` runs the [S01 acknowledgement regression](../web/e2e/runs-library.spec.ts)
+and [Runs, Agent and Campaign checks](../web/e2e/runs-locks.ts) with the ordinary
+isolated development API. The fixture seeds local drafts, the browser saves a
+new version, and the test checks the acknowledgement against immutable history.
+The subsequent navigation is GET-only. It compares both versions on Runs,
+checks the explicit unconfigured history error and disabled controls, opens the
+Agent assignment disclosure and checks the campaign dialog and Escape return.
+The workspace and both stored versions must remain unchanged during navigation.
+This is not the PostgreSQL-backed [A18 check](#supervised-browser-pipeline), a
+screen-reader audit, authorization for LIVE execution or full-stage acceptance.
+
 ## Supervised browser pipeline
 
 The [A18 opt-in check](S02_RUNS_UI.md#a18-supervised-browser-check) uses
@@ -535,7 +575,7 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A16 | [Fresh OFFLINE HTTP, Node/Chromium replay, mutations, reload and transition checks](#client-wire-and-receipt-checks) | Repeat against the final integrated source. The frozen corpus is not regenerated; controlled callbacks are not real browser races. |
 | A17 | [Controlled EN/KO Chromium recovery, storage faults, selection, deadlines, retries and cancellation](#browser-recovery-and-observation) | Repeat on the integrated candidate. The tab's routed replies and virtual time do not prove server effects or real elapsed deadlines. |
 | A18 | [Browser submission, lost acknowledgement and replay with maximum unavailable source, queued cancellation, held receipt and supervised completion](#supervised-browser-pipeline) | Running cancellation, failure, held cleanup, SQL abort, outage and prior-data versus fresh unavailable paths still need integrated evidence. W2 remains deferred. |
-| A19 | Six locale/width combinations per branch, sampled literals, progress and timeline | Missing maximum-content and remaining states, complete keyboard reachability and combined Agent/Campaign/S01 checks on the same candidate. |
+| A19 | [EN/KO keyboard, focus, maximum S01 content, states and ordered events; separate real API library and lock checks](#keyboard-and-layout) | Repeat both checks on the integrated candidate. Controlled layout observations do not establish W2 effects or deployment readiness. |
 | A20 | Scoped review and owned cleanup evidence only | Full integrated I3/W2 review, foreign-resource sentinels, drain/disposal, canonical final-source, exact-commit and authorized active checks remain separate. |
 
 ## Historical checkpoint

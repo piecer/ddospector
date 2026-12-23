@@ -1,4 +1,4 @@
-"""Opt-in A16 replay and A17 controlled browser checks. No service is reused."""
+"""Opt-in A16 replay and A17/A19 controlled browser checks. No service is reused."""
 
 import argparse
 import hashlib
@@ -12,6 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from layout_readback import check_layout
 from phase1_probe import ROOT, h
 
 from tools.s02_web_probe import NativeChildren, node_executable
@@ -119,7 +120,7 @@ def check_recovery(output, wire, version):
     print(f"{stats['expected']} controlled Chromium recovery cases; evidence: {output}")
 
 
-def verify(output: Path, *, recovery_ui=False):
+def verify(output: Path, *, recovery_ui=False, layout_ui=False):
     if not __debug__ or Path(sys.prefix) != ROOT / ".venv":
         raise RuntimeError("Use the checkout's unoptimized .venv/bin/python")
     if os.getenv("PW_TEST_CONNECT_WS_ENDPOINT") or os.getenv("SELENIUM_REMOTE_URL"):
@@ -188,37 +189,42 @@ def verify(output: Path, *, recovery_ui=False):
     if report["version"] != version:
         raise RuntimeError("Unexpected Chromium version")
     print(f"{len(report['results'])} parser cases; evidence: {output}")
-    if recovery_ui:
-        wire = hashlib.sha256(
-            (Path(capture.attrib["value"]) / "wire.json").read_bytes()
-        ).hexdigest()
+    directory = Path(capture.attrib["value"])
+    for enabled, name in ((recovery_ui, "recovery"), (layout_ui, "layout")):
+        if not enabled:
+            continue
+        wire = hashlib.sha256((directory / "wire.json").read_bytes()).hexdigest()
         assert wire == report["input"]
-        recovery = output / "recovery"
-        recovery.mkdir(mode=0o700)
+        destination = output / name
+        destination.mkdir(mode=0o700)
         _run(
-            recovery,
+            destination,
             "browser",
             [
                 node,
                 str(web / "node_modules/@playwright/test/cli.js"),
                 "test",
                 "--config",
-                str(web / "playwright.runs-recovery.config.ts"),
+                str(web / f"playwright.runs-{name}.config.ts"),
             ],
             {
-                "A17_OUTPUT": str(recovery),
+                "A17_OUTPUT": str(destination),
                 "A16_CAPTURE": capture.attrib["value"],
                 "PLAYWRIGHT_BROWSERS_PATH": str(Path.home() / ".cache/ms-playwright"),
             },
             620,
             lambda: interrupted,
         )
-        check_recovery(recovery, wire, version)
+        if name == "recovery":
+            check_recovery(destination, wire, version)
+        else:
+            check_layout(destination, directory, wire, version)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--recovery-ui", action="store_true", help="Also run A17 in EN and KO")
+    parser.add_argument("--layout-ui", action="store_true", help="Also run A19 keyboard and layout")
     args = parser.parse_args()
-    verify(args.output, recovery_ui=args.recovery_ui)
+    verify(args.output, recovery_ui=args.recovery_ui, layout_ui=args.layout_ui)

@@ -69,6 +69,29 @@ before selecting the retained ID. No new submission or original-intent claim
 is needed. See the [SQL and browser checks](S02_VERIFICATION_STATUS.md#supervised-browser-pipeline)
 for the evidence files, consumer-only controls and remaining scope.
 
+## A19: using the keyboard
+
+Use Tab and Shift+Tab to move between the controls. Focus the retained Runs
+table and use the horizontal arrow keys to see the remaining columns on a
+narrow screen. Activate an ID with Enter. **Close details** stops observation,
+not the Run. It returns focus to the row, submission link, lookup button or ID
+field that opened the detail. If that control is gone, focus returns to the
+exact-ID field. If a pending button disappears **after** closing, the same
+fallback applies only while focus is still there. Moving to another control
+or selecting another Run takes precedence. An invalid lookup does not replace
+the open detail's invoker. A focused Cancel button stays in place during a
+poll, but neither Enter nor Space can send a cancellation until it is eligible.
+
+Expand **Captured scenario and declared limits** to inspect the frozen values.
+The **Complete verified record (JSON)** disclosure is separate. Tab into the
+record and use Ctrl+Home and Ctrl+End to reach its first and last lines. A
+successful preparation has no measured defense verdict. A cancellation request
+is not a completed cancellation. If the detail becomes stale, use the explicit
+read retry; changing the language does not cancel anything.
+
+For the keyboard matrix and the separate S01 acknowledgement and locked-action
+checks, see [Keyboard and layout](S02_VERIFICATION_STATUS.md#keyboard-and-layout).
+
 ## M1-5: read-only history after operator recovery
 
 The browser opens the shipped `/runs` route **after** the M1-4 worker and
