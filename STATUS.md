@@ -359,9 +359,15 @@ Node와 Chromium에서 새 HTTP 응답, 변조 대조군, 기존 고정 자료�
 
 [전용 한·영 Chromium 시험](docs/S02_VERIFICATION_STATUS.md#keyboard-and-layout)에서 8,192바이트 시나리오와 실행 상태별 이벤트를 표시하고 긴 ID·다이제스트·원문, 이력 페이지 이동, 응답 대기 중 닫기와 재조회 실패를 확인했다. 별도 로컬 API 시험에서는 S01 변경의 저장 확인과 두 버전의 이력을 대조하고 Runs·Agent·Campaign의 실행 잠금을 확인했다. 실제 방어 효과나 운영 준비 상태를 평가한 것은 아니다.
 
+## S02 A20 · 로컬 자원 회수와 API 종료 (2026-12-23)
+
+[로컬 종료 시험](docs/S02_VERIFICATION_STATUS.md#local-release-checks)에서 이름과 라벨이 같은 자원도 생성 기록이 없으면 인수하지 않았다. 별도 시험용 소켓에는 연결이 들어오지 않았다. 격리 DB 쓰기와 재조회 후 의도적으로 실패시켜 원래 오류가 보존되고, 해당 컨테이너와 볼륨만 회수되는지 확인했다.
+
+정상 API 종료와 미완료 종료를 구분했다. 원본 읽기·드라이버 반환·연결 종료를 지연하고 한 연결의 닫기 결과를 미확인으로 남기면, 공유 유예 시간 뒤 API가 `INCOMPLETE`를 기록하고 새 실행과 조회를 거절했다. 지연을 해제하거나 시험 프로세스가 끝나도 이 기록을 `CLEAN`으로 바꾸지 않는다.
+
 ## 다음
 
-1. [S02 잔여 검증](docs/S02_VERIFICATION_STATUS.md#s02-closure-order): A20에서 로컬 검증 환경의 자원 소유권, 충돌·실패 시 회수와 종료 기록을 대조하고 미충족 조건을 구분한다. 자동 재시도·다중 워커 등 W2와 별도 운영 승인이 필요한 시험은 계속 보류한다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+1. [S02 미충족 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward): 로컬 검증과 전체 수용은 별개다. W2 자동 복구·다중 워커 시험과 운영 검증은 계속 보류한다. 같은 최종 소스의 통합 검증과 별도 승인된 운영 전제까지 충족해야 S02를 수용할 수 있다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
