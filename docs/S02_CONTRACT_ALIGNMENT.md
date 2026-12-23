@@ -45,6 +45,58 @@
 [오프라인 준비 결과](../src/aiddos/runs/offline.py)는 성공해도 `NOT_EVALUATED`이고
 `defense_verdict`와 `measurements`는 `null`이다. 증거 요구 목록은 수집 결과가 아니다.
 
+## 경로별 호환성 판정
+
+### D3 — OFFLINE 거절과 공유 앱의 권한을 분리한다
+
+아래는 Host·Origin 등 공통 전송 경계를 통과한 요청 기준이다. 프로세스에서
+기능 경로가 열렸다는 사실은 사용자 인증이나 개별 요청 승인이 아니다.
+
+| 대상 | 실제 거절·허용 경계 | 원본과의 관계 |
+|---|---|---|
+| `POST /api/v1/offline-runs` | 전송 오류를 먼저 거절한다. LIVE를 포함한 잘못된 입력은 422, 규격에 맞는 LIVE는 409 `LIVE_NOT_AVAILABLE`이다. 두 경우 모두 Runs 점유·DB·S01 읽기 전에 끝난다. | 이 경로에서는 권한과 무관하게 LIVE를 실행하지 않는다. |
+| `POST /api/v1/runs` | 닫힌 상태는 빈 본문·잘못된 JSON도 읽기 전에 409다. 공유 앱은 별도 운영 권한이 있을 때 후속 검증으로 보낼 수 있다. | 원본의 **무조건 거절**과 다르다. |
+| `POST /api/v1/ai-settings/test`, `POST /api/v1/ai-settings/models` | 닫힌 상태는 본문 전 409 `AI_CONNECTION_NOT_AVAILABLE`이다. 프로세스 권한과 저장 프로필을 쓰는 별도 경로다. | OFFLINE 등록의 선행 조건이 아니다. 추론·Chat의 권한까지 이 표로 일반화하지 않는다. |
+| `POST /api/v1/agent/execute` | 409 `AGENT_EXECUTION_NOT_AVAILABLE`이다. | 미리보기나 캠페인 초안이 실행 승인이 되지 않는다. |
+
+[요청 경계](../src/aiddos/api/boundary.py)와 [라우터](../src/aiddos/api/runs.py)를
+[ASGI 회귀 시험](../tests/api/test_boundary.py)에서 비교한다. 닫힌 경우와 잘못된
+권한 값만 사용한다. 권한이 있는 프로세스에서의 외부 효과를 검증하지 않는다.
+캠페인의 [별도 화면 이동](../web/src/pages/operations/CampaignsPage.tsx)은
+실행 요청이 아니다. `workspace.runs`와 초안의 `execution_enabled`를 OFFLINE
+저장 상태나 권한으로 해석하지 않는다.
+
+기존 `LIVE_NOT_AVAILABLE`은 상태와 코드는 같지만 S01의
+`LIVE execution is unavailable in this draft workspace.`에서 현행
+`LIVE execution requires the operator runtime authority.`로 바뀌었다.
+[Web의 정확한 문구 비교](../web/src/pages/runs/client-contract.test.ts)는 전자를
+거절한다. 서버만 과거 문구로 바꾸거나 두 문구를 무조건 허용하지 않는다.
+서비스 전체의 상시 거절을 유지할지, OFFLINE 등록의 상시 거절과 별도 기능의
+기본 거절로 구분할지 결정이 필요하다. 후자를 제안하되 승인 전에는 §1·4의
+차이를 남긴다.
+
+### D5 — 객체 생성과 읽기 효과는 다른 검사다
+
+§2는 `ticket=None`인 읽기 전용 객체를 명시한다. 그러나 [앱 생성 경로](../src/aiddos/api/app.py)는
+S01 객체를 Runs에 주입한다. `runs_router`는 주입이 없을 때만 별도 객체를
+만든다. 같은 저장 경로의 객체는 [조정자와 잠금](../src/aiddos/api/scenario_store.py)을
+공유하므로 객체를 하나 더 만드는 것만으로 격리되었다고 볼 수 없다.
+
+필수 관찰은 `CLEAN`의 저장 자격, `PREPARED`의 쓰기 격리, `READY`의 티켓을
+유지하면서 유효한 과거 버전을 읽는 것이다. 기존 [보존 시험](../tests/runs/test_offline_preservation.py)은
+성공·거절·취소·지연된 정리 전후 원본과 이력, 보류 파일, 잠금, 티켓, 별도 파일을
+대조한다. 별도 객체가 반드시 필요한지, 관찰 가능한 읽기 전용 보존으로 충분한지는
+별도 판정이다. 확인을 위해 사용자 파일을 복구하거나 티켓을 소비하지 않는다.
+
+### D6 — 이름 변경은 권한이나 저장 형식의 변경이 아니다
+
+[설정 이름 규칙](NAMING.md)에 따라 `DDOSPECTOR_RUN_DB_SOCKET`이 존재하면 빈 값도
+우선하고, 없을 때만 `AIDDOS_RUN_DB_SOCKET`을 읽는다. 임의의 다른 DB로 대체하지
+않는다. OFFLINE 요청의 1,024바이트 한도는 유지된다. 공통 256 KiB 기본값을
+Chat 등 별도 한도가 있는 경로의 상한으로 쓰지 않는다. `ddospector` 공개
+진입점과 `aiddos` 구현은 같은 코드 경로다. 경로별 검증에는 예정 파일명이
+아니라 실제로 로드한 모듈과 [현재 검증 명령](S02_VERIFICATION_STATUS.md#canonical-local-gates)을 쓴다.
+
 ## 결정 절차
 
 원본대로 구현하는 방안과 후속 범위를 명시적으로 분리하는 방안 중 어느 쪽을

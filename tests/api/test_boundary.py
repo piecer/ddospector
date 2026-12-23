@@ -245,6 +245,56 @@ def asgi_request(app, chunks, headers, delay=0, path="/api/v1/targets", method="
     return messages, reads
 
 
+@pytest.mark.parametrize("flag", [None, "0", " 1"])
+def test_s02_closed_route_order_and_source_isolation(state_path, monkeypatch, flag):
+    """A refusal is not an OFFLINE admission or a request to open S01 history."""
+    from aiddos.api import ai_probe, live_api, runs
+    from aiddos.api.scenario_store import ScenarioStore
+    from aiddos.api.store import DraftStore
+
+    for name in ("DDOSPECTOR_LIVE_OUTBOUND", "DDOSPECTOR_AI_OUTBOUND"):
+        monkeypatch.delenv(name, raising=False)
+    for suffix in ("RUN_DB_SOCKET", "SCENARIO_RECOVERY_TICKET"):
+        for prefix in ("DDOSPECTOR", "AIDDOS"):
+            monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
+    app = create_app(state_path=state_path)
+    # Exercise the request boundary, not the separate startup checks.
+    if flag is not None:
+        for name in ("DDOSPECTOR_LIVE_OUTBOUND", "DDOSPECTOR_AI_OUTBOUND"):
+            monkeypatch.setenv(name, flag)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("rejected request reached a store, admission or outbound handler")
+
+    monkeypatch.setattr(DraftStore, "_read", forbidden)
+    monkeypatch.setattr(DraftStore, "_write", forbidden)
+    monkeypatch.setattr(ScenarioStore, "history", forbidden)
+    monkeypatch.setattr(runs, "manager", forbidden)
+    monkeypatch.setattr(ai_probe, "handle", forbidden)
+    monkeypatch.setattr(live_api, "execute", forbidden)
+    live = {
+        "request_id": str(uuid4()), "mode": "LIVE", "scenario_id": str(uuid4()),
+        "scenario_version": 1, "scenario_digest": "a" * 64,
+    }
+    disabled = "LIVE execution requires the operator runtime authority."
+    ai = "AI connection tests and model discovery are unavailable in this draft workspace."
+    agent = "Agent execution is unavailable; preview is not inference."
+    for path, body, reads, status, code, message in [
+        ("runs", b"", 0, 409, "LIVE_NOT_AVAILABLE", disabled),
+        ("runs", b"{", 0, 409, "LIVE_NOT_AVAILABLE", disabled),
+        ("ai-settings/test", b"{", 0, 409, "AI_CONNECTION_NOT_AVAILABLE", ai),
+        ("ai-settings/models", b"{", 0, 409, "AI_CONNECTION_NOT_AVAILABLE", ai),
+        ("agent/execute", b"{", 0, 409, "AGENT_EXECUTION_NOT_AVAILABLE", agent),
+        ("offline-runs", b'{"mode":"LIVE"}', 1, 422, "VALIDATION_ERROR", "Invalid request data."),
+        ("offline-runs", json.dumps(live).encode(), 1, 409, "LIVE_NOT_AVAILABLE", disabled),
+    ]:
+        messages, received = asgi_request(app, [body], [], path="/api/v1/" + path)
+        assert (received, messages[0]["status"]) == (reads, status), path
+        payload = b"".join(m.get("body", b"") for m in messages)
+        assert json.loads(payload) == {"code": code, "message": message}, path
+    assert not list(state_path.parent.iterdir())
+
+
 @pytest.mark.parametrize(
     "path,code",
     [
