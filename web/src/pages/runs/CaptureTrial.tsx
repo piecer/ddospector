@@ -9,10 +9,18 @@ import type { Side } from "../evidence/types";
 import { captureLimit, validRange, type Comparison } from "./capture";
 import TrialWorker from "./capture.worker?worker&inline";
 import type { TrialInput, TrialOutput } from "./capture.worker";
+import { channels, csvLimit, headers, type Channel, type Observations } from "./telemetry";
+import {
+  logError,
+  newOptions,
+  ObservationFields,
+  ObservationReport,
+  selectedLimits,
+} from "./TrialObservations";
 import "./capture.css";
 
 type Source = NonNullable<Comparison["sample_id"]> | "files";
-type Entry = Comparison & { compared_at: string };
+type Entry = Comparison & { compared_at: string; observations?: Observations };
 const sides = ["ingress", "egress"] as const;
 const percent = (r: Comparison) =>
   r.match_basis_points === null ? "—" : `${(r.match_basis_points / 100).toFixed(2)}%`;
@@ -25,6 +33,8 @@ function initialLanguage(): Locale {
 
 function failureText(code: string, locale: Locale) {
   const t = (en: string, ko: string) => choose(locale, en, ko);
+  const reason = logError(code, t);
+  if (reason) return reason;
   const [side, issue] = code.split(":");
   const prefix =
     side === "ingress"
@@ -96,6 +106,13 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
   const t = (en: string, ko: string) => choose(locale, en, ko);
   const [source, setSource] = useState<Source>("complete");
   const [files, setFiles] = useState<Partial<Record<Side, File>>>({});
+  const [options, setOptions] = useState(newOptions);
+  const [pairEpoch, setPairEpoch] = useState(0);
+  const limits = selectedLimits(options);
+  const missing = options.enabled && source === "files" && !channels.some((k) => options.files[k]);
+  const blocked =
+    options.enabled &&
+    (!limits || missing || channels.some((k) => (options.files[k]?.size ?? 0) > csvLimit));
   const [low, setLow] = useState("95"),
     [high, setHigh] = useState("100");
   const [recent, setRecent] = useState<Entry[]>([]);
@@ -140,17 +157,41 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
     release.current?.();
     setRecent([]);
     setFiles({});
+    setOptions(newOptions());
     setSource("complete");
     setLow("95");
     setHigh("100");
   }
-  function save(entry: Entry) {
+  function template(channel: Channel) {
     try {
       release.current?.();
       release.current = download(
-        JSON.stringify(entry, null, 2),
+        headers[channel] + "\r\n",
+        "text/csv;charset=utf-8",
+        `${channel}.csv`,
+      );
+    } catch {
+      setError("DOWNLOAD");
+    }
+  }
+  function save(entry: Entry) {
+    try {
+      release.current?.();
+      const { observations, compared_at, ...capture } = entry;
+      const document = observations
+        ? {
+            kind: "local_trial_report_v1",
+            compared_at,
+            capture,
+            observations,
+            scenario_evaluation: "NOT_EVALUATED",
+            defense_verdict: null,
+          }
+        : entry;
+      release.current = download(
+        JSON.stringify(document, null, 2),
         "application/json",
-        `capture-comparison-${entry.compared_at.replace(/[:.]/g, "-")}.json`,
+        `${observations ? "trial-report" : "capture-comparison"}-${compared_at.replace(/[:.]/g, "-")}.json`,
       );
       if (error === "DOWNLOAD") setError("");
     } catch {
@@ -158,7 +199,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
     }
   }
   async function run() {
-    if (active.current || !ready || oversize) return;
+    if (active.current || !ready || oversize || blocked || !limits) return;
     const owner = new AbortController();
     active.current = owner;
     setError("");
@@ -179,7 +220,11 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
       invalidate();
       if ("error" in output) setError(output.error);
       else {
-        const entry = { ...output.report, compared_at: new Date().toISOString() };
+        const entry = {
+          ...output.report,
+          observations: output.observations,
+          compared_at: new Date().toISOString(),
+        };
         setReport(entry);
         setRecent((prev) => [entry, ...prev.slice(0, 4)]);
       }
@@ -194,7 +239,10 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
       worker = new TrialWorker();
       worker.onmessage = (event: MessageEvent<TrialOutput>) => finish(event.data);
       worker.onerror = worker.onmessageerror = () => finish({ error: "READ" });
-      worker.postMessage({ files: { ingress, egress }, range } satisfies TrialInput);
+      const extra = options.enabled
+        ? { limits, source: source === "files" ? options.files : ("example" as const) }
+        : undefined;
+      worker.postMessage({ files: { ingress, egress }, range, extra } satisfies TrialInput);
     } catch {
       finish({ error: loadingSample ? "SAMPLE" : "READ" });
     }
@@ -229,6 +277,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
                 onChange={(e) => {
                   invalidate();
                   setFiles({});
+                  setOptions({ ...options, files: {} });
                   setSource(e.target.value as Source);
                 }}
               >
@@ -255,6 +304,8 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         invalidate();
+                        setOptions({ ...options, files: {} });
+                        setPairEpoch((value) => value + 1);
                         setFiles((prev) => ({ ...prev, [side]: file }));
                       }}
                     />
@@ -300,6 +351,20 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
                 )}
               </Notice>
             )}
+            <ObservationFields
+              key={`${source}-${pairEpoch}`}
+              local={source === "files"}
+              value={options}
+              t={t}
+              template={template}
+              change={(value) => {
+                invalidate();
+                setOptions(value);
+              }}
+            />
+            {missing && (
+              <Notice>{t("Select at least one CSV file.", "CSV를 하나 이상 선택하세요.")}</Notice>
+            )}
             {(oversize || error) && (
               <Notice tone="danger">
                 {failureText(oversize ? `${oversize}:LIMIT` : error, locale)}
@@ -323,6 +388,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
                   type="submit"
                   disabled={
                     !ready ||
+                    blocked ||
                     !!oversize ||
                     (source === "files" && (!files.ingress || !files.egress))
                   }
@@ -339,7 +405,17 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
           className="panel capture-output"
           aria-label={report ? t("Comparison report", "비교 보고서") : undefined}
         >
-          <h2>{t("3 · Comparison report", "3 · 비교 보고서")}</h2>
+          <h2>
+            {report?.observations
+              ? t("DDoSpector · Combined trial report", "DDoSpector · 시험 종합 보고서")
+              : t("3 · Comparison report", "3 · 비교 보고서")}
+          </h2>
+          {report?.observations && (
+            <p>
+              {t("Generated", "작성 시각")} ·{" "}
+              <time dateTime={report.compared_at}>{report.compared_at}</time>
+            </p>
+          )}
           <div role="status">
             {busy ? (
               t("Reading the pair…", "자료 비교 중…")
@@ -414,6 +490,9 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
                   )}
                 </Notice>
               )}
+              {report.observations && (
+                <ObservationReport data={report.observations} locale={locale} />
+              )}
               <div className="capture-sides">
                 {sides.map((side) => {
                   const s = report[side];
@@ -441,17 +520,24 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
                   );
                 })}
               </div>
-              <Button onClick={() => save(report)}>
-                <ArrowDownToLine size={15} aria-hidden="true" />
-                {t("Download JSON", "JSON 내려받기")}
-              </Button>
+              <div className="button-row">
+                <Button onClick={() => save(report)}>
+                  <ArrowDownToLine size={15} aria-hidden="true" />
+                  {t("Download JSON", "JSON 내려받기")}
+                </Button>
+                {report.observations && (
+                  <Button onClick={() => window.print()}>
+                    {t("Print / Save PDF", "인쇄 / PDF 저장")}
+                  </Button>
+                )}
+              </div>
             </>
           )}
           <p className="capture-note">
             <ShieldCheck size={15} aria-hidden="true" />{" "}
             {t(
-              "Only the observed record ratio is compared. Missing records do not prove drops, service availability or defense effectiveness.",
-              "관측 기록의 일치율만 비교합니다. 기록 누락은 패킷 차단이나 서비스 가용성, 방어 성공의 증거가 아닙니다.",
+              "The PCAP comparison covers observed record matches only. Missing records do not prove drops, service availability or defense effectiveness.",
+              "PCAP 비교는 관측 기록의 일치율에 한정됩니다. 기록 누락은 패킷 차단이나 서비스 가용성, 방어 성공의 증거가 아닙니다.",
             )}
           </p>
         </section>
@@ -468,6 +554,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
             {recent.map((entry) => (
               <li key={entry.compared_at}>
                 <span>
+                  {entry.observations ? t("Combined · ", "종합 · ") : ""}
                   {entry.sample_id
                     ? sourceNames[entry.sample_id]
                     : `${entry.ingress.sha256.slice(0, 8)} → ${entry.egress.sha256.slice(0, 8)}`}{" "}

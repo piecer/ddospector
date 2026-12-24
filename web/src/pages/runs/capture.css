@@ -108,6 +108,108 @@
 .capture-note svg {
   vertical-align: text-bottom;
 }
+.trial-option,
+.trial-observations {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 16px;
+  border-block: 1px solid var(--border);
+}
+.trial-option .trial-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-weight: 650;
+}
+.capture-trial .trial-toggle input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.trial-template {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.trial-option .capture-range {
+  margin-top: 12px;
+}
+.trial-metric {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  grid-template-columns: minmax(0, 1fr) minmax(90px, auto) auto;
+  border-bottom: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.trial-metric small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+.capture-trial .trial-metric dt {
+  color: var(--text);
+}
+.trial-metric dd {
+  text-align: right;
+  font-weight: 600;
+}
+.trial-template code,
+.trial-metric .badge {
+  font-size: 13px;
+  white-space: normal;
+}
+.trial-observations time,
+.capture-output time {
+  white-space: normal;
+  display: inline-block;
+}
+@media (max-width: 540px) {
+  .trial-metric {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .trial-metric dd:last-child {
+    grid-column: 1/-1;
+    text-align: left;
+  }
+}
+@media print {
+  .capture-trial > :not(.capture-layout),
+  .capture-layout > :not(.capture-output),
+  .capture-output .button-row,
+  .capture-output details {
+    display: none;
+  }
+  .capture-trial,
+  .capture-layout,
+  .capture-output {
+    display: block;
+    padding: 0;
+  }
+  .capture-trial .capture-output :is(p, span, strong, dt, dd, time, small, h3, h2, div, .badge) {
+    color: #151515;
+    background: white;
+  }
+  .capture-trial .capture-output .trial-metric dt {
+    color: #151515;
+  }
+  .capture-trial .capture-output {
+    background: white;
+    color: #151515;
+    border: none;
+  }
+  .capture-output > * {
+    margin-bottom: 10px;
+  }
+  .trial-metric,
+  .capture-sides > div {
+    break-inside: avoid;
+  }
+}
 @media (max-width: 800px) {
   .capture-layout {
     grid-template-columns: minmax(0, 1fr);

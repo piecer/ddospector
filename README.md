@@ -33,6 +33,14 @@ The range comparison concerns observed bytes only, not packet loss, replay,
 service health or defense success. It neither publishes evidence nor starts a
 Run. [Formats, limits and report interpretation (한국어)](docs/UI_GUIDE_KO.md#pcap).
 
+Enable **Combined report** to include normalized device events, service probes
+and CPU/memory CSVs. Bundled examples and user files are separate. For **My
+files**, choose the PCAP pair first, then attach at least one CSV. Download
+blank headers in the form. The page aligns observations to the ingress time
+window, reports missing inputs separately and compares observed values with
+editable limits. Export the combined JSON or print the current report to PDF.
+This is a local, unverified observation summary, not a stored Evidence result.
+
 ## Phase 1: supervised OFFLINE trial
 
 The approved first milestone is implemented and verified: a human-supervised
