@@ -1,0 +1,155 @@
+.project-desk,
+.project-desk fieldset {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-desk fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.project-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+.project-desk .button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.project-desk :is(.project-history, .project-review, .project-review section, .project-item) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.project-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 12px;
+}
+.project-desk h4 {
+  margin: 8px 0;
+}
+.project-criteria {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.project-criteria span {
+  color: var(--text);
+  background: var(--panel-raised);
+  border-radius: 5px;
+  padding: 6px 9px;
+  font-size: 13px;
+}
+.capture-output .button-row p {
+  min-width: 0;
+}
+.project-desk pre {
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow: auto;
+  word-break: break-all;
+}
+.project-metrics > div {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1.6fr 1fr 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.project-metrics .badge {
+  justify-self: start;
+  white-space: normal;
+}
+.project-metrics .metric-headers {
+  font-weight: 600;
+  background: var(--panel-raised);
+}
+.project-metrics > div > :nth-child(3) {
+  text-align: right;
+  padding-right: 8px;
+}
+.project-desk :is(p, h3, h4) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.project-item {
+  padding-block: 12px;
+  border-top: 1px solid var(--border);
+}
+.change-IMPROVED {
+  color: var(--accent);
+}
+.change-WORSENED {
+  color: var(--danger);
+}
+.project-history {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.project-desk.previewing > :not(.project-review),
+.capture-trial:has(.previewing) > :not(.project-desk) {
+  display: none;
+}
+@media (max-width: 660px) {
+  .project-fields,
+  .project-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .project-metrics > div {
+    grid-template-columns: 1fr 1fr;
+  }
+  .project-metrics .metric-headers {
+    display: none;
+  }
+  .project-metrics > div > :nth-child(3) {
+    text-align: left;
+  }
+  .project-metrics > div > span:first-of-type {
+    text-align: right;
+  }
+  .project-metrics > div > span:nth-child(3) {
+    grid-column: 1/-1;
+  }
+}
+@media print {
+  .capture-trial:has(.previewing) .project-desk.previewing {
+    display: block;
+    padding: 0;
+    border: none;
+  }
+  .project-desk.previewing .project-review .button-row {
+    display: none;
+  }
+  .project-desk.previewing,
+  .project-desk.previewing .project-review * {
+    background: white;
+    color: #111;
+  }
+  .project-desk.previewing :is(.project-review, .project-review section, .project-item) {
+    display: block;
+  }
+  .project-item {
+    break-inside: avoid;
+  }
+  .project-desk.previewing .project-metrics .metric-headers {
+    background: #eee;
+    display: grid;
+  }
+  .project-review h3 {
+    margin-top: 18px;
+    break-after: avoid;
+  }
+  .project-metrics > div {
+    font-size: 12px;
+    grid-template-columns: 1.2fr 1fr 1.6fr 1fr 1fr;
+  }
+}

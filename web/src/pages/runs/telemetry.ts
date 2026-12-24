@@ -127,7 +127,15 @@ function mean(values: number[]) {
   return values.length ? Math.floor(values.reduce((sum, n) => sum + n, 0) / values.length) : null;
 }
 
-export async function collect(capture: Comparison, limits: Limits, source: Sources | "example") {
+type WindowBasis = {
+  sample_id: Comparison["sample_id"];
+  ingress: Pick<
+    Comparison["ingress"],
+    "timestamps_ordered" | "comparable" | "first_timestamp_ns" | "last_timestamp_ns"
+  >;
+};
+
+export async function collect(capture: WindowBasis, limits: Limits, source: Sources | "example") {
   if (!validLimits(limits)) throw Error("logs:LIMITS");
   const { ingress } = capture;
   if (

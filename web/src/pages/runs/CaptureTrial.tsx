@@ -18,6 +18,8 @@ import {
   selectedLimits,
 } from "./TrialObservations";
 import "./capture.css";
+import { ProjectDesk } from "./ProjectDesk";
+import type { Settings } from "./project";
 
 type Source = NonNullable<Comparison["sample_id"]> | "files";
 type Entry = Comparison & { compared_at: string; observations?: Observations };
@@ -119,6 +121,9 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
   const [report, setReport] = useState<Entry>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectActions, setProjectActions] = useState<HTMLDivElement | null>(null);
+  const inputSource = useRef<HTMLSelectElement>(null);
   const active = useRef<AbortController | null>(null);
   const release = useRef<(() => void) | null>(null);
   const range = { minimum: Number(low), maximum: Number(high) };
@@ -162,6 +167,19 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
     setLow("95");
     setHigh("100");
   }
+  function applySettings(settings: Settings, clearFiles: boolean) {
+    invalidate();
+    setLow(String(settings.range.minimum));
+    setHigh(String(settings.range.maximum));
+    const next = newOptions();
+    if (settings.limits) {
+      next.enabled = true;
+      if (!clearFiles) next.files = options.files;
+      for (const k of Object.keys(next.limits) as (keyof typeof next.limits)[])
+        next.limits[k] = String(settings.limits[k]);
+    }
+    setOptions(next);
+  }
   function template(channel: Channel) {
     try {
       release.current?.();
@@ -199,7 +217,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
     }
   }
   async function run() {
-    if (active.current || !ready || oversize || blocked || !limits) return;
+    if (projectBusy || active.current || !ready || oversize || blocked || !limits) return;
     const owner = new AbortController();
     active.current = owner;
     setError("");
@@ -254,8 +272,8 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
         eyebrow="DDoSpector / OFFLINE"
         title={title}
         description={t(
-          "Compare packet records from two observation points. No upload, database or device connection.",
-          "두 관측 지점의 패킷 기록을 브라우저에서 비교합니다. 업로드, DB, 장비 접속이 없습니다.",
+          "Compare two captures locally. Save projects in this browser or to a file. No upload or device connection.",
+          "두 지점의 캡처를 비교하고 시험 프로젝트를 브라우저나 파일에 저장합니다. 업로드나 장비 접속은 없습니다.",
         )}
         actions={
           <Button onClick={() => setLocale(locale === "en" ? "ko" : "en")}>
@@ -263,7 +281,21 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
           </Button>
         }
       />
-      <div className="capture-layout">
+      <ProjectDesk
+        t={t}
+        comparing={busy}
+        reset={clear}
+        hold={setProjectBusy}
+        apply={applySettings}
+        entry={report}
+        actions={projectActions}
+        jump={() => {
+          inputSource.current?.scrollIntoView({ block: "center" });
+          inputSource.current?.focus();
+        }}
+        settings={ready && limits ? { range, limits: options.enabled ? limits : null } : null}
+      />
+      <div className="capture-layout" inert={projectBusy}>
         <Panel title={t("1 · Choose a pair", "1 · 자료 선택")}>
           <form
             onSubmit={(event) => {
@@ -273,6 +305,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
           >
             <Field label={t("Input source", "입력 자료")}>
               <select
+                ref={inputSource}
                 value={source}
                 onChange={(e) => {
                   invalidate();
@@ -520,7 +553,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
                   );
                 })}
               </div>
-              <div className="button-row">
+              <div className="button-row" ref={setProjectActions}>
                 <Button onClick={() => save(report)}>
                   <ArrowDownToLine size={15} aria-hidden="true" />
                   {t("Download JSON", "JSON 내려받기")}
