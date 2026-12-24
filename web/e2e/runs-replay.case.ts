@@ -51,14 +51,22 @@ test("lost creation response, reload and receipt-bound recovery", async ({
   const listUrl = `${origin}${runs}?after=0&limit=20`;
   const listResponses = new Set<Request>();
   const delivered = new Map<Request, number>();
+  const postRequests: Request[] = [];
+  const ended = new Map<Request, string | null>();
   const retired: { url: string; status: number }[] = [];
   let listAborts = 0;
   page.on("pageerror", e => errors.push(e.name));
   page.on("response", r => {
     if (r.url() === listUrl && r.status() === 200) listResponses.add(r.request());
-    if (r.url().startsWith(origin + runs + "/")) delivered.set(r.request(), r.status());
+    if (r.url().startsWith(origin + runs + "/") || r.url() === origin + runs)
+      delivered.set(r.request(), r.status());
+  });
+  page.on("requestfinished", r => {
+    if (r.method() === "POST" && r.url() === origin + runs) ended.set(r, null);
   });
   page.on("requestfailed", r => {
+    if (r.method() === "POST" && r.url() === origin + runs)
+      ended.set(r, r.failure()?.errorText ?? "unknown");
     // A list stream can be retired after its 200 headers. It is not a recovery read.
     if (r.method() === "GET" && listResponses.has(r) && r.failure()?.errorText === "net::ERR_ABORTED") {
       listAborts++;
@@ -66,6 +74,11 @@ test("lost creation response, reload and receipt-bound recovery", async ({
         (r.url() === origin + lookup || r.url() === origin + runPath)) {
       // Require the actual fetch clone and UI settlement below, not just headers.
       retired.push({ url: r.url(), status: delivered.get(r)! });
+    } else if (!direct && explicit && r === postRequests[1] && delivered.get(r) === 200 &&
+        ended.get(r) === "net::ERR_ABORTED") {
+      // Only the explicit replay can retire after its 200. Its browser bytes,
+      // original acknowledgement, checkpoint and follow-up GET must all agree.
+      retired.push({ url: r.url(), status: 200 });
     } else if (r.url().startsWith(origin + runs)) {
       failures.push(r.method() + " " + r.url().slice(origin.length));
     }
@@ -88,7 +101,8 @@ test("lost creation response, reload and receipt-bound recovery", async ({
         reads.push({ path, saved: sessionStorage.getItem(key) });
       }
       const response = await send.call(window, input, options);
-      if (path.startsWith(prefix) && options?.method === "GET") {
+      if ((path.startsWith(prefix) && options?.method === "GET") ||
+          (path === prefix.slice(0, -1) && options?.method === "POST")) {
         const data = Array.from(new Uint8Array(await response.clone().arrayBuffer()));
         bodies.push({ url: response.url, status: response.status, data });
       }
@@ -105,6 +119,7 @@ test("lost creation response, reload and receipt-bound recovery", async ({
         const headers = { ...req.headers(), "x-a04-owner": owner };
         const raw = req.postDataBuffer()!;
         posts.push(raw);
+        postRequests.push(req);
         const text = await receipt();
         const held = await parseReceipt(text!);
         expect(held.checkpoint).toBeNull();
@@ -220,17 +235,29 @@ test("lost creation response, reload and receipt-bound recovery", async ({
     expect(await receipt()).toBeNull();
     expect(sequence).toEqual(["lost-post", readFirst ? "lookup-404" : "lookup-200",
       ...(direct ? [] : ["explicit-replay", "detail-200"])]);
+    expect(postRequests).toHaveLength(direct ? 1 : 2);
+    await expect.poll(() => postRequests.every(r => ended.has(r))).toBe(true);
+    expect(ended.size).toBe(postRequests.length);
+    expect(ended.get(postRequests[0])).toBe("net::ERR_FAILED");
+    expect(delivered.has(postRequests[0])).toBe(false);
+    if (!direct) {
+      expect(delivered.get(postRequests[1])).toBe(200);
+      expect([null, "net::ERR_ABORTED"]).toContain(ended.get(postRequests[1]));
+    }
     expect(failures).toEqual([`POST ${runs}`, ...(order === "commit-first" ? [`GET ${lookup}`] : [])]);
     const received = await page.evaluate(() => Reflect.get(window, "a04Bodies"));
     const expected = [
       ...(order === "commit-first" ? [] : [{ url: origin + lookup, status: readFirst ? 404 : 200,
         data: Array.from(readFileSync(join(output, "lookup.body"))) }]),
-      ...(direct ? [] : [{ url: origin + runPath, status: 200,
+      ...(direct ? [] : [{ url: origin + runs, status: 200,
+        data: Array.from(readFileSync(join(output, "replay.body"))) },
+      { url: origin + runPath, status: 200,
         data: Array.from(readFileSync(join(output, "detail.body"))) }]),
     ];
     expect(received).toEqual(expected);
     for (const row of retired) expect(expected).toContainEqual(expect.objectContaining(row));
-    save("delivery.json", JSON.stringify({ received, retired }));
+    const postEvents = postRequests.map(r => ({ status: delivered.get(r) ?? null, error: ended.get(r) }));
+    save("delivery.json", JSON.stringify({ received, retired, postEvents }));
     expect(posts).toHaveLength(direct ? 1 : 2);
     expect(errors).toEqual([]);
     if (process.env.A18_PIPELINE === "1") {
