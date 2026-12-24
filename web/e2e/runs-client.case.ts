@@ -62,7 +62,10 @@ test("fresh offline bytes, independent receipts and view fences", async ({ page,
   const chromiumObserved = await page.evaluate(({ sample, receipts }) =>
     window.a16.transitions(sample, receipts), { sample, receipts });
   expect(chromiumObserved).toEqual(observed);
-  expect(observed).toMatchObject({ staleList: true, requeue: true, receiptFences: true });
+  expect(observed).toMatchObject({
+    staleList: true, requeue: true, receiptFences: true,
+    matrix: { states: 137, tuples: 4480, accepted: 1430, rejected: 17339 },
+  });
   expect(rows.some(r => r.label === "mutated:rehashed-catalog")).toBe(true);
   expect(rows.some(r => r.label === "receipt:unknown:root")).toBe(true);
   expect(rows.filter(r => r.label.startsWith("frozen:")).length).toBe(5259);

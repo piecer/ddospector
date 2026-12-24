@@ -7,7 +7,7 @@ function id(r: Summary) {
   return [r.state, r.attempt, r.generation, r.event_count, r.failure_code].join(":");
 }
 
-export function checkpointMatrix(seed: Summary) {
+export function checkpointCases(seed: Summary) {
   const nodes = new Map<string, Checkpoint>();
   const edges = new Set<string>();
   const delayed = new Set<string>();
@@ -48,6 +48,50 @@ export function checkpointMatrix(seed: Summary) {
     else next("FAILED", "RETRY_EXHAUSTED");
   };
   visit(seed, 0, []);
+
+  // Partition only the source rows. Every row retains the entire destination set.
+  const sources = new Map<string, [string, Checkpoint][]>();
+  const late = new Map<string, Checkpoint>();
+  for (const [key, checkpoint] of nodes) {
+    const { run } = checkpoint;
+    const family = run.failure_code === null ? run.state : `${run.state}:${run.failure_code}`;
+    const group = sources.get(family) ?? [];
+    group.push([key, checkpoint]);
+    sources.set(family, group);
+    if (run.state === "CANCELLED") {
+      late.set(key, { ...checkpoint, run: { ...run,
+        finished_at: seed.deadline_at, updated_at: seed.deadline_at } });
+    }
+  }
+
+  function checkTransitions(from: string) {
+    const group = sources.get(from);
+    if (!group) throw Error("unknown checkpoint family: " + from);
+    let accepted = 0, rejected = 0, lateAccepted = 0, lateRejected = 0;
+    for (const [a, old] of group) for (const [b, candidate] of nodes) {
+      const pair = a + "/" + b;
+      const delayedFinish = late.get(b);
+      if (delayedFinish && !old.run.finished_at) {
+        const allowed = permits(old, delayedFinish);
+        if (allowed !== delayed.has(pair)) throw Error("cancel intent disagreement: " + pair);
+        if (allowed) lateAccepted++; else lateRejected++;
+      }
+      const allowed = permits(old, candidate);
+      if (allowed !== edges.has(pair)) throw Error("checkpoint disagreement: " + pair);
+      if (allowed) accepted++; else rejected++;
+    }
+    return { accepted, rejected, lateAccepted, lateRejected };
+  }
+
+  return {
+    states: nodes.size,
+    families: [...sources.keys()],
+    checkTuples: () => checkTuples(seed, nodes),
+    checkTransitions,
+  };
+}
+
+function checkTuples(seed: Summary, nodes: ReadonlyMap<string, Checkpoint>) {
   // Sweep the full counter ranges, including tuples never reached by the DFS.
   const { request_id, mode, scenario_id, scenario_version, scenario_digest } = seed;
   const request = { request_id, mode, scenario_id, scenario_version, scenario_digest };
@@ -71,24 +115,26 @@ export function checkpointMatrix(seed: Summary) {
       }
     }
   }
+  return tuples;
+}
+
+function permits(old: Checkpoint, next: Checkpoint) {
+  try { compareCheckpoint(old, next); return true; }
+  catch (e) {
+    if (!(e instanceof Error && e.message === "Invalid run response.")) throw e;
+    return false;
+  }
+}
+
+// Keep the same full receipt for the Node and Chromium client probes.
+export function checkpointMatrix(seed: Summary) {
+  const matrix = checkpointCases(seed);
+  const tuples = matrix.checkTuples();
   let accepted = 0, rejected = 0;
-  function permits(old: Checkpoint, next: Checkpoint) {
-    try { compareCheckpoint(old, next); return true; }
-    catch (e) {
-      if (!(e instanceof Error && e.message === "Invalid run response.")) throw e;
-      return false;
-    }
+  for (const from of matrix.families) {
+    const row = matrix.checkTransitions(from);
+    accepted += row.accepted;
+    rejected += row.rejected;
   }
-  for (const [a, old] of nodes) for (const [b, candidate] of nodes) {
-    const pair = a + "/" + b;
-    if (candidate.run.state === "CANCELLED" && !old.run.finished_at) {
-      const late = { ...candidate, run: { ...candidate.run,
-        finished_at: seed.deadline_at, updated_at: seed.deadline_at } };
-      if (permits(old, late) !== delayed.has(pair)) throw Error("cancel intent disagreement: " + pair);
-    }
-    const allowed = permits(old, candidate);
-    if (allowed !== edges.has(pair)) throw Error("checkpoint disagreement: " + pair);
-    if (allowed) accepted++; else rejected++;
-  }
-  return { states: nodes.size, tuples, accepted, rejected };
+  return { states: matrix.states, tuples, accepted, rejected };
 }
