@@ -150,6 +150,7 @@ for (const lang of ["ko", "en"] as const) {
       "/src/pages/runs/capture.worker.ts?worker_file&type=module",
       "/node_modules/vite/dist/client/env.mjs",
       "/src/pages/runs/capture.ts",
+      "/src/pages/runs/telemetry.ts",
       "/src/lib/sha256.ts",
       "/src/pages/evidence/catalog.ts",
     ]);
