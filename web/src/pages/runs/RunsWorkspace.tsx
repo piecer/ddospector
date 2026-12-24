@@ -28,6 +28,14 @@ import { RunDetails } from "./RunDetails";
 import "./runs.css";
 import "../scenarios/scenarios.css";
 type ReadState = "loading" | "ready" | "error";
+
+// Allow synchronous effect cleanup to cancel obsolete reads before dispatch.
+async function readAfterSetup<T>(signal: AbortSignal, read: () => Promise<T>) {
+  await Promise.resolve();
+  signal.throwIfAborted();
+  return read();
+}
+
 export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
   const t = (en: string, ko: string) => choose(locale, en, ko),
     c = runsController();
@@ -58,8 +66,9 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
   }, [c]);
   useEffect(() => {
     const abort = new AbortController();
-    void runAPI
-      .list(pageRequest.after, 20, pageRequest.through, abort.signal)
+    void readAfterSetup(abort.signal, () =>
+      runAPI.list(pageRequest.after, 20, pageRequest.through, abort.signal),
+    )
       .then(
         (value) => {
           if (abort.signal.aborted) return;
@@ -87,7 +96,9 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
   }, [pageRequest, c]);
   useEffect(() => {
     const abort = new AbortController();
-    void scenarioAPI.read(sourceOffset, 20, abort.signal).then(
+    void readAfterSetup(abort.signal, () =>
+      scenarioAPI.read(sourceOffset, 20, abort.signal),
+    ).then(
       (value) => {
         if (!abort.signal.aborted) {
           setSources(value);

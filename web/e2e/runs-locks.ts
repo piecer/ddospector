@@ -3,6 +3,7 @@
 import { expect, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import type { ScenarioVersion } from "../src/pages/scenarios/types";
+import { observeBrowserJSON } from "./fixtures/runs-browser-json";
 
 async function show(page: Page, route: string) {
   await page.keyboard.press("Control+k");
@@ -79,9 +80,10 @@ export async function verifyLocks(page: Page, request: APIRequestContext, info: 
   const card = page.locator(".scenario-list article").filter({ hasText: current.definition.name });
   await expect(card).toContainText(current.id);
   await expect(card).toContainText(current.definition.policy_version);
+  const body = await observeBrowserJSON(page, ["GET /api/v1/offline-runs?after=0&limit=20"]);
   const storage = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/offline-runs" && r.status() === 503);
   await show(page, "runs");
-  expect(await (await storage).json()).toEqual({ code: "RUN_DB_NOT_CONFIGURED", message: "Offline run storage is not configured." });
+  expect(await body(await storage)).toEqual({ code: "RUN_DB_NOT_CONFIGURED", message: "Offline run storage is not configured." });
   await expect(page.getByText(c("Run history is unavailable, not empty.", "실행 이력을 사용할 수 없습니다. 빈 이력이 아닙니다."), { exact: false })).toBeVisible();
   const select = page.getByLabel(c("Saved scenario", "저장된 시나리오"), { exact: true });
   await expect(select.locator(`option[value="${current.id}"]`)).toHaveCount(1);

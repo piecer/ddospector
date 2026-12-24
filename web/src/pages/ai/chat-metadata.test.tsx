@@ -145,7 +145,32 @@ it("a sibling nonbusy error cancels a pending busy retry", async () => {
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
-it("StrictMode abort/restart and superseding refresh cannot adopt or retry the old owner", async () => {
+it("StrictMode dispatches only one live pair of startup metadata reads", async () => {
+  const fetch = vi.fn(async (url: string) =>
+    url.endsWith("/sessions") ? sessions() : response(runtimeFixture),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const { result } = renderHook(() => useChat("en", true), {
+    wrapper: StrictMode,
+  });
+  await flush();
+  expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual([
+    "/api/v1/chat/runtime",
+    "/api/v1/chat/sessions",
+  ]);
+  expect(result.current.phase).toBe("ready");
+});
+
+it("unmount before dispatch leaves no native metadata work behind", async () => {
+  const fetch = vi.fn().mockRejectedValue(Error("offline"));
+  vi.stubGlobal("fetch", fetch);
+  const { unmount } = renderHook(() => useChat("en", true));
+  unmount();
+  await flush();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("superseding refresh cannot adopt or retry the old owner in StrictMode", async () => {
   const signals: AbortSignal[] = [];
   let release!: (value: Response) => void;
   let calls = 0;
@@ -165,12 +190,24 @@ it("StrictMode abort/restart and superseding refresh cannot adopt or retry the o
     wrapper: StrictMode,
   });
   await flush();
+  expect(calls).toBe(1);
+  expect(signals[0].aborted).toBe(false);
+  // The held fetch keeps its own deadline until its transport settles.
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => {
+    void result.current.refresh();
+  });
+  await flush();
   expect(signals[0].aborted).toBe(true);
+  expect(calls).toBe(2);
+  expect(vi.getTimerCount()).toBe(2);
   await act(async () => {
     await result.current.refresh();
   });
+  expect(vi.getTimerCount()).toBe(1);
   expect(result.current.runtime?.supported).toBe(true);
   await act(async () => release(busy()));
+  expect(vi.getTimerCount()).toBe(0);
   await advance(2000);
   expect(calls).toBe(3);
   unmount();

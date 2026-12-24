@@ -37,8 +37,12 @@ export function EvidencePage({ locale, navigate, refresh }: PageProps) {
     controller.current = c;
     setState(c.state);
     const unsub = c.subscribe(() => setState(c.state));
-    void c.refreshList();
-    void c.refreshRuns();
+    void Promise.resolve().then(() => {
+      // A replacement mount has its own controller, even if mounted is true again.
+      if (controller.current !== c) return;
+      void c.refreshList();
+      void c.refreshRuns();
+    });
     return () => {
       mounted.current = false;
       unsub();

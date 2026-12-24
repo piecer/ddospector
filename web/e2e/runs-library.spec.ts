@@ -3,6 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { definitionFixture } from "../src/pages/scenarios/testFixtures";
+import type { ScenarioHistory, ScenarioReceipt } from "../src/pages/scenarios/types";
+import { observeBrowserJSON } from "./fixtures/runs-browser-json";
 import { verifyLocks } from "./runs-locks";
 
 for (const locale of ["en", "ko"] as const) {
@@ -53,19 +55,20 @@ for (const locale of ["en", "ko"] as const) {
     const policy = editor.getByLabel(c("Policy version", "정책 버전"), { exact: true });
     const next = { ...definition, policy_version: "declared-2" };
     await policy.fill(next.policy_version);
+    const body = await observeBrowserJSON(page, [`PUT ${path}`, `GET ${path}`]);
     const saved = page.waitForResponse(r => r.url() === baseURL + path && r.request().method() === "PUT");
     const readback = page.waitForResponse(r => r.url() === baseURL + path && r.request().method() === "GET");
     allowSave = true;
     await editor.getByRole("button", { name: c("Save new version", "새 버전 저장") }).click();
     const response = await saved;
     expect(response.status()).toBe(200);
-    const second = await response.json();
+    const second = await body<ScenarioReceipt>(response);
     expect(second).toMatchObject({ revision: first.revision + 1, execution_enabled: false,
       scenario: { id: first.scenario.id, version: 2, definition: next } });
     const versions = [first.scenario, second.scenario];
     const confirmed = await readback;
     expect(confirmed.status()).toBe(200);
-    expect((await confirmed.json()).versions).toEqual(versions);
+    expect((await body<ScenarioHistory>(confirmed)).versions).toEqual(versions);
     await expect(editor).not.toBeVisible();
     await expect(page.getByText(c("Scenario saved and verified in immutable history. No execution was started.",
       "불변 이력에서 시나리오 저장을 확인했습니다. 실행은 시작되지 않았습니다."), { exact: true })).toBeVisible();

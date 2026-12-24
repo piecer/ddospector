@@ -120,6 +120,9 @@ export function useChat(
     detachObservation();
     observer.current = controller;
     try {
+      // Cleanup can retire this read before it occupies the no-queue worker.
+      await Promise.resolve();
+      if (token !== generation.current || controller.signal.aborted) return;
       const [r, list] = await Promise.all([
         readChatMetadata(chatClient.runtime, controller.signal),
         readChatMetadata(chatClient.sessions, controller.signal),
