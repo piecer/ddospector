@@ -41,6 +41,16 @@ window, reports missing inputs separately and compares observed values with
 editable limits. Export the combined JSON or print the current report to PDF.
 This is a local, unverified observation summary, not a stored Evidence result.
 
+Open **Trial management** to create a project. Set comparison limits, optionally
+select **Combined report**, name a scenario and choose **Add with current criteria**.
+Run a comparison and use **Record and save** in the result. **Refresh saved projects**
+lists browser copies. **Back up project** creates a portable JSON file; use **Open
+project backup as a copy** on another machine. Keep backups outside browser storage.
+Only selected results are recorded. A changed rule set needs a new version before
+recording; comparisons do not span versions or synthetic/unverified source types.
+Project JSON reports and printable summaries are for review, not import.
+[Trial management and limits (한국어)](docs/UI_GUIDE_KO.md#trial-projects).
+
 ## Phase 1: supervised OFFLINE trial
 
 The approved first milestone is implemented and verified: a human-supervised
