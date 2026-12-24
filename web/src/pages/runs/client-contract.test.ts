@@ -1,7 +1,7 @@
-import { expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { decodeResponse } from "./client";
 import { RunError } from "./errors";
-import { checkpointMatrix } from "../../../e2e/fixtures/runs-checkpoints";
+import { checkpointCases } from "../../../e2e/fixtures/runs-checkpoints";
 import { receiptFixture } from "./testFixtures";
 import { compareCheckpoint } from "./checkpoint";
 import { parseReceipt } from "./receipt";
@@ -24,9 +24,35 @@ it("preserves the current 409 LIVE refusal without accepting alternate messages"
     .rejects.toThrow("Invalid run response.");
 });
 
-it("matches the independent closed checkpoint path matrix", async () => {
-  const { d } = await receiptFixture();
-  expect(checkpointMatrix(d.run)).toEqual({ states: 137, tuples: 4480, accepted: 1430, rejected: 17339 });
+describe("independent closed checkpoint path matrix", () => {
+  // Each source family still checks every destination, including unreachable pairs.
+  const rows = [
+    { from: "QUEUED", accepted: 504, rejected: 729, lateAccepted: 54, lateRejected: 117 },
+    { from: "RUNNING", accepted: 798, rejected: 1257, lateAccepted: 88, lateRejected: 197 },
+    { from: "CANCEL_REQUESTED", accepted: 30, rejected: 2025, lateAccepted: 15, lateRejected: 270 },
+    { from: "CANCELLED", accepted: 19, rejected: 2584, lateAccepted: 0, lateRejected: 0 },
+    { from: "SUCCEEDED", accepted: 9, rejected: 1224, lateAccepted: 0, lateRejected: 0 },
+    { from: "TIMED_OUT:DEADLINE_EXCEEDED", accepted: 18, rejected: 2448, lateAccepted: 0, lateRejected: 0 },
+    { from: "FAILED:SNAPSHOT_INVALID", accepted: 15, rejected: 2040, lateAccepted: 0, lateRejected: 0 },
+    { from: "FAILED:OFFLINE_PREPARATION_FAILED", accepted: 15, rejected: 2040, lateAccepted: 0, lateRejected: 0 },
+    { from: "FAILED:RESULT_LIMIT_EXCEEDED", accepted: 15, rejected: 2040, lateAccepted: 0, lateRejected: 0 },
+    { from: "FAILED:RETRY_EXHAUSTED", accepted: 7, rejected: 952, lateAccepted: 0, lateRejected: 0 },
+  ];
+  let matrix: ReturnType<typeof checkpointCases>;
+  beforeAll(async () => {
+    const { d } = await receiptFixture();
+    matrix = checkpointCases(d.run);
+  });
+
+  it("covers all states, counter tuples and source families exactly once", () => {
+    expect(matrix.states).toBe(137);
+    expect(matrix.checkTuples()).toBe(4480);
+    expect([...matrix.families].sort()).toEqual(rows.map(row => row.from).sort());
+  });
+
+  it.each(rows)("checks all transitions from $from", ({ from, ...expected }) => {
+    expect(matrix.checkTransitions(from)).toEqual(expected);
+  });
 });
 
 it("rejects a late cancellation without space for a prior cancel request", async () => {
