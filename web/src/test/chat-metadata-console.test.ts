@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  matchMetadataConsole,
   unexpectedConsole,
   type MetadataResponse,
 } from "./chat-metadata-console";
@@ -25,6 +26,28 @@ const recovered: MetadataResponse = {
 };
 
 describe("exact recovered metadata console accounting (observer only)", () => {
+  it("does not pair a recovered 429 without its actual console error", () => {
+    const facts = [busy, recovered];
+    expect(matchMetadataConsole([], facts, origin).matched.size).toBe(0);
+    for (const wrong of [
+      { ...error, url: url + "?x" },
+      { ...error, text: "wrong" },
+    ]) {
+      const result = matchMetadataConsole([wrong], facts, origin);
+      expect(result.matched.size).toBe(0);
+      expect(result.unexpected).toEqual([wrong]);
+    }
+  });
+  it("requires one real console record per busy response even for repeated URLs", () => {
+    const earlier = { ...busy, order: 0 };
+    const facts = [earlier, busy, recovered];
+    const once = matchMetadataConsole([error], facts, origin);
+    expect(once.matched.has(earlier)).toBe(true);
+    expect(once.matched.has(busy)).toBe(false);
+    const twice = matchMetadataConsole([error, error], facts, origin);
+    expect(twice.matched).toEqual(new Set([earlier, busy]));
+    expect(twice.unexpected).toEqual([]);
+  });
   it("accounts for one typed same-Origin metadata busy followed by success", () => {
     expect(unexpectedConsole([error], [busy, recovered], origin)).toEqual([]);
   });

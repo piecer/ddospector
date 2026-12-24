@@ -4,7 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { navigation } from "../src/lib/navigation";
 import type { WorkspaceSnapshot, ContextPreview } from "../src/lib/contracts";
 import {
-  unexpectedConsole,
+  matchMetadataConsole,
   type MetadataResponse,
 } from "../src/test/chat-metadata-console";
 
@@ -18,19 +18,40 @@ test.beforeAll(async ({ request }) => {
   });
 });
 
-function diagnostics(page: Page, expectUnconfiguredStorage = false) {
+type Failure = { method: string; url: string; status: number; raw: string };
+
+async function diagnostics(page: Page, expectUnconfiguredStorage = false) {
   const errors: string[] = [];
   const consoleErrors: { text: string; url: string }[] = [];
-  const failedResponses: {
-    url: string;
-    status: number;
-    body: unknown;
-    fact: MetadataResponse;
-    readable: boolean;
-  }[] = [];
+  const samples: Failure[] = [];
   const metadataResponses: MetadataResponse[] = [];
-  const pending: Promise<void>[] = [];
   const requests: string[] = [];
+  // Keep one body per failed fetch across navigations. CDP can lose a body
+  // even after the application has read it. Never resend or replace a request.
+  await page.exposeBinding("recordFailure", ({ frame }, sample: Failure) => {
+    if (frame === page.mainFrame()) samples.push(sample);
+  });
+  await page.addInitScript(() => {
+    if (location.origin !== "http://127.0.0.1:5175" || window !== top) return;
+    const send = window.fetch.bind(window);
+    const bridge = window as unknown as {
+      recordFailure: (sample: Failure) => Promise<void>;
+    };
+    window.fetch = async (input, init) => {
+      const reply = await send(input, init);
+      const method =
+        init?.method ?? (input instanceof Request ? input.method : "GET");
+      if (
+        method === "GET" &&
+        (reply.status === 429 || reply.status === 503) &&
+        reply.url.startsWith(location.origin + "/api/v1/")
+      ) {
+        const raw = await reply.clone().text();
+        await bridge.recordFailure({ method, url: reply.url, status: reply.status, raw });
+      }
+      return reply;
+    };
+  });
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
     if (message.type() === "error")
@@ -44,87 +65,46 @@ function diagnostics(page: Page, expectUnconfiguredStorage = false) {
       status: response.status(),
     };
     metadataResponses.push(fact);
-    if (response.status() < 400) return;
-    pending.push(
-      (async () => {
-        try {
-          const body: unknown = await response.json();
-          if (
-            body !== null &&
-            typeof body === "object" &&
-            "code" in body &&
-            typeof body.code === "string"
-          )
-            fact.code = body.code;
-          failedResponses.push({
-            url: response.url(),
-            status: response.status(),
-            body,
-            fact,
-            readable: true,
-          });
-        } catch {
-          failedResponses.push({
-            url: response.url(),
-            status: response.status(),
-            body: null,
-            fact,
-            readable: false,
-          });
-        }
-      })(),
-    );
   });
   page.on("request", (request) => requests.push(request.url()));
   return {
     requests,
     async assertHealthy() {
-      await Promise.all(pending);
       expect(errors).toEqual([]);
-      const remainingResponses = failedResponses.filter((entry) => {
-        if (!entry.readable) {
-          const replaced = entry.status === 429 && metadataResponses.some((next) =>
-            next.order !== entry.fact.order &&
-            next.method === entry.fact.method &&
-            next.status === 200 &&
-            new URL(next.url).pathname === new URL(entry.url).pathname,
+      const failedResponses = metadataResponses
+        .filter((fact) => fact.status >= 400)
+        .map((fact) => {
+          const index = samples.findIndex(
+            (sample) =>
+              sample.url === fact.url &&
+              sample.method === fact.method &&
+              sample.status === fact.status,
           );
-          // Chromium can discard the first StrictMode response body after a
-          // replacement request navigates. It is healthy only with that exact
-          // later successful readback; every unreplaced unreadable failure stays fatal.
-          return !replaced;
-        }
-        const exactBusy =
-          entry.status === 429 &&
-          JSON.stringify(entry.body) ===
-            JSON.stringify({
-              code: "CHAT_BUSY",
-              message: "Chat is busy; no work was queued.",
-            });
-        if (!exactBusy) return true;
-        return (
-          unexpectedConsole(
-            [
-              {
-                url: entry.url,
-                text: "Failed to load resource: the server responded with a status of 429 (Too Many Requests)",
-              },
-            ],
-            [
-              entry.fact,
-              ...metadataResponses.filter(
-                (next) => next.order > entry.fact.order && next.status === 200,
-              ),
-            ],
-            "http://127.0.0.1:5175",
-          ).length !== 0
-        );
-      });
-      const remainingConsole = unexpectedConsole(
+          expect(
+            index,
+            `Missing browser body for ${fact.method} ${fact.url} (${fact.status})`,
+          ).toBeGreaterThanOrEqual(0);
+          const body = JSON.parse(samples.splice(index, 1)[0].raw);
+          if (typeof body?.code === "string") fact.code = body.code;
+          return { url: fact.url, status: fact.status, body, fact };
+        });
+      expect(samples).toEqual([]);
+      const { matched, unexpected: remainingConsole } = matchMetadataConsole(
         consoleErrors,
         metadataResponses,
         "http://127.0.0.1:5175",
       );
+      const remainingResponses = failedResponses.filter((entry) => {
+        if (entry.status !== 429) return true;
+        expect(JSON.stringify(entry.body)).toBe(
+          JSON.stringify({
+            code: "CHAT_BUSY",
+            message: "Chat is busy; no work was queued.",
+          }),
+        );
+        expect(matched.has(entry.fact), `Unpaired 429: ${entry.url}`).toBe(true);
+        return false;
+      });
       if (!expectUnconfiguredStorage) {
         expect(remainingResponses).toEqual([]);
         expect(remainingConsole).toEqual([]);
@@ -142,9 +122,12 @@ function diagnostics(page: Page, expectUnconfiguredStorage = false) {
           message: "Offline run storage is not configured.",
         },
       };
-      expect(
-        new Set(remainingResponses.map((entry) => new URL(entry.url).pathname)),
-      ).toEqual(new Set(Object.keys(expected)));
+      const runs = "/api/v1/offline-runs?after=0&limit=20";
+      const paths = remainingResponses.map(({ url }) => {
+        const parsed = new URL(url);
+        return parsed.pathname + parsed.search;
+      });
+      expect(paths.sort()).toEqual(["/api/v1/evidence", runs, runs]);
       for (const entry of remainingResponses) {
         const url = new URL(entry.url);
         expect(url.origin).toBe("http://127.0.0.1:5175");
@@ -217,7 +200,7 @@ async function shot(page: Page, info: TestInfo, name: string) {
 test("all 15 actual menu routes render from the real API", async ({
   page,
 }, info) => {
-  const observed = diagnostics(page, true);
+  const observed = await diagnostics(page, true);
   await page.goto("/overview");
   await expect(
     page.getByRole("heading", { name: "Validation workspace" }),
@@ -242,7 +225,7 @@ test("all 15 actual menu routes render from the real API", async ({
 test("Korean language persists and every page remains accessible", async ({
   page,
 }, info) => {
-  const observed = diagnostics(page, true);
+  const observed = await diagnostics(page, true);
   await page.goto("/overview");
   await page
     .getByRole("combobox", { name: "Interface language" })
@@ -278,7 +261,7 @@ for (const width of [1024, 390]) {
   test(`all pages reflow without document overflow at ${width}px`, async ({
     page,
   }, info) => {
-    const observed = diagnostics(page, true);
+    const observed = await diagnostics(page, true);
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/overview");
     await expect(
@@ -299,7 +282,7 @@ for (const width of [1024, 390]) {
 test("keyboard page search focuses input and navigates; native dialogs restore focus", async ({
   page,
 }) => {
-  const observed = diagnostics(page);
+  const observed = await diagnostics(page);
   await page.goto("/overview");
   await expect(
     page.getByRole("heading", { name: "Validation workspace" }),
@@ -332,7 +315,7 @@ test("real target, MCP, Skill, assignment, context and campaign drafts persist w
   page,
   request,
 }, info) => {
-  const observed = diagnostics(page);
+  const observed = await diagnostics(page);
   const targetName = "Browser target <draft>";
   const serverName = "Browser MCP";
   const skillName = "Browser Skill";
@@ -548,7 +531,7 @@ test("API outage exposes retry and never substitutes fixture data", async ({
 test("deep links, history and unknown routes behave deliberately", async ({
   page,
 }) => {
-  const observed = diagnostics(page);
+  const observed = await diagnostics(page);
   await page.goto("/skills");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await navigate(page, "targets");

@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext } from "@playwright/test";
+import type { ScenarioReceipt } from "../src/pages/scenarios/types";
+import { observeBrowserJSON } from "./fixtures/runs-browser-json";
 
 const endpoint = "/api/v1/scenarios";
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -700,6 +702,7 @@ for (const locale of ["en", "ko"] as const) {
       .getByLabel(c("Resource metrics", "자원 메트릭"), { exact: true })
       .uncheck();
 
+    const savedBody = await observeBrowserJSON(page, [`POST ${endpoint}`]);
     const savedResponse = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === endpoint &&
@@ -713,7 +716,7 @@ for (const locale of ["en", "ko"] as const) {
       .click();
     const response = await savedResponse;
     expect(response.status()).toBe(201);
-    const receipt = await response.json();
+    const receipt = await savedBody<ScenarioReceipt>(response);
     expect(receipt.scenario.definition).toEqual(input);
     verifyDigest(receipt.scenario);
     await expect(dialog).not.toBeVisible();
@@ -797,6 +800,9 @@ for (const locale of ["en", "ko"] as const) {
         );
       }),
     ).toBe(true);
+    const editedBody = await observeBrowserJSON(page, [
+      `PUT ${endpoint}/${receipt.scenario.id}`,
+    ]);
     const editedResponse = page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname === `${endpoint}/${receipt.scenario.id}` &&
@@ -810,7 +816,7 @@ for (const locale of ["en", "ko"] as const) {
       .click();
     const editedWire = await editedResponse;
     expect(editedWire.status()).toBe(200);
-    const edited = await editedWire.json();
+    const edited = await editedBody<ScenarioReceipt>(editedWire);
     expect(edited.scenario.definition).toEqual({
       ...input,
       policy_version: "declared-policy-2",

@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentType } from "react";
+import { StrictMode, type ComponentType } from "react";
 import type { PageProps, WorkspaceSnapshot } from "../../lib/contracts";
 import { api } from "../../lib/api";
 import { evidenceAPI } from "../evidence/client";
@@ -346,6 +346,40 @@ describe("campaign recovery", () => {
         "The local limit of 100 campaign drafts has been reached. Additional drafts cannot be saved.",
       ),
     ).toBeVisible();
+  });
+});
+
+describe.each([
+  ["RunsPage", "/api/v1/scenarios?offset=0&limit=20"],
+  ["EvidencePage", "/api/v1/evidence"],
+])("%s initial reads", (name, otherList) => {
+  const Page = page(name);
+
+  it("dispatches each list GET once across StrictMode cleanup and restart", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(Error("offline"));
+    render(
+      <StrictMode>
+        <Page {...props()} />
+      </StrictMode>,
+    );
+    await act(async () => {});
+    expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual(
+      [otherList, "/api/v1/offline-runs?after=0&limit=20"].sort(),
+    );
+    for (const [, init] of fetch.mock.calls)
+      expect(init?.method ?? "GET").toBe("GET");
+  });
+
+  it("does not dispatch list reads after an immediate unmount", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(Error("offline"));
+    const { unmount } = render(<Page {...props()} />);
+    unmount();
+    await act(async () => {});
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
