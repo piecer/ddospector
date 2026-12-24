@@ -1,0 +1,129 @@
+.capture-trial {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  max-width: 1180px;
+  padding: clamp(16px, 3vw, 36px);
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.capture-trial .page-header {
+  margin: 0;
+}
+.capture-layout {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.84fr) minmax(0, 1.35fr);
+  gap: 18px;
+  align-items: start;
+}
+.capture-trial form,
+.capture-output {
+  display: grid;
+  gap: 16px;
+}
+.capture-trial :is(h2, h3, dl, dd, p, ol) {
+  margin: 0;
+}
+.capture-trial h2 {
+  font-size: 17px;
+}
+.capture-trial h3 {
+  font-size: 15px;
+}
+.capture-trial :is(p, dt, li) {
+  color: #bccddb;
+  font-size: 14px;
+}
+.capture-trial time {
+  white-space: nowrap;
+}
+.capture-trial :is(input, select, .field, .panel-body, form) {
+  min-width: 0;
+  width: 100%;
+}
+.capture-trial input[type="file"] {
+  height: auto;
+  padding: 10px;
+}
+.capture-trial summary,
+.capture-trial input::file-selector-button {
+  cursor: pointer;
+}
+.capture-trial summary {
+  color: var(--accent);
+  padding: 6px 0;
+}
+.capture-trial code {
+  font-size: 12px;
+}
+.capture-range,
+.capture-sides,
+.capture-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.capture-score,
+.capture-trial li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.capture-score strong {
+  font-size: 32px;
+  color: var(--text);
+}
+.capture-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.capture-stats > div,
+.capture-sides > div {
+  border-radius: 8px;
+  background: var(--panel-raised);
+  padding: 14px;
+}
+.capture-stats dd {
+  margin-top: 6px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.capture-sides p {
+  margin: 5px 0;
+}
+.capture-trial ol {
+  padding: 0;
+}
+.capture-trial li {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.capture-trial li span:first-child {
+  margin-right: auto;
+}
+.capture-note {
+  border-left: 2px solid var(--warning);
+  padding-left: 12px;
+}
+.capture-note svg {
+  vertical-align: text-bottom;
+}
+@media (max-width: 800px) {
+  .capture-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .capture-trial .panel {
+    padding: 16px;
+  }
+}
+@media (max-width: 540px) {
+  .capture-sides {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .capture-stats {
+    gap: 6px;
+  }
+  .capture-stats > div {
+    padding: 10px;
+  }
+}

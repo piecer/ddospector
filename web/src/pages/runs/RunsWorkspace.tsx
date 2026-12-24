@@ -180,8 +180,8 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
         )}
         title={t("Runs", "실행")}
         description={t(
-          "Review OFFLINE history or configure an operator-gated LIVE baseline. No traffic starts from navigation alone.",
-          "OFFLINE 이력을 검토하거나 운영자 게이트 LIVE 기준선을 구성합니다. 화면 이동만으로 트래픽이 시작되지 않습니다.",
+          "Compare PCAP files locally in a new tab without a database, or review stored OFFLINE runs. Navigation never starts traffic.",
+          "DB 없이 새 탭에서 PCAP을 비교하거나 저장된 OFFLINE 이력을 확인합니다. 화면 이동만으로 트래픽이 시작되지 않습니다.",
         )}
         actions={
           data.capabilities.live_execution ? (
@@ -202,6 +202,12 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
           )
         }
       />
+      <div className="button-row">
+        <a className="button button-primary" href={`/capture-trial?lang=${locale}`} target="_blank" rel="noopener noreferrer">
+          {t("Compare PCAP files", "PCAP 비교 시험")}
+        </a>
+        <span>{t("Use a sample or two local files · no upload", "샘플 또는 내 파일 두 개로 시작 · 업로드 없음")}</span>
+      </div>
       <RefreshWorkspace locale={locale} refresh={refresh} />
       <Notice>
         <ShieldCheck size={16} aria-hidden="true" />{" "}

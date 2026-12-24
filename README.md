@@ -14,6 +14,25 @@ What works, what does not and what comes next: one page, [`STATUS.md`](STATUS.md
 Prerequisites and the BLOCKED-vs-failure distinction: `docs/DEV_SETUP.md`.
 License: Apache-2.0 (`LICENSE`). Vulnerability reporting: `SECURITY.md`. Gates and the evidence rule: `CONTRIBUTING.md`.
 
+## Try a local PCAP comparison
+
+Open **Runs → Compare PCAP files** or `/capture-trial` on the Web app. Compare a
+bundled synthetic pair or two approved, de-identified Ethernet PCAP files. The
+comparison page needs no API, PostgreSQL or device. The selected files are read
+locally, not uploaded. For a disconnected browser, build the standalone file
+from the repository root with the locked Web dependencies installed:
+
+```sh
+# Choose a new output file. The builder refuses to overwrite an existing one.
+node web/build-capture.mjs "$HOME/DDoSpector-PCAP.html"
+```
+
+Open the HTML in Chromium. Run sample B at 95–100%, then change the minimum
+to 90 and compare again. The same nine of ten records match in both cases.
+The range comparison concerns observed bytes only, not packet loss, replay,
+service health or defense success. It neither publishes evidence nor starts a
+Run. [Formats, limits and report interpretation (한국어)](docs/UI_GUIDE_KO.md#pcap).
+
 ## Phase 1: supervised OFFLINE trial
 
 The approved first milestone is implemented and verified: a human-supervised
