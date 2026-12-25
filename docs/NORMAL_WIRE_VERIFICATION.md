@@ -19,6 +19,18 @@ closeout gates; this document does not infer them from a generated file alone.
 
 ## Current promoted receipt
 
+The schema 3 fixture matches `normal-wire-20261225-projects` byte-for-byte
+(259244 bytes, mode `0644`, SHA-256
+`59f2bf386f4b621c63126f7d18ccd1d3287f182f677ec2019ef214143ad3c52a`).
+Independent reassembly from the retained probe, worker and PostgreSQL records
+matched the projection and all 122 source commitments. The API wiring, boundary,
+errors, scenario lookup and new projects package changed. The probe exited 0,
+native retirement was clean, and the pinned PostgreSQL container and volume
+were confirmed absent. These 12 ASGI observations and 39 synthetic negatives
+cover the Runs parser, not product acceptance or device behavior.
+
+## P2-04 receipt (historical)
+
 The schema 3 fixture is byte-identical to the portable projection from
 `normal-wire-20261220-p2-04-fix1` (255920 bytes, mode `0644`, SHA-256
 `e8414ef8173c2841e555c87865e8c6bcd6dcbe2ed2ce756a9e7163ef3a19db4e`).

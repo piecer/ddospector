@@ -198,6 +198,8 @@ def parser():
         if verb == "create":
             sub.add_argument("--evidence", action="store_true",
                              help="Install evidence storage in this fresh workspace only")
+            sub.add_argument("--projects", action="store_true",
+                             help="Install evidence and project storage on fresh create only")
         if verb in {"worker", "evaluate"}:
             sub.add_argument("--run-id" if verb == "worker" else "--evidence-id", required=True)
         else:
@@ -364,7 +366,8 @@ def serve(args, stopping):
                     )
                     if migration.wait(timeout=15) != 0:
                         raise h.Blocked("MIGRATION_FAILED_DATA_RETAINED")
-                    if getattr(args, "evidence", False):
+                    projects = getattr(args, "projects", False)
+                    if getattr(args, "evidence", False) or projects:
                         evidence = native.launch(
                             "evidence-migration",
                             [str(ROOT / ".venv/bin/python"), "-m", "ddospector.evidence.migrate"],
@@ -372,6 +375,19 @@ def serve(args, stopping):
                         )
                         if evidence.wait(timeout=15) != 0:
                             raise h.Blocked("EVIDENCE_MIGRATION_FAILED_DATA_RETAINED")
+                    if projects:
+                        # Only this direct child inherits the current create-session receipt.
+                        with (workspace / "workspace.json").open("rb") as receipt:
+                            project = native.launch(
+                                "projects-migration",
+                                [str(ROOT / ".venv/bin/python"), "-m",
+                                 "ddospector.projects.migrate"],
+                                {"DDOSPECTOR_RUN_DB_SOCKET": str(owner.socket),
+                                 "DDOSPECTOR_CREATE_RECEIPT_FD": str(receipt.fileno())},
+                                pass_fds=(receipt.fileno(),),
+                            )
+                        if project.wait(timeout=15) != 0:
+                            raise h.Blocked("PROJECTS_MIGRATION_FAILED_DATA_RETAINED")
                 else:
                     owner.call("start", owner.cid)
                     started = True

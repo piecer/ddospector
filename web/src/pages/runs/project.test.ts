@@ -26,9 +26,31 @@ const pair = async (id: string) => {
   };
 };
 
+it("keeps an exact server reference, never a definition, in a portable project", async () => {
+  const server = {id:"40574ede-5890-4c76-8a78-2dcec6429b85",version:2,digest:"a".repeat(64)};
+  const linked = (ref: typeof server) => ({...createProject("회귀"), scenarios: [{...scenario,server:ref}]});
+  expect(await decodeProject(await encodeProject(linked(server)))).toEqual(linked(server));
+  for(const bad of [{...server,id:"bad"},{...server,version:0},{...server,digest:"abc"},{...server,raw:"no"}]) {
+    await expect(encodeProject(linked(bad))).rejects.toThrow();
+  }
+});
+
 it("retains a named scenario's thresholds through an offline backup", async () => {
   const p = { ...createProject("랩 1"), scenarios: [scenario] };
   expect(await decodeProject(await encodeProject(p))).toEqual(p);
+});
+
+it("restores the saved scenario index, rejects impossible selections and keeps legacy backups", async () => {
+  const legacy = { ...createProject("점검"), scenarios: [scenario] };
+  const raw = async (project: unknown) => JSON.stringify({
+    kind: "offline_trial_project_v1", project, sha256: await digest(project),
+  });
+  expect(await decodeProject(await raw(legacy))).toEqual(legacy);
+  const current = { ...legacy, selected: 0 };
+  expect(await decodeProject(await encodeProject(current))).toEqual(current);
+  for (const selected of [1, -1, null, false, "0"]) {
+    await expect(decodeProject(await raw({ ...legacy, selected }))).rejects.toThrow();
+  }
 });
 
 it("rejects an unrelated field even if a checksum was recomputed", async () => {

@@ -3,6 +3,11 @@
 from starlette.responses import JSONResponse
 
 ERRORS = {
+    "PROJECT_LOCAL_ONLY": (403, "Trial summaries require a local OFFLINE workspace."),
+    "PROJECT_NOT_READY": (503, "Trial storage requires a verified projects workspace."),
+    "PROJECT_NOT_FOUND": (404, "No such trial project."),
+    "PROJECT_CONFLICT": (409, "Project revision, history or scenario reference differs."),
+    "PROJECT_FULL": (409, "Storage limit reached. Export your project to a file."),
     "CHAT_TOOL_GRANT_CONFLICT": (409, "This grant request is bound to different input."),
     "CHAT_TOOL_GRANT_INVALID": (409, "This tool grant is invalid, revoked or expired."),
     "CHAT_TOOL_APPROVAL_CONFLICT": (

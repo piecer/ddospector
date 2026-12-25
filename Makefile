@@ -3,6 +3,7 @@
 .NOTPARALLEL:
 .PHONY: help setup api web test test-api test-chat test-web test-tooling test-runs test-evidence test-phase3-config lint build test-e2e doctor runs-inspect runs-reconcile
 help:
+	@printf '%s\n' '  make projects-local WORKSPACE=<new-path>  Local OFFLINE Runs, Evidence and trial summaries'
 	@printf '%s\n' 'DDoSpector · local UI workspace' '  make setup     Locked Python and web dependencies' '  make api       Local API on 127.0.0.1:5180' '  make web       UI on 127.0.0.1:5173 (separate terminal)' '  make test      API and UI unit/integration suites' '  make lint      Ruff, ESLint and TypeScript checks' '  make build     Production UI build' '  make test-e2e  Real Chromium + isolated API/browser state'
 	@printf '%s\n' '  make test-phase3-config  Zero-network deployment-profile and CLI tests'
 	@printf '%s\n' '  make doctor  Prerequisite check; reports BLOCKED for absent tooling and never installs'
@@ -90,6 +91,11 @@ phase1-open:
 	.venv/bin/python tools/phase1_local.py open --workspace "$$PHASE1_WORKSPACE"
 phase1-worker:
 	.venv/bin/python tools/phase1_local.py worker --workspace "$$PHASE1_WORKSPACE" --run-id "$$PHASE1_RUN_ID"
+
+.PHONY: projects-local
+projects-local: export PHASE1_WORKSPACE := $(WORKSPACE)
+projects-local:
+	.venv/bin/python tools/phase1_local.py create --workspace "$$PHASE1_WORKSPACE" --projects
 
 .PHONY: phase2-local test-phase2-storage
 phase2-local: export PHASE1_WORKSPACE := $(WORKSPACE)

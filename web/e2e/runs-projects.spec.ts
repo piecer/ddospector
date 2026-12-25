@@ -12,6 +12,22 @@ async function create(page: Page, name: string) {
   await click(page, "프로젝트 만들기");
 }
 
+test("no implicit server writes; a missing store leaves local saving usable", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/v1/trial-projects")) requests.push(r.method());
+  });
+  await create(page, "저장소 분리");
+  await page.getByText("서버 프로젝트 및 이력", { exact: true }).click();
+  expect(requests).toEqual([]);
+  await click(page, "서버 프로젝트 새로고침");
+  await expect(page.getByText(/OFFLINE 서버 저장소를 확인하세요/)).toBeVisible();
+  expect(requests).toEqual(["GET"]);
+  await click(page, "브라우저에 저장");
+  await expect(page.getByRole("status").filter({ hasText: "브라우저 저장 완료" })).toBeVisible();
+  expect(requests).toEqual(["GET"]);
+});
+
 test("a named project survives reload only after an explicit save", async ({ page }) => {
   await create(page, "회귀 비교");
   await click(page, "저장 목록 새로고침");
@@ -30,6 +46,48 @@ test("a named project survives reload only after an explicit save", async ({ pag
     kind: "offline_trial_project_v1",
     project: { name: "회귀 비교", records: [] },
   });
+});
+
+test("the saved selection survives an unused version, backup and an explicit older choice", async ({ page, context }) => {
+  await create(page, "버전 복원");
+  await page.getByLabel("새 시나리오 이름").fill("점검");
+  await click(page, "현재 기준으로 추가");
+  await page.getByLabel("입력 자료").selectOption("violation");
+  await click(page, "비교 실행");
+  await click(page, "결과 기록 및 저장");
+  await expect(page.getByRole("region", { name: "비교 보고서" })).toContainText("브라우저 저장 완료");
+  const minimum = page.getByLabel("최소 (%)", { exact: true });
+  const selected = page.getByLabel("시험 시나리오", { exact: true });
+  await minimum.fill("90");
+  await click(page, "새 버전 저장");
+  const reopen = async () => {
+    await click(page, "브라우저에 저장");
+    await expect(page.getByRole("status").filter({ hasText: "브라우저 저장 완료" })).toBeVisible();
+    await page.reload();
+    await click(page, "시험 관리");
+    await click(page, "저장 목록 새로고침");
+    await click(page, "버전 복원 열기");
+  };
+  await reopen();
+  await expect(selected).toHaveValue("1");
+  await expect(minimum).toHaveValue("90");
+  await page.getByLabel("입력 자료").selectOption("violation");
+  await click(page, "비교 실행");
+  await expect(page.locator(".capture-score")).toContainText("범위 안");
+  const download = page.waitForEvent("download");
+  await click(page, "프로젝트 백업");
+  const backup = await (await download).path();
+  const copy = await context.newPage();
+  await copy.goto("/capture-trial?lang=ko");
+  await click(copy, "시험 관리");
+  await copy.getByLabel("프로젝트 백업 사본 열기").setInputFiles(backup);
+  await expect(copy.getByLabel("시험 시나리오", { exact: true })).toHaveValue("1");
+  await copy.close();
+  await selected.selectOption("0");
+  await reopen();
+  await expect(selected).toHaveValue("0");
+  await expect(minimum).toHaveValue("95");
+  await expect(page.getByText("시험 이력 · 1", { exact: true })).toBeVisible();
 });
 
 test("offline project records preserve thresholds and compare matching scenario versions", async ({
