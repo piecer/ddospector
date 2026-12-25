@@ -209,6 +209,9 @@ class DevelopmentBoundary:
             evidence = scope["path"] == "/api/v1/evidence" or scope["path"].startswith(
                 "/api/v1/evidence/"
             )
+            projects = scope["path"] == "/api/v1/trial-projects" or scope["path"].startswith(
+                "/api/v1/trial-projects/"
+            )
             if evidence and scope["method"] not in {"GET", "HEAD", "POST"}:
                 raise DraftError("METHOD_NOT_ALLOWED")
             limit = 1024 if offline else MAX_BODY_BYTES
@@ -227,7 +230,7 @@ class DevelopmentBoundary:
             if chat:
                 limit, excess = 32768, "CHAT_BODY_TOO_LARGE"
             if (
-                (offline or evidence or chat)
+                (offline or evidence or projects or chat)
                 and scope["method"] in {"GET", "HEAD"}
                 and ("transfer-encoding" in headers or headers.get("content-length", "0") != "0")
             ):
@@ -273,7 +276,7 @@ class DevelopmentBoundary:
                     return await receive()
 
                 downstream_receive = replay
-            if offline or evidence:
+            if offline or evidence or projects:
                 scope["s02_deadline"] = time.monotonic() + 5.0
             await self.app(scope, downstream_receive, protected_send)
         except DraftError as exc:

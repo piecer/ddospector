@@ -104,6 +104,8 @@ function failureText(code: string, locale: Locale) {
 }
 
 export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSample }) {
+  const localServer = samples === loadSample && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
+    && ["http:", "https:"].includes(location.protocol);
   const [locale, setLocale] = useState(initialLanguage);
   const t = (en: string, ko: string) => choose(locale, en, ko);
   const [source, setSource] = useState<Source>("complete");
@@ -271,7 +273,10 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
       <PageHeader
         eyebrow="DDoSpector / OFFLINE"
         title={title}
-        description={t(
+        description={localServer ? t(
+          "PCAP and CSV files stay in this browser. Project summaries are sent only when you choose server save.",
+          "PCAP·CSV 원본은 브라우저에 남습니다. 서버 저장을 선택할 때만 프로젝트 요약을 전송합니다.",
+        ) : t(
           "Compare two captures locally. Save projects in this browser or to a file. No upload or device connection.",
           "두 지점의 캡처를 비교하고 시험 프로젝트를 브라우저나 파일에 저장합니다. 업로드나 장비 접속은 없습니다.",
         )}
@@ -282,6 +287,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
         }
       />
       <ProjectDesk
+        localServer={localServer}
         t={t}
         comparing={busy}
         reset={clear}

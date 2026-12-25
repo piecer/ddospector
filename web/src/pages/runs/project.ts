@@ -2,6 +2,7 @@ import { canonical, digest, parseJSON, utf8Length } from "../scenarios/json";
 import { recordLimit, validRange, type Comparison, type MatchRange } from "./capture";
 import { collect, limitKeys, validLimits, type Limits, type Observations } from "./telemetry";
 import { sampleCatalog } from "../evidence/catalog";
+import { uuid } from "./wire";
 
 export const projectBytes = 512 * 1024;
 export function validName(value: string) {
@@ -14,9 +15,16 @@ export function validName(value: string) {
 export const maxScenarios = 32,
   maxRecords = 100;
 export type Settings = { range: MatchRange; limits: Limits | null };
-export type Scenario = Settings & { name: string; version: number };
+export type ServerLink = { id: string; version: number; digest: string };
+export type Scenario = Settings & { name: string; version: number; server?: ServerLink };
 export type TrialEntry = Comparison & { compared_at: string; observations?: Observations };
-export type Project = { name: string; scenarios: Scenario[]; records: Reading[] };
+export type Project = { name: string; scenarios: Scenario[]; records: Reading[]; selected?: number };
+
+// Old backups did not store the operator's selection. Prefer the newest criteria
+// in that case rather than inferring intent from an older trial.
+export function selection(project?: Project) {
+  return project?.selected ?? (project?.scenarios.length ?? 0) - 1;
+}
 export type Reading = ReturnType<typeof reading>;
 export function sameSettings(a: Settings, b: Settings) {
   return canonical(a.range) === canonical(b.range) && canonical(a.limits) === canonical(b.limits);
@@ -192,7 +200,9 @@ function validateReading(record: Reading, scenarios: Scenario[]) {
   }
 }
 function validate(project: Project) {
-  exact(project, ["name", "scenarios", "records"]);
+  const keys = ["name", "scenarios", "records"];
+  if (Object.hasOwn(project, "selected")) keys.push("selected");
+  exact(project, keys);
   check(validName(project.name));
   check(
     Array.isArray(project.scenarios) &&
@@ -200,9 +210,20 @@ function validate(project: Project) {
       Array.isArray(project.records) &&
       project.records.length <= maxRecords,
   );
+  if (Object.hasOwn(project, "selected")) integer(project.selected!, project.scenarios.length - 1);
   const seen = new Map<string, number>();
   for (const scenario of project.scenarios) {
-    exact(scenario, ["name", "version", "range", "limits"]);
+    const linked = Object.hasOwn(scenario, "server");
+    exact(scenario, ["name", "version", "range", "limits", ...(linked ? ["server"] : [])]);
+    if (linked) {
+      const link = scenario.server;
+      check(link);
+      exact(link, ["id", "version", "digest"]);
+      check(uuid(link.id));
+      integer(link.version, 10);
+      check(link.version > 0);
+      hash(link.digest);
+    }
     check(validName(scenario.name) && scenario.version === (seen.get(scenario.name) ?? 0) + 1);
     seen.set(scenario.name, scenario.version);
     exact(scenario.range, ["minimum", "maximum"]);
@@ -229,6 +250,13 @@ export async function decodeProject(raw: string) {
   const project = value.project as Project;
   validate(project);
   check((await digest(project)) === value.sha256);
+  return replayExamples(project);
+}
+export async function checkedProject(project: Project) {
+  validate(project);
+  return replayExamples(project);
+}
+async function replayExamples(project: Project) {
   // The three hash-pinned v1 sample pairs share this fixed ingress clock. Unlike
   // personal data, their example observations can be replayed without raw files.
   const verified = new Map<string, string>();

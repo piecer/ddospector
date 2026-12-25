@@ -22,6 +22,12 @@ Use an explicitly new, private, durable workspace:
 
 The equivalent Make entrypoint is `make phase2-local WORKSPACE=/absolute/new-workspace`.
 
+For a **new** local workspace that also needs trial summaries, use `make projects-local
+WORKSPACE=/absolute/new-workspace` instead. Its create-only `--projects` option includes
+Evidence, then installs a separate `ddospector_projects_v1` schema. No project HTTP
+request runs migrations or modifies existing Runs, Evidence bundles or reports. Opening
+an existing database never adds either schema. See [trial management](UI_GUIDE_KO.md#trial-projects).
+
 The original creator provisions core Runs first, then invokes
 `python -m ddospector.evidence.migrate` while fresh bootstrap authority is live,
 before launching either server. A matching migration is read-only; a mismatched

@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Badge, Button, Field, Notice } from "../../components/ui";
 import { download } from "../evidence/export";
+import type { ScenarioVersion } from "../scenarios/types";
+import { ServerProjects } from "./ServerProjects";
+import type { Binding } from "./projectServer";
 import {
   append,
   createProject,
@@ -10,6 +13,7 @@ import {
   projectBytes,
   validName,
   version,
+  selection,
   sameSettings,
   maxRecords,
   maxScenarios,
@@ -24,6 +28,7 @@ import "./project.css";
 
 type Translate = (en: string, ko: string) => string;
 export function ProjectDesk({
+  localServer,
   t,
   comparing,
   reset,
@@ -34,6 +39,7 @@ export function ProjectDesk({
   actions,
   jump,
 }: {
+  localServer: boolean;
   t: Translate;
   comparing: boolean;
   reset: () => void;
@@ -48,11 +54,15 @@ export function ProjectDesk({
   const [name, setName] = useState("");
   const [project, setProject] = useState<Project>();
   const [scenarioName, setScenarioName] = useState("");
-  const [selected, select] = useState(-1);
+  const selected = selection(project);
   const [preview, setPreview] = useState(false);
   const [last, setLast] = useState<TrialEntry>();
   const [historyEpoch, refreshHistory] = useState(0);
   const [stored, setStored] = useState<Stored | null>(null);
+  const [browserCopy, setBrowserCopy] = useState<Project>();
+  const [binding, setBinding] = useState<Binding>();
+  const [serverCopy, setServerCopy] = useState<Project>();
+  const [session, setSession] = useState(0);
   const [changedKey, setChangedKey] = useState<string>();
   const [list, setList] = useState<Awaited<ReturnType<typeof listProjects>>>();
   const [dirty, setDirty] = useState(false),
@@ -76,9 +86,9 @@ export function ProjectDesk({
     setProblem("");
     setNote("");
   }
-  async function replace(next?: Project, binding: Stored | null = null) {
+  async function replace(next?: Project, local: Stored | null = null, remote?: Binding) {
     // A clean memory copy is no longer disposable if its backing row changed.
-    if (stored && !dirty && !(await isCurrent(stored))) {
+    if (stored && !dirty && project !== serverCopy && !(await isCurrent(stored))) {
       setDirty(true);
       setChangedKey(stored.key);
       throw Error("CONFLICT");
@@ -93,9 +103,9 @@ export function ProjectDesk({
       )
     )
       return;
-    if (binding && !(await isCurrent(binding))) {
+    if (local && !(await isCurrent(local))) {
       setList(undefined);
-      if (stored?.key === binding.key) setDirty(true);
+      if (stored?.key === local.key) setDirty(true);
       throw Error("CONFLICT");
     }
     reset();
@@ -104,14 +114,17 @@ export function ProjectDesk({
     setName("");
     setProject(next);
     setChangedKey(undefined);
-    setStored(binding);
-    setDirty(!!next && !binding);
+    setStored(local);
+    setBrowserCopy(local ? next : undefined);
+    setBinding(remote);
+    setServerCopy(remote ? next : undefined);
+    setSession((value) => value + 1);
+    setDirty(!!next && !local && !remote);
     setScenarioName("");
     setLast(undefined);
     setPreview(false);
     refreshHistory((n) => n + 1);
-    const initial = next?.records.at(-1)?.scenario ?? (next?.scenarios.length ?? 0) - 1;
-    select(initial);
+    const initial = selection(next);
     if (next && initial >= 0) apply(next.scenarios[initial], true);
   }
   async function task(work: () => Promise<void>, fallback: string) {
@@ -124,6 +137,15 @@ export function ProjectDesk({
       await work();
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
+      if (code === "PROJECT_CONFLICT") {
+        setProblem(t("Server revision, history or scenario differs. Back up and refresh the server list.",
+          "서버 버전·이력 또는 시나리오가 다릅니다. 백업 후 서버 목록을 새로고침하세요."));
+        return;
+      }
+      if (code === "PROJECT_FULL") {
+        setProblem(t("Server storage full. Export a backup.", "서버 저장 한도에 도달했습니다. 파일로 백업하세요."));
+        return;
+      }
       setProblem(
         code === "CONFLICT"
           ? t(
@@ -172,13 +194,17 @@ export function ProjectDesk({
   const current = project?.scenarios[selected];
   const aligned = !!current && !!settings && sameSettings(current, settings);
   const canAdd = !!settings && !!project && project.scenarios.length < maxScenarios;
-  function add(label: string) {
+  function add(label: string, source?: ScenarioVersion) {
     if (!settings || !project || !canAdd || !validName(label)) return;
     const s = version(project, label, settings);
-    setProject({ ...project, scenarios: [...project.scenarios, s] });
+    if (source) {
+      const criteria = source.definition.success_criteria;
+      s.range = { minimum: criteria.minimum_delivery_pct, maximum: criteria.maximum_delivery_pct };
+      s.server = { id: source.id, version: source.version, digest: source.digest };
+    }
+    setProject({ ...project, scenarios: [...project.scenarios, s], selected: project.scenarios.length });
     fresh();
     setScenarioName("");
-    select(project.scenarios.length);
     apply(s, false);
     setDirty(true);
   }
@@ -186,6 +212,7 @@ export function ProjectDesk({
     void task(async () => {
       const saved = await saveProject(stored, await encodeProject(next));
       setStored(saved);
+      setBrowserCopy(next);
       setDirty(false);
       setList(undefined);
       setNote(t("Saved to browser", "브라우저 저장 완료"));
@@ -315,7 +342,7 @@ export function ProjectDesk({
           <fieldset disabled={working || comparing}>
             {project ? (
               <div className="button-row">
-                <Button variant="primary" disabled={!dirty} onClick={() => persist(project)}>
+                <Button variant="primary" disabled={!dirty && browserCopy === project && !!stored} onClick={() => persist(project)}>
                   {t("Save to browser", "브라우저에 저장")}
                 </Button>
                 <Button
@@ -369,6 +396,17 @@ export function ProjectDesk({
                   {t("Create project", "프로젝트 만들기")}
                 </Button>
               </div>
+            )}
+            {localServer && (
+              <ServerProjects key={session} project={project} t={t} task={task} binding={binding}
+                canAdd={canAdd} add={add} remember={setBinding}
+                open={({project: next, id, revision}) => replace(next, null, {id, revision})}
+                saved={({id, revision}) => {
+                  setBinding({id, revision});
+                  setServerCopy(project);
+                  setDirty(false);
+                  setNote(t("Server save verified", "서버 저장 확인 완료") + ` · r${revision}`);
+                }} />
             )}
             <div className="project-fields">
               <Field label={t("Open project backup as a copy", "프로젝트 백업 사본 열기")}>
@@ -502,7 +540,8 @@ export function ProjectDesk({
                           value={selected}
                           onChange={(e) => {
                             const index = Number(e.target.value);
-                            select(index);
+                            setProject({ ...project, selected: index });
+                            setDirty(true);
                             apply(project.scenarios[index], false);
                             fresh();
                           }}

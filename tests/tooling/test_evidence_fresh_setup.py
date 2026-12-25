@@ -1,6 +1,7 @@
 """Phase-2 provisioning is opt-in, fresh-only and before serving."""
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -16,8 +17,20 @@ def test_create_only_evidence_option():
             parser.parse_args([verb, "--workspace", "/old", "--evidence"])
 
 
+def test_create_only_projects_option():
+    parser = local().parser()
+    assert parser.parse_args(["create", "--workspace", "/new", "--projects"]).projects
+    for verb in ("open", "worker", "evaluate"):
+        with pytest.raises(SystemExit):
+            parser.parse_args([verb, "--workspace", "/old", "--projects"])
+
+
+@pytest.mark.parametrize("projects", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
-def test_fresh_provisioning_order_and_failure_preservation(tmp_path, monkeypatch, failure):
+def test_fresh_provisioning_order_and_failure_preservation(
+    tmp_path, monkeypatch, failure, projects
+):
+    final = "ddospector.projects.migrate" if projects else "ddospector.evidence.migrate"
     module = local()
     workspace = tmp_path / "new"
     module.new_workspace(workspace)
@@ -36,9 +49,16 @@ def test_fresh_provisioning_order_and_failure_preservation(tmp_path, monkeypatch
         def __init__(self, *args):
             pass
 
-        def launch(self, name, argv, extra=None):
+        def launch(self, name, argv, extra=None, pass_fds: tuple[int, ...] = ()):
+            if name == "projects-migration":
+                fd, = pass_fds
+                assert extra is not None
+                assert os.path.samestat(os.fstat(fd), (workspace / "workspace.json").stat())
+                assert str(fd) == extra["DDOSPECTOR_CREATE_RECEIPT_FD"]
+            else:
+                assert not pass_fds
             calls.append(argv[-1])
-            code = 78 if failure and argv[-1] == "ddospector.evidence.migrate" else 0
+            code = 78 if failure and argv[-1] == final else 0
             return SimpleNamespace(wait=lambda timeout: code)
 
         def retire_all(self):
@@ -50,16 +70,22 @@ def test_fresh_provisioning_order_and_failure_preservation(tmp_path, monkeypatch
         return [], "http://127.0.0.1:5175"
     monkeypatch.setattr(module, "launch_servers", servers)
     args = SimpleNamespace(
-        workspace=workspace, command="create", web_port=0, evidence=True, node="/owned/node"
+        workspace=workspace, command="create", web_port=0, evidence=not projects,
+        projects=projects, node="/owned/node"
     )
     if failure:
-        with pytest.raises(module.h.Blocked, match="EVIDENCE_MIGRATION_FAILED_DATA_RETAINED"):
+        stage = "PROJECTS" if projects else "EVIDENCE"
+        with pytest.raises(module.h.Blocked, match=stage + "_MIGRATION_FAILED_DATA_RETAINED"):
             module.serve(args, lambda: True)
     else:
         assert module.serve(args, lambda: True) == 0
     assert calls[:4] == ["create", "bootstrap", "ddospector.runs.migrate",
                          "ddospector.evidence.migrate"]
     assert ("serve" in calls) is not failure
+    if projects:
+        assert calls[4] == final
+    else:
+        assert "ddospector.projects.migrate" not in calls
     assert calls[-2:] == ["retire", "stop"]
     assert json.loads((workspace / "workspace.json").read_text())["phase"] == (
         "BLOCKED" if failure else "STOPPED")

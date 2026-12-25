@@ -10,6 +10,17 @@
   padding: 0;
   border: 0;
 }
+.project-server {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  min-width: 0;
+}
+.project-server summary { cursor: pointer; font-weight: 600; }
+.project-server .project-item { margin-top: 12px; }
+.project-server select { max-width: 100%; }
+.project-source, .project-server { overflow-wrap: anywhere; }
+
 .project-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

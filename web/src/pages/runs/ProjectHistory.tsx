@@ -35,6 +35,11 @@ export function Criteria({ s, t }: { s: Scenario; t: T }) {
     bounds = rules(s);
   return (
     <div className="project-criteria">
+      {s.server && (
+        <span className="project-source">
+          {t("Server reference", "서버 참조")} · {s.server.id} · v{s.server.version} · SHA-256 {s.server.digest}
+        </span>
+      )}
       {metrics
         .filter((k) => k === "match" || s.limits)
         .map((k) => (

@@ -51,6 +51,22 @@ recording; comparisons do not span versions or synthetic/unverified source types
 Project JSON reports and printable summaries are for review, not import.
 [Trial management and limits (한국어)](docs/UI_GUIDE_KO.md#trial-projects).
 
+## Supervised local server with trial history
+
+After [Phase 1 setup](docs/PHASE1_LOCAL.md), use `make projects-local WORKSPACE="$HOME/trials"`
+with a **new** private, durable path. This installs Runs, Evidence and trial storage in
+order, without adopting an old database. Open `http://127.0.0.1:5175/capture-trial`.
+Stop with Ctrl-C and use `make phase1-open WORKSPACE="$HOME/trials"` to reopen.
+The default API without a configured database still returns 503 for storage routes.
+
+Under **Trial management → Server projects and history**, select a server scenario
+version to import only its delivery bounds. Server saves are explicit, separate from
+browser saves, and contain names, criteria, hashes and observations, never PCAP or CSV
+contents. Reopen a server copy to continue it; a backup or browser copy starts a new
+server identity. Conflicting edits are refused. Linked Runs and Evidence are read-only
+references, not new evaluation results. This unauthenticated flow is for trusted local
+users only; do not expose it on a network. The standalone HTML remains offline.
+
 ## Phase 1: supervised OFFLINE trial
 
 The approved first milestone is implemented and verified: a human-supervised

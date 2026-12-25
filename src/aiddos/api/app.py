@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException
 
 from aiddos.runs.lifetime import lifespan
 from aiddos.startup import startup_setting
+from ddospector.projects.api import project_router
 
 from . import ai_inference, ai_probe, live_api, mcp_broker, runtime
 from .boundary import LOCAL_ACCESS, DevelopmentBoundary
@@ -287,6 +288,7 @@ def _compose_app(store, scenarios, runs, *, access=LOCAL_ACCESS) -> FastAPI:
     application.include_router(tool_router(chat))
     application.include_router(runs)
     application.include_router(evidence_router())
+    application.include_router(project_router(scenarios, access))
     # FastAPI 0.143 builds included-route Pydantic fields on the first request.
     # Materialize them while the process-wide construction lock still protects
     # warning contexts; serving requests must be read-only with respect to routes.

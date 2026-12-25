@@ -194,6 +194,15 @@ class ScenarioStore:
                 "execution_enabled": False,
             }
 
+    def version_index(self) -> dict:
+        """Resolve all project references against a single validated registry read."""
+        with self.lock:
+            return {
+                (scenario["id"], version["version"]): version
+                for scenario in self._read()["scenarios"]
+                for version in scenario["versions"]
+            }
+
     def history(self, scenario_id: str) -> dict:
         with self.lock:
             state = self._read()
