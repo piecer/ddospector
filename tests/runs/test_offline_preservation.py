@@ -60,6 +60,23 @@ def test_offline_preserves_scenario_owner_and_legacy_routes(owned_pg, state, rec
         "shutdown",
         "after-shutdown",
     ]
+    # The integration receipt must distinguish new captures from idempotent and
+    # read-only operations. The source thread opens exactly one registry per capture.
+    captures = {
+        "missing",
+        "bad-digest",
+        "create",
+        "uncertain",
+        "close-error",
+        "cancel-task",
+        "disconnect",
+        "expiry",
+        "shutdown",
+    }
+    requests = [name for name in proof["checks"] if name not in {"initial", "worker"}]
+    expected = [[name, int(name in captures)] for name in requests]
+    assert proof.get("source_access") == expected, "incorrect per-request S01 access evidence"
+    assert all(type(count) is int for _, count in proof["source_access"])
     assert [item["trigger"] for item in proof["interruptions"]] == [
         "cancel",
         "disconnect",

@@ -52,6 +52,8 @@ def test_s02_plan_tracks_the_current_matrix_not_the_historical_checkpoint():
         assert [r[0] for r in rows(text)] == required
     proposal = (DOCS / "S02_CONTRACT_ALIGNMENT.md").read_text(encoding="utf-8")
     assert re.findall(r"^\| (D\d+) \|", proposal, re.M) == [f"D{i}" for i in range(1, 8)]
+    # Only the follow-up policies were decided, not the full stage or frozen contract.
+    assert re.findall(r"^\| (D\d+) \| [^|]+ \| \*\*확정\*\*:", proposal, re.M) == ["D3", "D5"]
 
 
 def test_s02_client_review_keeps_existing_and_additional_witnesses_separate():
