@@ -8,7 +8,7 @@
 
 ## 분류와 순서
 
-1. `정책`: 원본과 후속 범위가 다르다. 닫힌 경로의 로컬 결과와 정책 결정을 구분한다.
+1. `정책`: 원본과 후속 범위가 다르다. D3·D5의 후속 기준은 확정됐지만 원본 수용을 뜻하지 않는다.
 2. `로컬`: 같은 통합 후보에서 다시 수집할 수 있는 근거다. 다른 후보의 결과를 이월하지 않는다.
 3. `W2 보류`: 기존 회귀 시험만 대조한다. 표에 적힌 나머지 요구를 새로 실행하거나 위임하지 않는다.
 4. `인수 보류`: 로컬 시험과 별도로 원본 판정, 독립 검토 및 승인된 활성 환경 증거가 필요하다.
@@ -29,7 +29,7 @@ R01은 당시 입력과 그 입력에 대한 변경분, 검토표 및 독립 판
 
 | ID | 분류 | 대표 근거 | 대조할 관찰 | 이 근거로 대신할 수 없는 조건 |
 |---|---|---|---|---|
-| A01 | 정책 | `tests/runs/test_offline_preservation.py::test_offline_preserves_scenario_owner_and_legacy_routes` | CLEAN·PREPARED·READY 원본과 티켓·잠금·이력 불변 | S01 보호 목록 차이와 D3·D5 판정, 모든 경로 보존 |
+| A01 | 정책 | `tests/runs/test_offline_preservation.py::test_offline_preserves_scenario_owner_and_legacy_routes` | D3의 닫힌 응답과 D5의 공유 객체·동일 잠금·읽기 전용 접근, CLEAN·PREPARED·READY 원본과 티켓 보존 | S01 보호 목록 차이, 권한 조합별 A12 대조와 최종 후보의 모든 경로 보존 |
 | A02 | 로컬 | `tests/runs/test_offline_repository.py::test_offline_actual_http_process_and_same_volume_restart` | HTTP 202와 독립 SQL, API·동일 볼륨 재시작 전후 대기 행 바이트 | 대기 중 보존은 발행 도중 장애 증거가 아님 |
 | A03 | 로컬 | `tests/runs/test_offline_repository.py::test_revoked_registry_read_cannot_admit` | 스트림 안에서 취소·만료, 늦은 쓰기 없음과 원래 스레드 정리 | 추가 버전 이후에도 이전 캡처만 처리하는지 별도 대조 |
 | A04 | 로컬 | `tests/runs/test_offline_repository.py::test_recovery_across_commit_with_unavailable_source` | 동일 키 예약 하나, 양쪽 조회 순서와 원본 부재·손상 | A18 실제 탭의 명시적 재전송·재로딩을 SQL 시험만으로 대체하지 않음 |
@@ -40,7 +40,7 @@ R01은 당시 입력과 그 입력에 대한 변경분, 검토표 및 독립 판
 | A09 | W2 보류 | `tests/runs/test_worker_lifecycle.py::test_worker_real_outage_reconnect` | 기존 W1의 실제 DB 중단·복귀 또는 재연결 소진 | 단계별 DB·SQL 오류, D1·D2 및 UI까지 결합한 증거 |
 | A10 | W2 보류 | `tests/runs/test_worker_lifecycle.py::test_worker_unaccelerated_300s_queued_deadline` | 가속하지 않은 대기 만료와 미선점 | 중단 후 재연결·기한·시도·공유 정리·종료의 결합 |
 | A11 | 로컬 | `tests/runs/test_offline_capacity.py::test_only_actual_retirement_refunds_one_slot` | 점유 4개와 추가 거절, 실제 정리 때 한 번만 환급 | D7 관찰 종료, 자연 한도와 합성 크기 대조군을 분리 |
-| A12 | 로컬 | `tests/api/test_boundary.py::test_s02_closed_route_order_and_source_isolation` | 닫힌 요청의 읽기 수·거절 순서·부작용 부재 | ASGI와 실제 HTTP를 함께 대조하며 열린 운영 효과를 추정하지 않음 |
+| A12 | 로컬 | `tests/api/test_boundary.py::test_s02_closed_route_order_and_source_isolation` | 닫힌 요청의 읽기 수·거절 순서·부작용 부재 | D3 권한 조합별 ASGI와 닫힌 실제 HTTP를 대조하며 운영 효과를 추정하지 않음 |
 | A13 | 로컬 | `tests/runs/test_http_producer.py::test_http_outage_restart_all_read_families_no_cache` | 중단 중 기존·신규 API의 네 조회 503과 복귀 후 읽기 불변 | 동시 페이지 및 실제 장애 중 UI는 별도 확인 |
 | A14 | W2 보류 | `tests/runs/test_offline_worker_manifest.py::test_same_capture_has_identical_published_bytes` | 같은 캡처를 사용한 서로 다른 최초 실행의 결과 일치 | 동일 Run의 실제 후속 시도 결과 동등성 |
 | A15 | W2 보류 | `tests/runs/test_offline_integrity.py::test_selected_worker_refusals_and_modeled_disposal` | 선택 워커 거절과 정리 모델의 구분 | 실제 워커의 주 오류·후속 정리 실패·비중첩, ACL과 손상 거절 별도 대조 |

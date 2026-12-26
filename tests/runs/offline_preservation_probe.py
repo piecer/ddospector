@@ -8,7 +8,7 @@ import socket
 import stat
 import threading
 import weakref
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,10 +18,12 @@ import psycopg
 from fastapi.testclient import TestClient
 from lease_recovery_probe import ROOT, h, snapshot, supervised_child
 from offline_capture_probe import interrupt_capture
+from s01_legacy import CLOSED_RESPONSES, DENIALS, INHERITED
 
 from aiddos.api import scenario_persistence as io
 from aiddos.api import scenario_recovery as recovery
 from aiddos.api.app import create_app
+from aiddos.api.encoding import strict_json
 from aiddos.api.errors import DraftError
 from aiddos.api.models import TargetInput
 from aiddos.api.scenario_store import ScenarioStore
@@ -34,12 +36,6 @@ from tests.api.scenario_producer import canonical, definition
 
 RUNS = "/api/v1/offline-runs"
 SCENARIOS = "/api/v1/scenarios"
-DENIALS = {
-    "/api/v1/runs": "LIVE_NOT_AVAILABLE",
-    "/api/v1/agent/execute": "AGENT_EXECUTION_NOT_AVAILABLE",
-    "/api/v1/ai-settings/test": "AI_CONNECTION_NOT_AVAILABLE",
-    "/api/v1/ai-settings/models": "AI_CONNECTION_NOT_AVAILABLE",
-}
 
 
 def _seed(path, state):
@@ -134,16 +130,8 @@ def _routes(app):
         ("GET", RUNS + "/{run_id}/events"),
         ("POST", RUNS + "/{run_id}/cancel"),
     }
-    # Method/template pairs from the S01 application, not a count of all
-    # present-day routes. Later unrelated capabilities can legitimately add paths.
-    inherited = {
-        "GET": ("health", "workspace", "ai-settings", "scenarios", "scenarios/{scenario_id}"),
-        "POST": ("targets", "mcp-servers", "skills", "agent/preview", "campaigns", "scenarios"),
-        "PUT": ("agent-profile", "ai-settings", "scenarios/{scenario_id}"),
-    }
-    for method, paths in inherited.items():
-        assert all((method, "/api/v1/" + path) in routes for path in paths)
-    assert all(("POST", route) in routes for route in DENIALS)
+    # Keep later, unrelated capabilities out of the historical coverage check.
+    assert set(INHERITED) <= set(routes), sorted(set(INHERITED) - set(routes))
     return sorted(routes)
 
 
@@ -159,13 +147,16 @@ def _legacy(client, versions):
         patch.object(socket.socket, "connect", side_effect=AssertionError) as connect,
     ):
         for path, code in DENIALS.items():
+            status, message = CLOSED_RESPONSES[code]
             for body in (b"", b"not-json", b"{}", b'{"mode":"LIVE"}'):
                 reply = client.post(
                     path, content=body, headers={"content-type": "application/json"}
                 )
-                assert reply.status_code == 409 and reply.json()["code"] == code
-                assert set(reply.json()) == {"code", "message"}
-                denials.append([path, reply.status_code, reply.json()])
+                assert reply.status_code == status, path
+                assert reply.headers.get("cache-control") == "no-store", path
+                payload = strict_json(reply.content)
+                assert payload == {"code": code, "message": message}, path
+                denials.append([path, reply.status_code, payload])
         draft.assert_not_called()
         source.assert_not_called()
         db.assert_not_called()
@@ -209,6 +200,7 @@ class Guard:
         self.routes = _routes(client.app)
         self.state = state
         self.checks = []
+        self.source_access = []
         self.unchanged()
         self.baseline = _legacy(client, versions)
         self.check("initial")
@@ -230,8 +222,67 @@ class Guard:
         self.unchanged()
         self.checks.append(name)
 
+    @contextmanager
+    def source_window(self, name):
+        # Runs requests only: do not count the independent S01 readbacks in check().
+        history = ScenarioStore.history
+        descriptor = io.descriptor
+        reads, opens, forbidden = [], [], []
+
+        def violation(operation):
+            # Retain the failure even if caught by the caller, never the arguments or ticket.
+            forbidden.append(operation)
+            raise AssertionError(f"unexpected S01 access: {operation}")
+
+        def observe_history(store, scenario_id):
+            if store is not self.peer or store.coordinator is not self.owner:
+                violation("history owner")
+            if store.lock is not self.lock or not self.lock._is_owned():
+                violation("history lock")
+            if scenario_id != self.versions[0]["id"]:
+                violation("history identity")
+            reads.append(threading.get_ident())
+            return history(store, scenario_id)
+
+        def observe_open(path, flags, *args, **kwargs):
+            if path != self.peer.path or kwargs.get("dir_fd") is not None:
+                violation("registry path")
+            if flags != os.O_RDONLY or not self.lock._is_owned():
+                violation("registry access")
+            opens.append(threading.get_ident())
+            return descriptor(path, flags, *args, **kwargs)
+
+        def refuse(operation):
+            def reject(*args, **kwargs):
+                violation(operation)
+
+            return reject
+
+        # This child owns the app and all participating threads. Restore guards
+        # before checking the original ticket and manual save eligibility.
+        with ExitStack() as stack:
+            ticket = property(
+                refuse("ticket read"), refuse("ticket write"), refuse("ticket delete")
+            )
+            stack.enter_context(patch.object(type(self.owner), "ticket", ticket, create=True))
+            writes = ("save", "save_receipt", "_write", "_write_locked")
+            for target, operations in (
+                (ScenarioStore, ("__init__", "_admission", *writes)),
+                (DraftStore, ("_write",)),
+                (io, ("write_frame", "write_candidate")),
+            ):
+                for operation in operations:
+                    stack.enter_context(patch.object(target, operation, refuse(operation)))
+            stack.enter_context(patch.object(ScenarioStore, "history", observe_history))
+            stack.enter_context(patch.object(io, "descriptor", observe_open))
+            yield
+        assert not forbidden, (name, forbidden)
+        assert reads == opens, name
+        self.source_access.append([name, len(reads)])
+
     def call(self, name, method, path, status, body=None, *, code=None):
-        reply = self.client.request(method, path, json=body)
+        with self.source_window(name):
+            reply = self.client.request(method, path, json=body)
         assert reply.status_code == status, name
         assert reply.headers["cache-control"] == "no-store"
         if code is not None:
@@ -344,7 +395,7 @@ def _close_error(guard, value):
 
     try:
         observed = SimpleNamespace(**{**vars(os), "open": track, "close": fail})
-        with patch.object(io, "os", observed):
+        with guard.source_window("close-error"), patch.object(io, "os", observed):
             reply = guard.client.post(RUNS, json={**value, "request_id": str(uuid4())})
         assert len(closed) == 1
         assert reply.status_code == 503 and reply.json()["code"] == "SCENARIO_STATE_UNAVAILABLE"
@@ -416,10 +467,12 @@ def preserve(data, output):
         assert snapshot(db) == before
         for trigger in ("cancel", "disconnect", "expiry", "shutdown"):
             request = {**value, "request_id": str(uuid4())}
-            proof, late = client.portal.call(interrupt_capture, app, request, trigger)
+            name = "cancel-task" if trigger == "cancel" else trigger
+            with guard.source_window(name):
+                proof, late = client.portal.call(interrupt_capture, app, request, trigger)
             assert late == queued["snapshot"] and snapshot(db) == before
             interruptions.append(proof)
-            guard.check("cancel-task" if trigger == "cancel" else trigger)
+            guard.check(name)
         guard.call("after-shutdown", "GET", RUNS, 503, code="RUN_DB_UNAVAILABLE")
         assert snapshot(db) == before
     assert db.closed and manager().closed and not manager().operations
@@ -454,6 +507,7 @@ def preserve(data, output):
         "released": not manager().operations,
         "close_attempts": attempts,
         "checks": guard.checks,
+        "source_access": guard.source_access,
         "routes": guard.routes,
         "legacy": guard.baseline,
         "interruptions": interruptions,

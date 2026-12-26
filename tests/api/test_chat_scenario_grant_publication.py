@@ -76,9 +76,13 @@ def test_sync_ledger_cannot_publish_after_original_clock(client, monkeypatch, mo
         if len(observations["snapshots"]) == 2:
             observations["deadline"] = kwargs["deadline"]
             if mode == "near_deadline":
-                # Leave time for the caller's actual pre-ledger check. The
-                # unchanged retained-row scans then consume the final budget.
-                await asyncio.sleep(max(0, kwargs["deadline"] - monotonic() - 0.004))
+                # A single long timer can wake several milliseconds late. Keep the
+                # original 4 ms target but yield to the loop during the final stretch.
+                # Do not delay or replace any work inside the real transaction.
+                resume_at = kwargs["deadline"] - 0.004
+                await asyncio.sleep(max(0, resume_at - monotonic() - 0.010))
+                while monotonic() < resume_at:
+                    await asyncio.sleep(0)
             observations["final_await_return"] = monotonic()
         return result
 
@@ -134,6 +138,11 @@ def test_sync_ledger_cannot_publish_after_original_clock(client, monkeypatch, mo
         assert begins and begins[0]["time"] < observations["deadline"], (
             "probe did not enter synchronous ledger on time"
         )
+        # The transaction itself, not just the response, must span the deadline.
+        operations = [event["operation"] for event in observations["sql"]]
+        assert operations.count("BEGIN IMMEDIATE") == 1 and "COMMIT" not in operations
+        assert operations[-1] == "ROLLBACK" and operations.count("ROLLBACK") == 1
+        assert observations["sql"][-1]["time"] >= observations["deadline"]
         assert observations["finished"] > observations["deadline"], (
             "probe did not cross original deadline"
         )

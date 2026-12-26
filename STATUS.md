@@ -367,10 +367,12 @@ Node와 Chromium에서 새 HTTP 응답, 변조 대조군, 기존 고정 자료�
 
 ## S02 통합 수용 판정 — 보류
 
-[정합성 보완안](docs/S02_CONTRACT_ALIGNMENT.md)은 원본을 변경하지 않는다.
-기존 감독형 수용과 자동 워커의 복구 요건은 [오류 계약](docs/PHASE1_WORKER.md#error-contracts-by-mode)에서
-구분한다. 닫힌 구성의 거절은 공유 앱 전체의 무조건 거절과 다르다.
-S01 이력·티켓 보존과 읽기 객체의 구조적 동등성도 별도 판단이다.
+2026-12-26 운영자가 [D3·D5 후속 기준](docs/S02_CONTRACT_ALIGNMENT.md)을 확정했다.
+OFFLINE 등록에서 LIVE는 항상 거절한다. 기존 LIVE·AI 연결 및 모델 조회 경로는
+기본 거절과 각자의 운영 권한 검사, 현행 문구를 유지한다. Runs는 공유 앱의 S01
+저장 객체와 같은 잠금으로 이력만 읽고 복구 티켓과 쓰기 경로를 사용하지 않는다.
+이는 원본 변경이나 운영 권한 부여가 아니다. 감독형 수용과 자동 워커의 복구 요건은
+[오류 계약](docs/PHASE1_WORKER.md#error-contracts-by-mode)에서 구분한다.
 
 [통합 검증 계획](docs/S02_ACCEPTANCE_PLAN.md)의 각 행에는 로컬 증거로 대신할 수 없는
 조건이 있다. 대표 시험과 오류 표를 검사하는 [도구 시험](tests/tooling/test_s02_acceptance_plan.py)은

@@ -5,7 +5,7 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
-The [contract alignment proposal](S02_CONTRACT_ALIGNMENT.md) separates differences
+The [alignment decisions and remaining proposals](S02_CONTRACT_ALIGNMENT.md) separates differences
 in behavior from narrower scope and missing evidence. It is not a replacement
 for the original contract or the independent R01 decision.
 
@@ -40,8 +40,11 @@ The automatic daemon is **not** the selected worker. In particular, the existing
 [classifier tests](../tests/runs/test_supervised_worker.py) distinguish a supervised
 uncertain COMMIT from daemon classification of 40003 and 08007. Those tests do not
 establish the [§7.1](stages/S02_RUNS.md) reconnect and affected-ID reconciliation
-contract. The original unconditional LIVE denial and the current authority-dependent
-legacy route must also be distinguished. These checks use closed authority only.
+contract. The [D3 and D5 decisions](S02_CONTRACT_ALIGNMENT.md) apply to the
+shared app, not retroactively to the frozen contract. The owned A01 process runs
+closed. The separate [ASGI authority matrix](../tests/api/test_offline_authority.py)
+uses test-local flags and invalid JSON on legacy endpoints to observe admission to
+validation only. No external effect or operator approval is exercised.
 
 ## Local release checks
 
@@ -462,7 +465,26 @@ and descriptor. Releasing the reader lets the original thread finish both
 finalizers; it does not retroactively make that drain clean. A separate
 close-then-error case checks that a reused descriptor remains usable.
 
-    # From the checkout root with the pinned test image available.
+The [S01 source check](../tests/tooling/test_s02_s01_baseline.py) reads the
+historical Git tree and parses the route decorators and error table without
+running the old application. It checks the [probe's expectations](../tests/runs/s01_legacy.py)
+against that source. The probe itself needs no Git access. It checks the exact
+closed response status, JSON fields and `no-store` from the first request onward,
+not just consistency with the first observation. [D3](S02_CONTRACT_ALIGNMENT.md)
+keeps the current LIVE message only. A different historical message remains a
+recorded difference, not a second accepted response.
+
+D5 keeps one store in the shared app. During OFFLINE requests the probe checks
+the exact store, coordinator and lock at history entry, and the read-only registry
+descriptor under that lock. It rejects ticket access and calls to write or recovery
+admission methods even when no file changes. Replays and idempotency conflicts
+for committed requests, GETs and queued cancellation do not reopen the registry.
+A new request with a mismatched digest reads it once before `RUN_SOURCE_CONFLICT`.
+The separate post-request checks of manual S01 save eligibility run outside
+the Runs observation window.
+
+    # Use a checkout with the original Git history and the pinned local test image.
+    make test-tooling
     uv run --frozen pytest -q tests/runs/test_offline_preservation.py
 
 The original [S02 baseline](stages/S02_RUNS.md#1-product-outcome-and-compatibility)

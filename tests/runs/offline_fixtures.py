@@ -122,6 +122,7 @@ def application_probe(owner, case):
             "tests/runs/offline_fixtures.py",
             "tests/runs/offline_probe.py",
             "tests/runs/offline_preservation_probe.py",
+            "tests/runs/s01_legacy.py",
             "tests/runs/offline_capture_probe.py",
             "tests/runs/test_offline_preservation.py",
             "tests/runs/lease_recovery_probe.py",
