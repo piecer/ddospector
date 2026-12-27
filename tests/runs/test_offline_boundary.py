@@ -22,7 +22,16 @@ def request_body(**updates):
 
 
 def test_offline_missing_configuration_preserves_legacy(tmp_path, monkeypatch):
-    monkeypatch.delenv("AIDDOS_RUN_DB_SOCKET", raising=False)
+    # Pin the closed, unconfigured app before its routers capture startup settings.
+    for prefix in ("DDOSPECTOR", "AIDDOS"):
+        for suffix in ("RUN_DB_SOCKET", "SCENARIO_RECOVERY_TICKET"):
+            monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
+    monkeypatch.delenv("DDOSPECTOR_LIVE_OUTBOUND", raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unconfigured OFFLINE admission reached the database driver")
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", forbidden)
     with TestClient(
         create_app(state_path=tmp_path / "draft.json"), base_url="http://localhost"
     ) as client:

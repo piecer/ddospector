@@ -11,14 +11,23 @@ These identity strings follow the operator's `NAME.md`. They describe the projec
 ## Public entry points
 
 ```sh
+# Separate entry points, not a startup sequence.
 uv sync --frozen
 .venv/bin/python -m uvicorn ddospector.api.app:app --host 127.0.0.1 --port 5180 --workers 1 --no-proxy-headers
 .venv/bin/python -m ddospector.api.scenario_recovery --help
+.venv/bin/python -m ddospector.runs.reconcile --help
 .venv/bin/python -m ddospector.runs.migrate
-.venv/bin/python -m ddospector.runs.worker
+# Set RUN_ID to the exact lowercase UUIDv4 of the selected, never-attempted queued Run.
+.venv/bin/python -m ddospector.runs.worker --run-id "$RUN_ID"
 ```
 
 The migration and worker require the existing separately provisioned private PostgreSQL endpoint. These examples are not automatic setup or authority to start a service. `make api` and `make runs-migrate` use the new public module names.
+
+For [supervised OFFLINE execution](PHASE1_WORKER.md), `make worker` and
+`make worker-once` both require an explicit `RUN_ID`. Do not omit `--run-id`
+from the Python command: that selects the historical automatic worker, not
+supervised execution. Neither entry-point compatibility nor this example
+approves automatic recovery.
 
 The internal `aiddos` implementation package remains installed. The new `ddospector` entry modules delegate to the existing functions and app object rather than loading a second implementation. This preserves shared class identities, locks, owner registries, legacy imports and existing producer-origin evidence. The new namespace exposes the documented entry points, not a second copy of every internal module. Existing `python -m aiddos...` commands still work.
 

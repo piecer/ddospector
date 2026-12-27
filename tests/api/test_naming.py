@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 app_module = importlib.import_module("aiddos.api.app")
+CLI_ENTRIES = ("api.scenario_recovery", "runs.migrate", "runs.worker", "runs.reconcile")
 CASES = [
     pytest.param(None, None, None, id="no-env"),
     pytest.param("legacy", None, "legacy", id="old-only"),
@@ -115,6 +116,31 @@ def test_worker_config_socket_selection(monkeypatch, old, new, expected):
     assert seen == [expected]
 
 
+@pytest.mark.parametrize("old,new,expected", CASES)
+def test_inspection_socket_selection_stops_before_storage(monkeypatch, capsys, old, new, expected):
+    from uuid import uuid4
+
+    from aiddos.runs import config, reconcile
+    from ddospector.runs import reconcile as public
+
+    setting(monkeypatch, "RUN_DB_SOCKET", old, new)
+    seen = []
+
+    def capture(socket):
+        seen.append(socket)
+        # These inputs are absent, empty or relative, never valid socket directories.
+        return config.parameters(socket)
+
+    def forbidden():
+        pytest.fail("Invalid inspection configuration reached the driver")
+
+    monkeypatch.setattr(reconcile, "parameters", capture)
+    monkeypatch.setattr(reconcile, "driver", forbidden)
+    assert public.main(["inspect", "--run-id", str(uuid4())]) == 78
+    assert seen == [expected]
+    assert capsys.readouterr().out == '{"schema_version":1,"status":"REFUSED"}\n'
+
+
 def test_distribution_metadata_and_wheel_packages():
     import tomllib
 
@@ -141,7 +167,7 @@ def test_public_uvicorn_app_identity():
     assert import_from_string("ddospector.api.app:app") is app_module.app
 
 
-@pytest.mark.parametrize("entry", ["api.scenario_recovery", "runs.migrate", "runs.worker"])
+@pytest.mark.parametrize("entry", CLI_ENTRIES)
 def test_public_entry_main_identity(entry):
     assert importlib.util.find_spec("ddospector") is not None
     public = importlib.import_module(f"ddospector.{entry}")
@@ -149,7 +175,7 @@ def test_public_entry_main_identity(entry):
     assert public.main is legacy.main
 
 
-@pytest.mark.parametrize("entry", ["api.scenario_recovery", "runs.migrate", "runs.worker"])
+@pytest.mark.parametrize("entry", CLI_ENTRIES)
 def test_public_module_delegates_exit(monkeypatch, entry):
     import runpy
     import sys

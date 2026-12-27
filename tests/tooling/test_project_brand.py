@@ -37,6 +37,20 @@ def test_public_make_commands_use_ddospector_entrypoints():
     assert "--workers 1 --no-proxy-headers" in makefile
 
 
+def test_worker_examples_select_one_run_instead_of_starting_the_daemon():
+    # An invocation with no --run-id selects the historical automatic queue.
+    entry = ".venv/bin/python -m ddospector.runs.worker"
+    guide = (ROOT / "docs/NAMING.md").read_text()
+    examples = [
+        line.strip() for line in guide.splitlines()
+        if re.search(r"-m\s+(?:aiddos|ddospector)\.runs\.worker\b", line)
+    ]
+    assert examples == [f'{entry} --run-id "$RUN_ID"']
+    makefile = (ROOT / "Makefile").read_text()
+    assert "worker: worker-once" in makefile.splitlines()
+    assert f'worker-once:\n\t{entry} --run-id "$$RUN_ID"\n' in makefile
+
+
 def test_all_owned_uvicorn_cli_paths_pin_one_worker():
     sources = [
         (ROOT / "Makefile").read_text(),

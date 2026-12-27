@@ -10,17 +10,23 @@ from test_chat_transport import settled, submit
 from aiddos.api.app import create_app
 
 
-def test_chat_body_limit_is_preframework_and_legacy_denials_stay_unconditional(tmp_path):
+def test_chat_body_limit_and_legacy_denials_with_closed_authority(tmp_path, monkeypatch):
+    for name in ("DDOSPECTOR_LIVE_OUTBOUND", "DDOSPECTOR_AI_OUTBOUND"):
+        monkeypatch.delenv(name, raising=False)
     with TestClient(
         create_app(state_path=tmp_path / "draft.json"), base_url="http://localhost"
     ) as client:
-        result = client.post(
-            "/api/v1/chat/sessions",
-            content=b"x" * 32769,
-            headers={"Content-Type": "application/json"},
-        )
-        assert result.status_code == 413
-        assert result.json()["code"] == "CHAT_BODY_TOO_LARGE"
+        # At the byte cap malformed JSON reaches grammar validation, not a handler.
+        for size, status, code in [
+            (32768, 422, "VALIDATION_ERROR"),
+            (32769, 413, "CHAT_BODY_TOO_LARGE"),
+        ]:
+            result = client.post(
+                "/api/v1/chat/sessions",
+                content=b"x" * size,
+                headers={"Content-Type": "application/json"},
+            )
+            assert (result.status_code, result.json()["code"]) == (status, code)
         for path, code in [
             ("runs", "LIVE_NOT_AVAILABLE"),
             ("agent/execute", "AGENT_EXECUTION_NOT_AVAILABLE"),
