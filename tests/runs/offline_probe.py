@@ -46,7 +46,14 @@ APPLICATION_CASES = {
 }
 
 
-def execute(handoff):
+def _admission_origin(probe, handoff):
+    # Record the selected function's actual module file, not the requested family.
+    path = Path(probe.__code__.co_filename).resolve().relative_to(ROOT).as_posix()
+    assert path in handoff["source"]
+    return path
+
+
+def execute(handoff, handoff_sha256):
     import psycopg
     from fastapi.testclient import TestClient
 
@@ -57,10 +64,17 @@ def execute(handoff):
     assert sys.prefix == handoff["prefix"] and sys.executable == handoff["python"]
     assert Path(psycopg.__file__).is_relative_to(ROOT / ".venv")
     assert h.identity_of(handoff["owner"]["pid"]) == handoff["owner"]
-    assert all(
-        hashlib.sha256((ROOT / p).read_bytes()).hexdigest() == sha
-        for p, sha in handoff["source"].items()
-    )
+    admission = handoff["case"].startswith(("capture-", "append-", "recovery-"))
+    if admission:
+        from offline_fixtures import application_sources
+
+        # Rebuild the inventory locally. Do not read arbitrary paths from this handoff.
+        assert handoff["source"] == application_sources(handoff["case"])
+    else:
+        assert all(
+            hashlib.sha256((ROOT / p).read_bytes()).hexdigest() == sha
+            for p, sha in handoff["source"].items()
+        )
     output = Path(handoff["output"])
     endpoint = Path(handoff["socket"])
     assert output.is_relative_to(ROOT / "implementation-evidence")
@@ -107,6 +121,8 @@ def execute(handoff):
         "module": app_module.__file__,
         "pid": h.process_identity(),
     }
+    if admission:
+        result["handoff_sha256"] = handoff_sha256
     case = handoff["case"]
     if case in {"client-wire", "release-clean", "release-mixed"} or case.startswith(
         ("integrity-", "manifest-")
@@ -425,6 +441,7 @@ def execute(handoff):
             if handoff["case"].startswith("recovery-"):
                 from offline_replay_probe import recover
 
+                result["probe_source"] = _admission_origin(recover, handoff)
                 with connect_sync(**h.connection_parameters(endpoint), autocommit=True) as db:
                     result["recovery"] = recover(client, db, output, scenario, handoff["case"])
                 (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -453,10 +470,12 @@ def execute(handoff):
                     if group == "capture":
                         from offline_capture_probe import revoked_capture
 
+                        result["probe_source"] = _admission_origin(revoked_capture, handoff)
                         result[group] = revoked_capture(client, db, value, detail, condition)
                     else:
                         from offline_snapshot_probe import append_after_capture
 
+                        result["probe_source"] = _admission_origin(append_after_capture, handoff)
                         result[group] = append_after_capture(
                             client, db, value, detail, condition, handoff
                         )
@@ -1089,9 +1108,10 @@ if __name__ == "__main__":
         )
         sys.exit(0)
     receipt = Path(sys.argv[1])
-    data = json.loads(receipt.read_text())
+    raw = receipt.read_bytes()
+    data = json.loads(raw)
     try:
-        execute(data)
+        execute(data, hashlib.sha256(raw).hexdigest())
     except BaseException as exc:
         frames = [
             {"file": f.filename, "line": f.lineno, "function": f.name}
