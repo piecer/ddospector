@@ -1,9 +1,49 @@
 """Real owned PostgreSQL application admission tests."""
 
+import hashlib
+import json
+from pathlib import Path
+
 import pytest
 from offline_fixtures import application_probe
 
 pytestmark = pytest.mark.requires_docker
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _admission_probe(owner, case, module, record_property):
+    directory = owner.directory / ("application-" + case)
+    record_property("evidence_directory", str(directory))
+    result = application_probe(owner, case)
+    raw = (directory / "handoff.json").read_bytes()
+    handoff = json.loads(raw)
+    assert handoff["case"] == result["case"] == case
+    assert handoff["root"] == str(ROOT) and handoff["output"] == str(directory)
+    # Derive the required files independently of the launcher and its case dispatch.
+    required = {
+        "Makefile",
+        "pyproject.toml",
+        "uv.lock",
+        "src/aiddos/runs/migrations/001_offline_runs.sql",
+        "tests/api/scenario_producer.py",
+        "tests/runs/conftest.py",
+        "tests/runs/lease_recovery_probe.py",
+        "tests/runs/offline_fixtures.py",
+        "tests/runs/offline_probe.py",
+        "tests/runs/phase1_probe.py",
+        "tests/runs/test_offline_repository.py",
+        "tools/s02_harness.py",
+        f"tests/runs/{module}.py",
+    }
+    required.update(str(p.relative_to(ROOT)) for p in (ROOT / "src").rglob("*.py"))
+    assert set(handoff["source"]) == required, case
+    for name in sorted(required):
+        digest = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        assert handoff["source"][name] == digest, name
+    assert result["probe_source"] == f"tests/runs/{module}.py"
+    assert result["handoff_sha256"] == hashlib.sha256(raw).hexdigest()
+    record_property("handoff_sha256", result["handoff_sha256"])
+    return result
 
 
 def test_offline_missing_schema_never_migrates(owned_pg):
@@ -46,8 +86,8 @@ def test_offline_idempotency_and_reads_never_reopen_source(owned_pg):
 @pytest.mark.parametrize("order", ["read-first", "commit-first"])
 def test_recovery_across_commit_with_unavailable_source(owned_pg, order, source, record_property):
     case = f"recovery-{order}-{source}"
-    record_property("evidence_directory", str(owned_pg.directory / ("application-" + case)))
-    proof = application_probe(owned_pg, case)["recovery"]
+    result = _admission_probe(owned_pg, case, "offline_replay_probe", record_property)
+    proof = result["recovery"]
     assert proof["first_lookup"] == (404 if order == "read-first" else 200)
     assert proof["source_bytes"] == 8192
     assert proof["early_replay"] == (
@@ -77,8 +117,7 @@ def test_offline_disconnect_revokes_before_late_acquisition(owned_pg):
 @pytest.mark.parametrize("trigger", ["cancel", "disconnect", "expiry"])
 def test_revoked_registry_read_cannot_admit(owned_pg, trigger, record_property):
     case = "capture-" + trigger
-    record_property("evidence_directory", str(owned_pg.directory / ("application-" + case)))
-    result = application_probe(owned_pg, case)
+    result = _admission_probe(owned_pg, case, "offline_capture_probe", record_property)
     proof = result["capture"]
     assert proof["trigger"] == trigger
     assert proof["status"] == (None if trigger == "cancel" else 503)
@@ -92,8 +131,7 @@ def test_revoked_registry_read_cannot_admit(owned_pg, trigger, record_property):
 @pytest.mark.parametrize("condition", ["missing", "corrupt", "quarantined"])
 def test_capture_precedes_append_and_survives_source_change(owned_pg, condition, record_property):
     case = "append-" + condition
-    record_property("evidence_directory", str(owned_pg.directory / ("application-" + case)))
-    result = application_probe(owned_pg, case)
+    result = _admission_probe(owned_pg, case, "offline_snapshot_probe", record_property)
     proof = result["append"]
     assert proof["condition"] == condition and proof["appended"]["version"] == 2
     assert proof["queued"]["snapshot"] == result["response"]["body"]["snapshot"]

@@ -8,6 +8,34 @@ from pathlib import Path
 from tools import s02_harness as h
 
 ROOT = Path(__file__).resolve().parents[2]
+ADMISSION_PROBES = {
+    "capture": "tests/runs/offline_capture_probe.py",
+    "append": "tests/runs/offline_snapshot_probe.py",
+    "recovery": "tests/runs/offline_replay_probe.py",
+}
+
+
+def application_sources(case):
+    paths = {str(p.relative_to(ROOT)) for p in (ROOT / "src").rglob("*.py")}
+    family = case.partition("-")[0]
+    if family in ADMISSION_PROBES:
+        # A03/A04 share the fixture and seed, but execute different helpers.
+        paths.update((
+            "Makefile",
+            "pyproject.toml",
+            "uv.lock",
+            "src/aiddos/runs/migrations/001_offline_runs.sql",
+            "tests/api/scenario_producer.py",
+            "tests/runs/conftest.py",
+            "tests/runs/lease_recovery_probe.py",
+            "tests/runs/offline_fixtures.py",
+            "tests/runs/offline_probe.py",
+            "tests/runs/phase1_probe.py",
+            "tests/runs/test_offline_repository.py",
+            "tools/s02_harness.py",
+            ADMISSION_PROBES[family],
+        ))
+    return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sorted(paths)}
 
 
 def application_probe(owner, case):
@@ -25,10 +53,7 @@ def application_probe(owner, case):
         "socket_root": str(owner.socket.parent.parent),
         "output": str(output),
         "case": case,
-        "source": {
-            str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted((ROOT / "src").rglob("*.py"))
-        },
+        "source": application_sources(case),
     }
     if case in {"release-clean", "release-mixed"}:
         for name in (
@@ -150,7 +175,8 @@ def application_probe(owner, case):
             original = json.loads(origin.read_bytes())["source"]
             assert handoff["source"] == original, "durability source changed"
     receipt = output / "handoff.json"
-    receipt.write_text(json.dumps(handoff, indent=2) + "\n")
+    payload = (json.dumps(handoff, indent=2) + "\n").encode()
+    receipt.write_bytes(payload)
     assert Path(sys.prefix) == ROOT / ".venv"
     observations = []
     result = h.run_child(
@@ -184,4 +210,10 @@ def application_probe(owner, case):
         if lines != [(output / "shutdown.json").read_bytes() + b"\n"]:
             raise AssertionError("RELEASE_DRAIN_DIAGNOSTIC_MISMATCH")
         (output / "diagnostic.jsonl").write_bytes(lines[0])
-    return json.loads((output / "result.json").read_text())
+    report = json.loads((output / "result.json").read_text())
+    if case.partition("-")[0] in ADMISSION_PROBES:
+        # Compare with the bytes sent, not just two files left by the child.
+        assert receipt.read_bytes() == payload, "ADMISSION_HANDOFF_CHANGED"
+        assert report["handoff_sha256"] == hashlib.sha256(payload).hexdigest()
+        assert handoff["source"] == application_sources(case), "ADMISSION_SOURCE_CHANGED"
+    return report

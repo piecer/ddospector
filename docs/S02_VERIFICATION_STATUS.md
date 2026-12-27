@@ -562,13 +562,26 @@ database loss during commit, worker recovery or acceptance of the full stage.
 
 ## Registry capture checks
 
+The A03 capture/append and A04 replay tests bind each private `handoff.json` to
+its child result and the JUnit `handoff_sha256` property. Check the exact file
+bytes, including the final newline, and the case-specific `probe_source` before
+using the result. The inventory includes the root `Makefile` that supplies
+`runs-migrate`. The child checks the inputs before admission; the parent
+compares them again after exit. These checks cover source files at those
+boundaries, not changes made and reverted between them. Older handoffs that
+only list product Python files do not provide the additional evidence.
+
+Use the JUnit file printed by `make test-runs` for the full suite. For the
+individual commands below, set `OUT` to a new private directory outside the
+checkout and retain the `evidence_directory` trees referenced by the XML.
+
 The A03 regression in [the admission suite](../tests/runs/test_offline_repository.py)
 uses in-process ASGI requests, a real S01 registry and an isolated PostgreSQL
 database. It tests two sides of the snapshot boundary, not W2 or full S02
 acceptance. Run the following from a prepared checkout:
 
     # Select the capture tests without overlapping another pytest process.
-    uv run --frozen pytest tests/runs/test_offline_repository.py -k 'revoked_registry_read or capture_precedes_append' -q
+    uv run --frozen pytest tests/runs/test_offline_repository.py -k 'revoked_registry_read or capture_precedes_append' -q --junitxml="${OUT:?}/a03.xml"
 
 **Revoked before admission.** The [reader probe](../tests/runs/offline_capture_probe.py)
 pauses after the first byte of the real registry stream. This is not the
@@ -621,7 +634,7 @@ maximum-size scenario and test missing and corrupt registries separately.
   not a worker-driven demonstration of reaching maximum capacity.
 
     # Owned PostgreSQL required. Do not overlap with other pytest jobs.
-    uv run --frozen pytest tests/runs/test_offline_repository.py -q
+    uv run --frozen pytest tests/runs/test_offline_repository.py -q --junitxml="${OUT:?}/repository.xml"
 
 These are scoped admission and reload checks. They do not replace final
 integration, the broader browser recovery matrix or deferred W2 work.
