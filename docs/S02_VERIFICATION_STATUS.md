@@ -5,9 +5,17 @@ supervised single-run OFFLINE Phase 1 is complete; see `PHASE1_ACCEPTANCE.md` an
 `PHASE1_LOCAL.md`. Historical checkpoints are preserved below, separately from
 the narrower follow-up checks. They are not the Phase 1 acceptance list.
 
-The [alignment decisions and remaining proposals](S02_CONTRACT_ALIGNMENT.md) separates differences
-in behavior from narrower scope and missing evidence. It is not a replacement
-for the original contract or the independent R01 decision.
+The [alignment decisions and verification criteria](S02_CONTRACT_ALIGNMENT.md) separate
+behavior differences from narrower scope and missing evidence. They do not
+replace the original contract or the independent R01 decision.
+
+The [W2 entry review](S02_ACCEPTANCE_PLAN.md#w2-entry) maps the nine deferred
+rows to existing observations at the tree committed as `6c241bb`. In particular,
+W1 includes real outage, retry-exhaustion and deadline cases. The gaps concern
+what those cases do **not** establish together. No new fault campaign ran.
+The [interruption record](S02_ACCEPTANCE_PLAN.md#w2-allowance) establishes the
+provider block, not how many W2 executions or corrections remain. Historical
+receipt paths below are not evidence that those files exist in this checkout.
 
 ## Canonical local gates
 
@@ -40,7 +48,9 @@ The automatic daemon is **not** the selected worker. In particular, the existing
 [classifier tests](../tests/runs/test_supervised_worker.py) distinguish a supervised
 uncertain COMMIT from daemon classification of 40003 and 08007. Those tests do not
 establish the [§7.1](stages/S02_RUNS.md) reconnect and affected-ID reconciliation
-contract. The [D3 and D5 decisions](S02_CONTRACT_ALIGNMENT.md) apply to the
+contract. The [D1, D2 and D4 decisions](S02_CONTRACT_ALIGNMENT.md#worker-entry-decisions)
+confirm the mode boundary and required behavior, not daemon compliance or
+permission to resume. The [D3 and D5 decisions](S02_CONTRACT_ALIGNMENT.md) apply to the
 shared app, not retroactively to the frozen contract. The owned A01 process runs
 closed. The separate [ASGI authority matrix](../tests/api/test_offline_authority.py)
 uses test-local flags and invalid JSON on legacy endpoints to observe admission to
@@ -711,12 +721,12 @@ worker/database campaign, not a test result or an instruction to restart it.
 | A02 | [One queued Run across API and same-volume PostgreSQL restarts](#queued-run-restart-checks), with independent SQL and original HTTP bytes | Recheck on the integrated candidate. Terminal-state restart and worker outages are separate rows. |
 | A03 | No new capture-barrier witness at M1-5; see [subsequent admission evidence](#registry-capture-checks) | Revalidate both sides of the capture boundary with the final integrated source. |
 | A04 | Earlier acknowledgement loss and by-request reads; see [later replay checks](#request-replay-checks) | Recheck the combined receipt, source and storage cases on the final integrated candidate. |
-| A05 | Supervised exclusive-lock contention | Not concurrent daemon claims or ambiguous claim recovery; requires W2. |
-| A06 | M1-2 fences late writes; M1-4 releases old ownership | Need real interrupted/resumed owner and replacement-claim evidence under W2. |
+| A05 | Supervised exclusive lock. In W1, three Runs reached success with at most two concurrent leases. | Single-Run contention, pre-claim SQL abort and uncertain claim recovery still need W2. |
+| A06 | M1-2 fences late writes. W1 resumed the old owner after the successor had already succeeded. | Check rejection during an active replacement lease and distinguish a normal stale guard from a repository failure during cleanup. |
 | A07 | M1-3 exercises 11 cancellation/publication cases | Claim, failure and deadline overlap across the full lock-order matrix still need W2. |
-| A08 | API restart preserved recovered history and the new result | All terminal states across worker and database restarts and atomic aborts remain unverified as a set. |
-| A09 | Supervised diagnostic classification is separate from daemon policy | Real database outage, SQLSTATE, disposal and reconnect campaign deferred to W2. |
-| A10 | First-attempt natural lease expiry | Not retry exhaustion, full 300-second deadline, watchdog or disposal timing. |
+| A08 | API restart preserved recovered history and the new result. W1 injected an exception before the completion COMMIT. | The injected exception was neither a SQLSTATE nor an ambiguous acknowledgement. All terminal states across API, worker and database restarts remain open as a set. |
+| A09 | W1 observed an owned database outage, recovery and reconnect exhaustion in separate cases. | Phase-specific SQL failures, retirement, reconnect and prior/fresh UI behavior still need integrated evidence. |
+| A10 | Separate W1 checks cover a real 300-second queued deadline, interruption exhaustion, a row-lock deadline and nonquiescent exits. | Verify attempts and deadlines across abort/reconnect together with scheduling, shared disposal grace and actual exit. |
 | A11 | [Concurrent final-place admission, reservations, size boundaries and late slot retirement](#capacity-and-retirement-checks) | Repeat on the integrated candidate. Synthetic size controls do not establish worker reachability. |
 | A12 | [HTTP, ASGI and storage controls](#request-rejection-checks) cover malformed input, legacy denial and pre-admission effects | Revalidate on the final integrated candidate. The audit is scoped to the observed paths. |
 | A13 | [Concurrent pages, storage readiness and outage reads](#read-consistency-and-recovery-checks) supplement the four GET families after reconciliation | Repeat on the integrated candidate. Worker outage and browser stale-state checks are separate. |

@@ -1,9 +1,26 @@
 # STATUS
 
-측정 기준: 2026-12-07 로컬 gate와 PR #5 workflow head `4774f91` hosted 결과. 이후 상태 문서 갱신 포함.
-게이트는 단독 runner에서 순서대로 실행했다(두 pytest 프로세스 동시 실행은 basetemp 공유로 false failure를 만든다).
+## 현재 기준 — 2026-12-27
 
-## 지금 되는 것
+`6c241bb`에 [요청별 정리 관찰](docs/S02_VERIFICATION_STATUS.md#capacity-and-retirement-checks),
+매니페스트 시험 분할, Skill 조회 호환과 Runs·Chat 캡처 갱신을 반영했다.
+커밋 트리는 전체 검증을 거친 `7d834c0148c69cd9da28629efabdd80e84d6e971`과 같다.
+
+- 커밋 전: lint·test·build·test-e2e·변경 검사 통과. 일반 10,035건 통과, 건너뜀 0건.
+  Chromium 299건은 별도 집계다. 이전 Chat 4건과 Runs 원본 불일치는 해소됐다.
+- 커밋 후: 별도 체크아웃에서 부모·트리·변경분을 대조했고 doctor·lint·build가 통과했다.
+  비공개 검증 기록 `w2-entry-7GDKmAzY`의 `exact-doctor.log`, `exact-lint.log`, `exact-build.log`에
+  결과를 보존했다. Python 849건, 웹 142건, 워커 모드·도구 54건은 집중 시험으로, 전체 결과에 더하지 않는다.
+- [D1·D2·D4 확정](docs/S02_CONTRACT_ALIGNMENT.md#worker-entry-decisions): COMMIT 결과 불명 처리,
+  정상 소유권 거절과 저장소 오류의 구분, 감독형 지정 실행의 경계를 정했다.
+- [W2 보류](docs/S02_ACCEPTANCE_PLAN.md#w2-allowance): 제공자 차단과 한도 초기화 금지는 확인했다.
+  실행·보정 잔여량은 미확인이다. 보류 9개 행의 기존 근거 대조는 재개나 수용이 아니다.
+  감독형 단일 실행만 수용됐고 S02 전체는 **NO-GO**다. S03 진입이나 운영 반영은 허용하지 않는다.
+
+## 이전 측정 — 2026-12-07
+
+로컬 gate와 PR #5 workflow head `4774f91`의 당시 결과다. 이후 기록은 날짜별로 구분한다.
+게이트는 단독 runner에서 순서대로 실행했다(두 pytest 프로세스 동시 실행은 basetemp 공유로 false failure를 만든다).
 
 | 게이트 | 실측 결과 |
 |---|---|
@@ -409,8 +426,9 @@ OFFLINE 등록에서 LIVE는 항상 거절한다. 기존 LIVE·AI 연결 및 모
 
 ## 다음
 
-1. [S02 미충족 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward): 로컬 검증과 전체 수용은 별개다. W2 자동 복구·다중 워커 시험과 운영 검증은 계속 보류한다. 같은 최종 소스의 통합 검증과 별도 승인된 운영 전제까지 충족해야 S02를 수용할 수 있다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
-2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
+1. [W2 재개 조건](docs/S02_ACCEPTANCE_PLAN.md#w2-allowance): 당시 승인·시도별 차감 및 회수 원본을 확보해 잔여 한도를 산정한다. 차단 해소·별도 실행 권한·독립 계약 검토 전에는 재개하지 않는다.
+2. [S02 미충족 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward): 전체 수용에는 같은 최종 소스의 통합 검증과 별도 승인된 운영 전제가 필요하다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
+3. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 
 ## M0 체크리스트
 
