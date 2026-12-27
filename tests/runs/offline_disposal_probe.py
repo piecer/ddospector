@@ -111,6 +111,9 @@ async def _observe(client, db, value, abort, closed):
                 assert owner.operations == {op} and op.cleanup_pending and not op.coordinator.done()
                 assert attempts == held and not handle.closed and snapshot(db) == observed
             grace = round((time.monotonic() - start) * 1000, 3)
+            record = op.cleanup_observation
+            assert record.outcome == "STILL_HELD" and record.observed_ns >= record.deadline_ns
+            assert not op.coordinator.cancelling()
             occupancy.append(len(owner.operations))
         finally:
             decide.set()
@@ -119,7 +122,7 @@ async def _observe(client, db, value, abort, closed):
             for operation in operations:
                 await asyncio.wait_for(asyncio.shield(operation.coordinator), 3)
         occupancy.append(len(owner.operations))
-        assert op.primary is primary
+        assert op.primary is primary and op.cleanup_observation is record
         assert (op.primary.sqlstate if abort else op.primary) == ("55P03" if abort else None)
         assert handle.closed is closed and op.settled() is closed
         assert op.close_attempted and not op.cleanup_pending

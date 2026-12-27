@@ -54,14 +54,14 @@ it.each([
       ).rejects.toThrow();
   },
 );
-it("Skill detail and list results preserve literal identifiers, UTF8 budgets, ordered paging and closed nested keys", async () => {
+it.each(["1.0.0", "1.1.0"])("Skill %s detail and list results preserve literal identifiers, UTF8 budgets, ordered paging and closed nested keys", async (version) => {
   const args = { kind: "skill", id: "literal-id" };
   const detail = {
     id: "literal-id",
     name: " 이름 ",
     category: "analysis",
     status: "draft",
-    version: "1.0.0",
+    version,
     description: "description",
     instructions: "<img src=x> untrusted data",
   };
@@ -118,6 +118,15 @@ it("Skill detail and list results preserve literal identifiers, UTF8 budgets, or
   expect(
     await parser.parseTranscript({ ...transcript, calls: [list] }),
   ).toBeTruthy();
+  for (const badVersion of ["1.1.1", "1.1.0 ", "2.0.0", 1.1, null]) {
+    const items = [{ ...list.result.items[0], version: badVersion }];
+    await expect(
+      parser.parseTranscript({
+        ...transcript,
+        calls: [{ ...list, result: { ...list.result, items } }],
+      }),
+    ).rejects.toThrow();
+  }
   await expect(
     parser.parseTranscript({
       ...transcript,

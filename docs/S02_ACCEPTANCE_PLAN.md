@@ -39,7 +39,7 @@ R01은 당시 입력과 그 입력에 대한 변경분, 검토표 및 독립 판
 | A08 | W2 보류 | `tests/runs/test_worker_lifecycle.py::test_worker_completion_precommit_atomic_rollback` | 완료 직전 중단에서 결과·이벤트·할당량 부분 발행 없음 | 모든 종결 상태의 API·워커·PG 재시작 전후 불변성 |
 | A09 | W2 보류 | `tests/runs/test_worker_lifecycle.py::test_worker_real_outage_reconnect` | 기존 W1의 실제 DB 중단·복귀 또는 재연결 소진 | 단계별 DB·SQL 오류, D1·D2 및 UI까지 결합한 증거 |
 | A10 | W2 보류 | `tests/runs/test_worker_lifecycle.py::test_worker_unaccelerated_300s_queued_deadline` | 가속하지 않은 대기 만료와 미선점 | 중단 후 재연결·기한·시도·공유 정리·종료의 결합 |
-| A11 | 로컬 | `tests/runs/test_offline_capacity.py::test_only_actual_retirement_refunds_one_slot` | 점유 4개와 추가 거절, 실제 정리 때 한 번만 환급 | D7 관찰 종료, 자연 한도와 합성 크기 대조군을 분리 |
+| A11 | 로컬 | `tests/runs/test_offline_capacity.py::test_only_actual_retirement_refunds_one_slot` | 점유 4개와 추가 거절, 실제 정리 시 한 번만 반환. `test_staggered_cleanup_observation`에서 D7 제품 기록과 독립 시각·점유를 대조 | 최종 후보에서 재검증하고 자연 한도와 합성 크기 대조군을 분리 |
 | A12 | 로컬 | `tests/api/test_boundary.py::test_s02_closed_route_order_and_source_isolation` | 닫힌 요청의 읽기 수·거절 순서·부작용 부재 | D3 권한 조합별 ASGI와 닫힌 실제 HTTP를 대조하며 운영 효과를 추정하지 않음 |
 | A13 | 로컬 | `tests/runs/test_http_producer.py::test_http_outage_restart_all_read_families_no_cache` | 중단 중 기존·신규 API의 네 조회 503과 복귀 후 읽기 불변 | 동시 페이지 및 실제 장애 중 UI는 별도 확인 |
 | A14 | W2 보류 | `tests/runs/test_offline_worker_manifest.py::test_same_capture_has_identical_published_bytes` | 같은 캡처를 사용한 서로 다른 최초 실행의 결과 일치 | 동일 Run의 실제 후속 시도 결과 동등성 |

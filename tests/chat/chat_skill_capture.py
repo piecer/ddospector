@@ -117,6 +117,15 @@ def run_variant(app, provider, variant):
     }
 
 
+def portable_capture(result):
+    """Commit to the private result without publishing process identities or commands."""
+    variants = []
+    for row in result["variants"]:
+        cleanup = {key: row["cleanup"][key] for key in ("actual_exit", "cleanup_verified")}
+        variants.append({**row, "cleanup": cleanup})
+    return {**result, "variants": variants, "private_result_sha256": harness.digest(result)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -190,7 +199,7 @@ def main(argv=None):
                     "provenance": (
                         "actual_current_native_http_all_variants_synthetic_provider_not_real_model"
                     ),
-                    "capture": result,
+                    "capture": portable_capture(result),
                     "source_pre": source,
                     "source_post": after,
                     "producer_inputs": [

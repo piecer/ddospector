@@ -227,6 +227,11 @@ async def _run(app, data, scenario):
             mode = data["case"].removeprefix("capacity-")
             if mode == "admission":
                 proof = await _admission(client, db, params, scenario)
+            elif mode in {"observe-close", "observe-rollback"}:
+                from offline_custody_probe import observe_cleanup
+
+                first = mode.removeprefix("observe-")
+                proof = await observe_cleanup(client, db, _request(scenario), first)
             elif mode == "bounds":
                 from offline_size_probe import bounds
 

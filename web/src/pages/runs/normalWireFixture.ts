@@ -12,11 +12,11 @@ const p0a = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wir
 assert.equal(createHash("sha256").update(p0a).digest("hex"),
   "04fa85bd80ea052efb35c1fea781fe8dac01095da36addbc95fc1bca947877d2");
 const bytes = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wire-current.json"));
-// Genuine portable capture (2026-12-25, evidence label
-// normal-wire-20261225-projects), promoted byte-identically (259244 bytes).
-// The previous P2-04 projection is retained in the verification history.
+// D7 portable capture (2026-12-27, d7-refresh-7GPVhJ7I/runs).
+// Promoted unchanged after validating the raw records and 122 source inputs.
+assert.equal(bytes.length, 259244);
 assert.equal(createHash("sha256").update(bytes).digest("hex"),
-  "59f2bf386f4b621c63126f7d18ccd1d3287f182f677ec2019ef214143ad3c52a");
+  "b3e9dcdbca39ce293eb3ad4ab4f1ce471cba92c6dc80dc8855a23a2e713e5ab8");
 const paths = ["pyproject.toml", "uv.lock", "tests/api/scenario_producer.py",
   "tests/runs/phase1_probe.py", "tools/s02_harness.py", "tools/s02_web_probe.py",
   "tools/normal_wire.py", "tools/normal_wire_observer/sitecustomize.py"];

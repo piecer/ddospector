@@ -273,7 +273,7 @@ UI catalog 문구는 recorded 그대로 두었다(closed default를 설명하는
 
 ## BLOCKED (2026-12-11)
 
-- chat bundle live pin(web 3163 중 1 failure): recapture에는 operator admission이 필요하다 — `parent_admitted must be True`, `boot_id` must match current boot, ≤900-second window, current-source fixture browser receipt. agent는 admission을 스스로 발행할 수 없으므로 operator 입력(`--parent-admission`, `--correction-reason`) 대기. fixture browser gate 자체는 위 fix 이후 current source에서 통과한다(3 cases green) — 남은 red는 recorded pin vs current bytes 차이 하나다.
+- 당시 Web 3,163건 중 Chat 번들의 소스 불일치 1건이 실패했다. 브라우저 fixture 3건의 성공으로 대체하지 않았다. 이력 정정: [합성 제공자 재캡처](tests/chat/chat_skill_capture.py)는 운영자가 별도로 승인한 뒤 `--admitted-current-capture`로 실행한다. `--parent-admission` 및 보정 사유는 [실제 모델 경로](tools/chat_tools_acceptance.py)의 통제이며 이 재캡처에 쓰지 않는다.
 
 ## S02 A03 · 원본 읽기와 등록 시점 (2026-12-20)
 
@@ -365,6 +365,33 @@ Node와 Chromium에서 새 HTTP 응답, 변조 대조군, 기존 고정 자료�
 
 정상 API 종료와 미완료 종료를 구분했다. 원본 읽기·드라이버 반환·연결 종료를 지연하고 한 연결의 닫기 결과를 미확인으로 남기면, 공유 유예 시간 뒤 API가 `INCOMPLETE`를 기록하고 새 실행과 조회를 거절했다. 지연을 해제하거나 시험 프로세스가 끝나도 이 기록을 `CLEAN`으로 바꾸지 않는다.
 
+## S02 D7 · 요청별 정리 관찰 (2026-12-27)
+
+[API 수명 관리](src/aiddos/runs/lifetime.py)는 정리 진입 시각부터 요청마다 별도로
+1초를 관찰한다. 관찰 종료로 작업을 취소하거나 슬롯을 반환하지 않는다. 관리자는
+최근 네 건의 시각과 결과만 메모리에 보관한다. [시차 시험](docs/S02_VERIFICATION_STATUS.md#capacity-and-retirement-checks)에서
+연결 종료와 롤백 반환 순서를 바꿔도 점유는 2→2→1→0이었다. 응답과 종료 진단의 형식은 그대로다.
+
+운영자 승인 후 같은 D7 소스로 [Runs](docs/NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt)와
+[Chat](web/src/pages/ai/chat-skill-producer-data/README.md)을 각각 한 번 재캡처했다.
+기존 자료와 달라진 입력은 두 경우 모두 `src/aiddos/runs/lifetime.py` 하나였다.
+`d7-refresh-7GPVhJ7I`에서 나온 Runs 파일(259244바이트)과 Chat 번들(455908바이트)을
+원본 그대로 반영했다. Runs의 실제 ASGI 응답 12건과 합성 거절 사례 39건은 Node와
+Chromium의 판정이 일치했다. Chat은 실제 HTTP 응답 65건과 소스·권한을 대조했고,
+합성 제공자에만 9회 요청했다. 두 재생 시험은 S02 전체 수용이나 운영 검증이 아니다.
+
+## Chat 실제 HTTP 응답 재검증 (D7 제품 변경 전, 2026-12-27)
+
+기존 캡처의 입력 107개 중 28개가 현재 소스와 달라 건너뛰던 4건을 해소했다.
+운영자가 별도 승인한 로컬 캡처 한 번으로 [새 번들](web/src/pages/ai/chat-skill-producer-data/README.md)을 만들었다.
+Agent·Target·Skill의 실제 HTTP 응답 65개와 입력 132개의 내용·권한을 대조했다.
+합성 제공자 요청은 총 9회, 실제 모델 요청은 0회였다. 이전 번들은 보존했다.
+
+새 응답으로 드러난 Skill 목록·상세 조회 오류도 수정했다. 웹 파서는 서버 계약과
+같이 `1.0.0`과 `1.1.0`만 허용한다. [재생 시험](web/src/pages/ai/chat-skill-producer-wire.test.ts)의
+소스 일치 검사와 세 클라이언트 시험이 모두 통과했다. 입력 불일치는 건너뛰지 않고
+실패로 처리한다. 이 결과는 Chat 로컬 검증에 한정하며 S02 수용 판정과 별개다.
+
 ## S02 통합 수용 판정 — 보류
 
 2026-12-26 운영자가 [D3·D5 후속 기준](docs/S02_CONTRACT_ALIGNMENT.md)을 확정했다.
@@ -384,7 +411,6 @@ OFFLINE 등록에서 LIVE는 항상 거절한다. 기존 LIVE·AI 연결 및 모
 
 1. [S02 미충족 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward): 로컬 검증과 전체 수용은 별개다. W2 자동 복구·다중 워커 시험과 운영 검증은 계속 보류한다. 같은 최종 소스의 통합 검증과 별도 승인된 운영 전제까지 충족해야 S02를 수용할 수 있다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 2. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
-3. chat corpora recapture admission을 operator가 발행하면 web pin gate를 genuine capture로 green으로 되돌린다.
 
 ## M0 체크리스트
 

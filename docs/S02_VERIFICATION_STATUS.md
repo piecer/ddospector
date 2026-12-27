@@ -279,7 +279,11 @@ The [pure tests](../tests/runs/test_offline_manifest.py) also permute each
 evidence list. These categories do not exhaust numeric values or text.
 
 The [supervised test](../tests/runs/test_offline_worker_manifest.py) splits
-the matrix across fresh owned databases. The [probe](../tests/runs/offline_manifest_probe.py)
+the matrix across 60 fresh owned databases, 12 pairs each. Each former batch
+of 24 pairs is split in half to keep the 60-second child limit. The second half
+restarts local registry revisions but keeps the original category-specific
+numeric inputs. This changes per-database history size, not the 720 categories
+or the 1,440 first attempts. The [probe](../tests/runs/offline_manifest_probe.py)
 creates each scenario through the loopback API, with the evidence roles in
 reverse matrix order. Two distinct request IDs capture identical snapshot
 bytes. A separate `--run-id` process handles each Run, newer sibling first.
@@ -421,6 +425,30 @@ slots. The fifth request must get 429 `RUN_BUSY` without another connection,
 source submission or retained task. Retiring one owner permits one replacement.
 Its close is held while another request is refused. All handles then close
 once and shutdown reports `CLEAN`.
+
+**D7 — per-operation cleanup observation.** The [API manager](../src/aiddos/runs/lifetime.py)
+selects the business response before retirement. At `Operation.retire()` entry
+it starts one monotonic one-second window covering the remaining source, connect,
+driver, rollback and close work together. A timer records `STILL_HELD` without
+cancelling work, releasing a slot or extending the response deadline. Before the
+cutoff, confirmed disposal records `RETIRED`; a completed cleanup with unknown
+or open disposition records `UNCONFIRMED` and keeps the slot. Late retirement
+can release the slot but never change the original observation. Callback delay
+cannot move the cutoff. The API manager retains the last four immutable records
+(times and outcome only). There is no new HTTP field, log line or worker timer.
+This is separate from the shared shutdown grace in [A20](#local-release-checks).
+
+`test_staggered_cleanup_observation` starts one registration (202, held before
+close) and one missing-ID read (404, held after the native rollback), in both
+orders. The [probe](../tests/runs/offline_custody_probe.py) timestamps entry
+independently and performs a non-cancelling wait. It compares each product
+record to the response, cutoff, actual observation and release times relative
+to a common monotonic origin. Both responses must arrive before the earlier
+cutoff. Both slots stay charged at that cutoff. Releasing the later request
+first must retire it within its own window. Only then does the probe release the
+first. The independent SQL snapshot must not change. [Boundary tests](../tests/runs/test_cleanup_observation.py)
+also exercise a delayed event loop with a controlled observation clock; these
+are distinct from the real-time ASGI and PostgreSQL observations.
 
 **Bounds.** The [size probe](../tests/runs/offline_size_probe.py) separates a
 real maximum scenario and request from SQL-only checks that always roll back.
@@ -664,7 +692,7 @@ handoff from `4684f35`. [Reproduction and limits](S02_RUNS_UI.md#m1-5-read-only-
 | Evidence | Result and limit |
 |---|---|
 | Frozen H1 + labeled mutations | All 5,259 ordered file/hash/verdict tuples agreed with the manifest in Node and Chromium. These are earlier inputs, not new HTTP responses. |
-| [Portable normal wire](NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt) | The retained source mapping and reassembled projection matched. Node and Chromium accepted 12 recorded ASGI responses and rejected 39 synthetic negatives. The recorded event pages do not cover either post-lease reason. |
+| [Portable normal wire](NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt) | Before D7, the source mapping and reassembled projection matched. Node and Chromium accepted 12 recorded ASGI responses and rejected 39 synthetic negatives. These pages do not cover either post-lease reason. The D7 refresh is a separate parser check. |
 | Controlled focus and geometry | 21 browser cases passed on retained inputs. The first attempt blocked dependency URLs outside the allowed Web paths. Moving the cache into the private checkout fixed the environment without relaxing the allowlist. |
 | Fresh private HTTP | Two operator handoffs × two locales × three viewport widths passed. The 84 UI samples and 36 separate request-ID controls matched the shipped Node and Chromium decoders and the independent database-backed reference. The same three records per branch were observed repeatedly. |
 | Check sensitivity | In a separate copy, replacing the displayed `LEASE_EXPIRED` reason with an incorrect literal failed the timeline assertion. The unchanged product passed. An earlier harness run counted local Vite socket attempts as unexpected; they remain closed, counted separately from foreign requests. |
