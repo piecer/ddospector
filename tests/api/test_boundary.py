@@ -307,7 +307,11 @@ def test_s02_closed_route_order_and_source_isolation(state_path, monkeypatch, fl
         ("/api/v1/mcp/servers/server-1/tools/call", "MCP_CONNECTION_NOT_AVAILABLE"),
     ],
 )
-def test_closed_outbound_authority_refuses_before_receiving_body(state_path, path, code):
+def test_closed_outbound_authority_refuses_before_receiving_body(
+    state_path, monkeypatch, path, code
+):
+    for name in ("DDOSPECTOR_LIVE_OUTBOUND", "DDOSPECTOR_MCP_OUTBOUND"):
+        monkeypatch.delenv(name, raising=False)
     messages, reads = asgi_request(
         create_app(state_path=state_path),
         [b"{" * 1024, b"must-not-be-read"],

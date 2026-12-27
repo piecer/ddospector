@@ -41,8 +41,12 @@ def test_canonical_lint_includes_tooling():
 
 
 def test_default_worker_requires_an_explicit_run_id():
-    command = dry_run("worker")
-    assert '--run-id "$RUN_ID"' in command
+    # Check the whole expansion: a second command could start the automatic worker.
+    makefile = (ROOT / "Makefile").read_text()
+    assert "worker-once: export RUN_ID := $(RUN_ID)" in makefile.splitlines()
+    expected = '.venv/bin/python -m ddospector.runs.worker --run-id "$RUN_ID"'
+    for target in ("worker", "worker-once"):
+        assert dry_run(target).splitlines() == [expected], target
 
 
 def test_phase1_target_collects_scoped_tests_without_fault_campaign():
