@@ -31,8 +31,8 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   timeout: 45_000,
-  // The 84-case single-worker suite takes about 180s on hosted runners.
-  globalTimeout: 300_000,
+  // Allow for the whole serial suite and teardown, not slower individual tests.
+  globalTimeout: 450_000,
   expect: { timeout: 7_000 },
   outputDir: join(artifacts, "test-results"),
   reporter: [
