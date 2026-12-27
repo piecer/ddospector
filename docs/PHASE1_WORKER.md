@@ -39,9 +39,10 @@ not distributed exclusion or protection against an unrelated database writer.
 
 ## Error contracts by mode
 
-The [alignment proposal](S02_CONTRACT_ALIGNMENT.md) distinguishes the supported
-selected worker from the unaccepted daemon. Diagnose the transaction **before**
-deciding who can act next. An error label alone never authorizes another write.
+The [D1, D2 and D4 decisions](S02_CONTRACT_ALIGNMENT.md#worker-entry-decisions)
+keep the supported selected worker separate from the unaccepted daemon.
+Diagnose the transaction **before** deciding who can act next. An error label
+alone never authorizes another write. These criteria do not reopen W2.
 
 | Evidence | Selected worker after startup | Original S02 automatic requirement, not an operator procedure |
 |---|---|---|
@@ -49,10 +50,10 @@ deciding who can act next. An error label alone never authorizes another write.
 | Definitive abort, including `55P03`, `40P01`, `40001`, `57014` | Keep the specific abort diagnosis even at COMMIT. Exit 75; do not publish a task failure. | Retire work and connection first. No continuation with the old token. |
 | Mutating COMMIT issued, no definitive outcome | `COMMIT_UNCERTAIN`, exit 75. Read the stored identity and history; failed readback stays unresolved. | After safe retirement and bounded reconnect, read the exact affected Run before recovery or another claim. Neither absence nor a nonterminal read restores the old token. |
 | Confirmed commit, later cleanup error | Keep the stored result authoritative. An unsafe exit is not rollback. | Never repeat a close of uncertain disposition. Pending work or an unconfirmed handle prevents reconnect. |
-| Healthy guarded no-match (`STALE_CLAIM`) | Abandon the claim and exit 75, not a retry. | A healthy settled connection can be reused. A repository error during retirement is a different branch. |
+| Healthy guarded no-match (`STALE_CLAIM`) | Abandon the claim and exit 75, not a retry. | No writes. Discard the token and stop work within 1s or exit 75. Reuse only a healthy settled connection. A repository error here requires common abandon. |
 
-The last column describes [§7.1 of the original contract](stages/S02_RUNS.md),
-not evidence that the daemon meets it. In particular:
+The last column states the required behavior under [§7.1](stages/S02_RUNS.md),
+not evidence that the daemon meets it. Compare the current implementation:
 
 - **D1:** the [existing classifiers](../src/aiddos/runs/worker_connection.py)
   distinguish `40003` and `08007` after a mutating COMMIT. The selected worker

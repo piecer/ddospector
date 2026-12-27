@@ -50,10 +50,21 @@ def test_s02_plan_tracks_the_current_matrix_not_the_historical_checkpoint():
     required = [f"A{i:02d}" for i in range(1, 21)]
     for text in (CONTRACT, current, PLAN):
         assert [r[0] for r in rows(text)] == required
-    proposal = (DOCS / "S02_CONTRACT_ALIGNMENT.md").read_text(encoding="utf-8")
-    assert re.findall(r"^\| (D\d+) \|", proposal, re.M) == [f"D{i}" for i in range(1, 8)]
-    # Only the follow-up policies were decided, not the full stage or frozen contract.
-    assert re.findall(r"^\| (D\d+) \| [^|]+ \| \*\*확정\*\*:", proposal, re.M) == ["D3", "D5"]
+    alignment = (DOCS / "S02_CONTRACT_ALIGNMENT.md").read_text(encoding="utf-8")
+    assert re.findall(r"^\| (D\d+) \|", alignment, re.M) == [f"D{i}" for i in range(1, 8)]
+    # Follow-up decisions are distinct from implementation and stage acceptance.
+    decided = re.findall(r"^\| (D\d+) \| [^|]+ \| \*\*확정\*\*:", alignment, re.M)
+    assert decided == ["D1", "D2", "D3", "D4", "D5"]
+
+
+def test_worker_decisions_keep_their_own_deferred_rows():
+    alignment = (DOCS / "S02_CONTRACT_ALIGNMENT.md").read_text(encoding="utf-8")
+    section = alignment.split('<a id="worker-entry-decisions"></a>', 1)[1].split("\n## ", 2)[1]
+    decisions = re.findall(r"^- \*\*(D\d+) / ([^*]+)\*\*:", section, re.M)
+    assert decisions == [("D1", "A05·A09"), ("D2", "A06·A09·A15"), ("D4", "A05·A10·A14")]
+    held = {item for item, scope, *_ in rows(PLAN) if scope == "W2 보류"}
+    for decision, affected in decisions:
+        assert set(affected.split("·")) <= held, decision
 
 
 def test_s02_client_review_keeps_existing_and_additional_witnesses_separate():
