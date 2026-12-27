@@ -33,8 +33,14 @@ type Variant = {
 const historicalDevLan = readFileSync(
   resolve("src/pages/ai/chat-skill-producer-data/producer-dev-lan.json"),
 );
-const bundleBytes = readFileSync(
+const historicalHttps = readFileSync(
   resolve("src/pages/ai/chat-skill-producer-data/producer-https-origin.json"),
+);
+const historicalOffline = readFileSync(
+  resolve("src/pages/ai/chat-skill-producer-data/producer-s02-offline.json"),
+);
+const bundleBytes = readFileSync(
+  resolve("src/pages/ai/chat-skill-producer-data/producer-s02-d7.json"),
 );
 const bundle = JSON.parse(bundleBytes.toString("utf8")) as {
   schema_version: number;
@@ -47,22 +53,25 @@ const bundle = JSON.parse(bundleBytes.toString("utf8")) as {
     real_model_requests: number;
     synthetic_provider_requests: number;
     source_sha256: string;
+    private_result_sha256: string;
     variants: Variant[];
   };
 };
 const sha = (v: string | Uint8Array) =>
   createHash("sha256").update(v).digest("hex");
-const stalePins = bundle.producer_inputs.filter((pin) => {
-  const path = resolve("..", pin.path);
-  return !existsSync(path) || sha(readFileSync(path)) !== pin.sha256 ||
-    `0o${(statSync(path).mode & 0o777).toString(8)}` !== pin.mode;
-});
-function requireCurrentCapture(ctx: { skip: () => void }) {
-  if (stalePins.length === 0) return;
-  console.info(
-    `BLOCKED: CHAT_CURRENT_CAPTURE_PARENT_ADMISSION_REQUIRED (${stalePins.length} source pins changed)`,
+// Also enforce freshness when running just one client case by name.
+function requireCurrentCapture() {
+  expect(sha(bundleBytes)).toBe(
+    "50894e4f54fe8bd8d9fc43a56365af7d844c6fcaa9b35238450e4afaba7782fe",
   );
-  ctx.skip();
+  for (const pin of bundle.producer_inputs) {
+    const path = resolve("..", pin.path);
+    expect(existsSync(path), pin.path).toBe(true);
+    expect(sha(readFileSync(path)), pin.path).toBe(pin.sha256);
+    expect(`0o${(statSync(path).mode & 0o777).toString(8)}`, pin.path).toBe(
+      pin.mode,
+    );
+  }
 }
 function raw(row: Row) {
   expect(Buffer.byteLength(row.raw_utf8)).toBe(row.bytes);
@@ -128,12 +137,19 @@ function fetchOne(row: Row, body?: unknown, derivative?: string) {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-it("requires genuine current native v1/v2/v3 closure and exact live producer hashes/modes", (ctx) => {
+it("requires genuine current native v1/v2/v3 closure and exact live producer hashes/modes", () => {
   expect(sha(historicalDevLan)).toBe(
     "510fddb9e16a62bb08330b13ed3b637eb06dcaa5a608133c82573bbf3151b7da",
   );
-  expect(sha(bundleBytes)).toBe(
+  expect(sha(historicalHttps)).toBe(
     "d072fa1e7eec805db2c196ea72ddcdecc228a3c82965db7d94aa72bd38e53a74",
+  );
+  expect(sha(historicalOffline)).toBe(
+    "b661e1f1570e5e6c610374a7c6f28b8a530be0b3a08cb4e8c566474054ad7288",
+  );
+  requireCurrentCapture();
+  expect(bundle.capture.private_result_sha256).toBe(
+    "2a949b615e64a0f7ea7ccd91d14af0e6789d35201d3f1c686acb92f5cc88f12d",
   );
   expect(bundle.schema_version).toBe(1);
   expect(bundle.provenance).toBe(
@@ -151,9 +167,9 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   ]);
   expect(bundle.source_post).toEqual(bundle.source_pre);
   expect(sha(canonical(bundle.source_pre))).toBe(bundle.capture.source_sha256);
-  requireCurrentCapture(ctx);
+  expect(bundle.source_pre).toHaveLength(479);
   expect(bundle.capture.source_sha256).toBe(
-    "3c9f0e361c32d446544da7c36aa5e77f80dda78ea9e199e1153b12a6c3d64792",
+    "dd3012d31618717a8ec6214f93ed03dcd9fd5523e0ec356e99e05582f63f7b46",
   );
   expect(bundle.producer_inputs).toEqual(
     bundle.source_pre.filter(
@@ -162,8 +178,8 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
         ["pyproject.toml", "uv.lock"].includes(entry.path),
     ),
   );
-  expect(bundle.producer_inputs).toHaveLength(107);
-  expect(new Set(bundle.producer_inputs.map((p) => p.path)).size).toBe(107);
+  expect(bundle.producer_inputs).toHaveLength(132);
+  expect(new Set(bundle.producer_inputs.map((p) => p.path)).size).toBe(132);
   for (const required of [
     "tests/chat/chat_skill_capture.py",
     "tests/chat/provider_fixture.py",
@@ -178,18 +194,12 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   ]) {
     expect(bundle.producer_inputs.some((p) => p.path === required)).toBe(true);
   }
-  for (const pin of bundle.producer_inputs) {
-    const path = resolve("..", pin.path);
-    expect(sha(readFileSync(path)), pin.path).toBe(pin.sha256);
-    expect(`0o${(statSync(path).mode & 0o777).toString(8)}`, pin.path).toBe(
-      pin.mode,
-    );
-  }
   const counts = { agent: 20, target: 22, skill: 23 };
   for (const v of bundle.capture.variants) {
     expect(v.verdict).toBe("ACTUAL_NATIVE_CAPTURE_NOT_REAL_MODEL");
     expect(v.synthetic_provider_requests).toBe(3);
     expect(v.provider_handlers_closed).toBe(true);
+    expect(Object.keys(v.cleanup).sort()).toEqual(["actual_exit", "cleanup_verified"]);
     expect(v.cleanup.cleanup_verified).toBe(true);
     // Uvicorn receives the existing harness's deliberate shutdown SIGTERM.
     expect(v.cleanup.actual_exit).toBe(-15);
@@ -205,8 +215,8 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
 for (const name of ["agent", "target", "skill"] as const) {
   it(
     `consumes every actual ${name} runtime/grant/turn/proposal/decision/saved/restart response through shipped clients`,
-    async (ctx) => {
-    requireCurrentCapture(ctx);
+    async () => {
+    requireCurrentCapture();
     const { v, session, grant, turn, companions, finals, saved } =
       context(name);
     const authority: RequestedAuthority =

@@ -144,6 +144,129 @@ class Holds:
         await asyncio.gather(*self.requests, return_exceptions=True)
 
 
+async def observe_cleanup(client, db, value, first):
+    """D7: witness real entry and retirement separately from the product timer."""
+    assert first in {"close", "rollback"}
+    trace = Holds("driver", [])
+    owner = trace.owner
+    assert not owner.operations and not owner.closed and owner.drain_result is None
+    retire = Operation.retire
+    started = {}
+    origin = time.monotonic_ns()
+
+    def now():
+        return time.monotonic_ns() - origin
+
+    async def mark_entry(op):
+        assert op not in started and op.response.done() and op in owner.operations
+        started[op] = now()
+        await retire(op)
+
+    async def hold(phase):
+        before = owner.operations.copy()
+        if phase == "close":
+            reply = await client.post(RUNS, json=value)
+        else:
+            reply = await client.get(RUNS + "/" + str(uuid4()))
+        received = now()
+        (op,) = owner.operations - before
+        await _until(lambda: op.connection in trace.releases)
+        assert op.connection is trace.connected[-1] and op.cleanup_pending
+        if phase == "close":
+            assert op.commit_issued and reply.status_code == 202
+            assert op.response.result() == ((202, reply.content), None)
+            assert op.connection in trace.closes
+        else:
+            assert reply.status_code == 404 and reply.json()["code"] == "RUN_NOT_FOUND"
+            assert op.primary.code == "RUN_NOT_FOUND" and op.connection in trace.rollbacks
+        return op, {
+            "phase": phase,
+            "status": reply.status_code,
+            "start_ns": started[op],
+            "response_ns": received,
+            "deadline_ns": started[op] + 1_000_000_000,
+        }
+
+    async def observe(op, row):
+        # Anchor to retire() entry, not the response, the last request or shutdown.
+        remaining = row["deadline_ns"] - now()
+        assert remaining > 0
+        done, _ = await asyncio.wait({op.coordinator}, timeout=remaining / 1_000_000_000)
+        row["observed_ns"] = now()
+        assert not op.coordinator.cancelling() and not op.disposal
+        if done:
+            op.coordinator.result()
+            assert op.settled() and op.connection.closed and op not in owner.operations
+            row["outcome"] = "RETIRED"
+        else:
+            assert op in owner.operations and not op.coordinator.done()
+            assert op.cleanup_pending and not op.connection.closed
+            row["outcome"] = "STILL_HELD"
+        # The independent cutoff can precede dispatch of the product timer.
+        await _until(lambda: op.cleanup_observation is not None)
+        record = op.cleanup_observation
+        assert record.outcome == row["outcome"]
+        row["product"] = {
+            "start_ns": record.start_ns - origin,
+            "deadline_ns": record.deadline_ns - origin,
+            "observed_ns": record.observed_ns - origin,
+            "outcome": record.outcome,
+        }
+        return record
+
+    def release(op, row):
+        row["release_ns"] = now()
+        trace.releases[op.connection].set()
+
+    with trace.observe(), patch.object(Operation, "retire", mark_entry):
+        try:
+            early, a = await hold(first)
+            await asyncio.sleep(0.5)
+            late, b = await hold("rollback" if first == "close" else "close")
+            assert len(started) == 2 and early.connection is not late.connection
+            assert owner.operations == {early, late}
+            stored = snapshot(db)
+            assert list(map(len, stored)) == [1, 1, 1, 0, 1]
+            assert str(stored[0][0][1]) == value["request_id"]
+            assert stored[0][0][0] == stored[1][0][0] == stored[2][0][0]
+            assert stored[1][0][1] == "QUEUED"
+            statements = trace.statements
+            sizes = [len(owner.operations)]
+            first_record = await observe(early, a)
+            assert owner.operations == {early, late} and not owner.closed
+            assert late.cleanup_observation is None
+            sizes.append(len(owner.operations))
+            release(late, b)
+            second_record = await observe(late, b)
+            assert owner.operations == {early} and not early.coordinator.done()
+            sizes.append(len(owner.operations))
+            release(early, a)
+            done, _ = await asyncio.wait({early.coordinator}, timeout=2)
+            assert done and not early.coordinator.cancelling() and not early.disposal
+            early.coordinator.result()
+            assert early.settled() and early.connection.closed and not owner.operations
+            drained = now()
+            sizes.append(len(owner.operations))
+        finally:
+            await trace.release_all()
+            await _until(lambda: not owner.operations)
+    assert owner.drain_result is None and snapshot(db) == stored
+    assert trace.statements == statements and len(trace.connected) == 2
+    assert Counter(trace.closes) == Counter(trace.connected)
+    assert early.cleanup_observation is first_record
+    assert late.cleanup_observation is second_record
+    assert list(owner.cleanup_observations) == [first_record, second_record]
+    return {
+        "observer": "OPERATION",
+        "requests": [a, b],
+        "occupancy": sizes,
+        "closes": len(trace.closes),
+        "rollbacks": len(trace.rollbacks),
+        "quota": stored[4][0][1:],
+        "drained_ns": drained,
+    }
+
+
 async def saturate(client, db, value, mode):
     assert mode in {"source", "queued", "driver"}
     keys = [str(uuid4()) for _ in range(4)]

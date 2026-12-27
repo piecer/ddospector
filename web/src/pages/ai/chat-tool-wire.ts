@@ -283,7 +283,7 @@ function skill(v: unknown, detail: boolean) {
   check(
     ["planning", "measurement", "analysis"].includes(s.category as string) &&
       ["template", "draft"].includes(s.status as string) &&
-      s.version === "1.0.0",
+      (s.version === "1.0.0" || s.version === "1.1.0"),
   );
   if (detail) {
     text(s.description, 1000, true);

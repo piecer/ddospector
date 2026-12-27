@@ -4,17 +4,33 @@ import asyncio
 import os
 import sys
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 
 from aiddos.api.errors import DraftError
 from aiddos.api.scenarios import canonical
 
 _ROOT = None
+_CLEANUP_GRACE_NS = 1_000_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class CleanupObservation:
+    """One API operation's original cutoff and actual observation, not a refund."""
+
+    start_ns: int
+    deadline_ns: int
+    observed_ns: int
+    outcome: str
 
 
 class Operation:
-    def __init__(self, owner, deadline):
+    def __init__(self, owner, deadline, *, observe_cleanup=False):
+        self._observe_cleanup = observe_cleanup
+        self.cleanup_observation: CleanupObservation | None = None
+        self._cleanup_timer = None
         self.owner = owner
         self.deadline = deadline
         self.revoked = False
@@ -92,7 +108,34 @@ class Operation:
 
         return await self.call(query)
 
+    def _observe_retirement(self, retired: bool | None = None):
+        # The timer only records a cutoff. It never touches the coordinator or its work.
+        if self.cleanup_observation is not None:
+            return
+        now = time.monotonic_ns()
+        deadline = self._cleanup_start_ns + _CLEANUP_GRACE_NS
+        if retired is None and now < deadline:
+            # A loop can dispatch a timer slightly early. Keep the original deadline.
+            self._cleanup_timer = asyncio.get_running_loop().call_later(
+                (deadline - now) / 1_000_000_000, self._observe_retirement
+            )
+            return
+        if self._cleanup_timer is not None:
+            self._cleanup_timer.cancel()
+            self._cleanup_timer = None
+        # A delayed callback must not turn a late retirement into a timely one.
+        outcome = "STILL_HELD"
+        if now < deadline:
+            outcome = "RETIRED" if retired else "UNCONFIRMED"
+        self.cleanup_observation = CleanupObservation(
+            self._cleanup_start_ns, deadline, now, outcome
+        )
+        self.owner.cleanup_observations.append(self.cleanup_observation)
+
     async def retire(self):
+        if self._observe_cleanup:
+            self._cleanup_start_ns = time.monotonic_ns()
+            self._observe_retirement()
         # This coordinator itself remains rooted during every delayed finalizer.
         if self.source_waiter is not None:
             try:
@@ -126,11 +169,16 @@ class Operation:
             self.cleanup_pending = False
 
     def settled(self):
-        return (
-            (self.source_future is None or self.source_future.done())
-            and all(task is None or task.done() for task in (self.connect_task, self.driver_task))
-            and (self.connection is None or self.connection.closed is True)
-        )
+        if self.source_future is not None and not self.source_future.done():
+            return False
+        tasks = (self.connect_task, self.driver_task)
+        if any(task is not None and not task.done() for task in tasks):
+            return False
+        try:
+            return self.connection is None or self.connection.closed is True
+        except Exception:
+            # Unreadable disposition is not a reason to release the slot or retry close.
+            return False
 
     async def run(self, work):
         try:
@@ -153,13 +201,18 @@ class Operation:
                 self.response.set_result((None, exc))
         finally:
             await self.retire()
-            if self.settled():
+            retired = self.settled()
+            if self._observe_cleanup:
+                self._observe_retirement(retired)
+            if retired:
                 self.owner.operations.discard(self)
 
 
 class Manager:
     def __init__(self):
         self.operations = set()
+        # Retain only the last four signals, never completed requests or handles.
+        self.cleanup_observations: deque[CleanupObservation] = deque(maxlen=4)
         self.closed = False
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="s02-source")
         self.drain_result = None
@@ -169,7 +222,7 @@ class Manager:
             raise DraftError("RUN_DB_UNAVAILABLE")
         if len(self.operations) >= 4:
             raise DraftError("RUN_BUSY")
-        operation = Operation(self, deadline)
+        operation = Operation(self, deadline, observe_cleanup=True)
         self.operations.add(operation)
         operation.coordinator = asyncio.create_task(operation.run(work))
         watch = asyncio.create_task(disconnected()) if disconnected else None

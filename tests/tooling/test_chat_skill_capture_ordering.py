@@ -114,3 +114,37 @@ def test_capture_requires_separate_explicit_admission_before_effect(tmp_path, mo
         capture.main(["--output", str(out)])
     assert caught.value.code == 2
     assert entries == [] and not out.exists()
+
+
+def test_portable_capture_keeps_http_bytes_but_not_private_process_receipts():
+    capture = load_capture()
+    receipt = {
+        "actual_exit": -15,
+        "cleanup_verified": True,
+        "command": ["/private/interpreter"],
+        "identity": {"pid": 123},
+        "owned_members": [{"starttime": 456}],
+        "future_field": {"cwd": "/private/workspace"},
+    }
+    rows = [{"raw_utf8": '{ "text" : "원문" }\n'}]
+    private = {
+        "variants": [
+            {"variant": name, "cleanup": receipt, "captures": rows} for name in capture.VARIANTS
+        ],
+        "real_model_requests": 0,
+    }
+    original = capture.harness.encoded(private)
+    public = capture.portable_capture(private)
+    assert capture.harness.encoded(private) == original
+    assert public == {
+        "private_result_sha256": capture.harness.digest(private),
+        "real_model_requests": 0,
+        "variants": [
+            {
+                "variant": name,
+                "cleanup": {"actual_exit": -15, "cleanup_verified": True},
+                "captures": [{"raw_utf8": '{ "text" : "원문" }\n'}],
+            }
+            for name in capture.VARIANTS
+        ],
+    }

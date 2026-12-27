@@ -11,7 +11,7 @@ from itertools import permutations, product
 from pathlib import Path
 
 import pytest
-from manifest_cases import categories, expected_bytes
+from manifest_cases import SHARDS, categories, expected_bytes, supervised_batch
 
 from aiddos.api.catalog import PROFILES_V1
 from aiddos.runs import offline
@@ -74,6 +74,19 @@ def test_manifest_categories_match_the_contract():
     actual = list(variants())
     assert len(actual) == len(expected) == 720
     assert {case.id: case.values for case in actual} == expected
+
+
+def test_supervised_batches_preserve_every_category_and_numeric_variant():
+    # The original 30 columns assigned a specific numeric seed to each category.
+    # Splitting a column must not reset the sample values in its second half.
+    assert SHARDS == 60
+    original = [(label, index // 30 + 1) for index, (label, *_) in enumerate(categories())]
+    observed = []
+    for shard in range(SHARDS):
+        batch = supervised_batch(shard)
+        assert len(batch) == 12
+        observed.extend((variant[0], seed) for seed, variant in batch)
+    assert len(observed) == 720 and sorted(observed) == sorted(original)
 
 
 @pytest.fixture(scope="module")

@@ -10,7 +10,7 @@ from uuid import uuid4
 import psycopg
 from http_producer_probe import server
 from lease_recovery_probe import h, invoke, snapshot
-from manifest_cases import SHARDS, categories, expected_bytes
+from manifest_cases import SHARDS, expected_bytes, supervised_batch
 from offline_durability_probe import _check_wire, _retired
 
 from aiddos.runs import offline
@@ -21,7 +21,7 @@ RUNS = "/api/v1/offline-runs"
 STEPS = ("QUEUED", "CLAIMED", "SNAPSHOT_VERIFIED", "MANIFEST_COMPILED", "SUCCEEDED")
 
 
-def _source(send, targets, revision, variant):
+def _source(send, targets, revision, seed, variant):
     _, (profile, protocol, declared, status), policy, resources, evidence = variant
     action, delivery, detection = policy
     # Vary non-categorical values too. The asset is only a declaration, never a path.
@@ -29,7 +29,7 @@ def _source(send, targets, revision, variant):
     spec.update(
         profile_id=profile,
         protocol=protocol,
-        ip_version=6 if revision % 2 else 4,
+        ip_version=6 if seed % 2 else 4,
         expected_action=action,
         delivery_expectation=delivery,
         detection_required=detection,
@@ -45,15 +45,15 @@ def _source(send, targets, revision, variant):
     )
     # Disjoint values expose swapped units; varying them exposes hard-coded defaults.
     spec["traffic_budget"].update(
-        max_connections=revision,
-        duration_seconds=30 + revision,
-        max_pps=100 + revision,
-        max_packets=1_000 + revision,
-        max_bps=10_000 + revision,
-        max_bytes=100_000 + revision,
+        max_connections=seed,
+        duration_seconds=30 + seed,
+        max_pps=100 + seed,
+        max_packets=1_000 + seed,
+        max_bps=10_000 + seed,
+        max_bytes=100_000 + seed,
     )
     spec["stop_conditions"].update(
-        max_legitimate_loss_pct=revision % 5, max_service_latency_ms=200 + revision
+        max_legitimate_loss_pct=seed % 5, max_service_latency_ms=200 + seed
     )
     for field, active, limit in zip(
         ("max_cpu_pct", "max_memory_pct", "max_sessions"), resources, (71, 83, 99), strict=True
@@ -233,8 +233,8 @@ def exercise(handoff, result):
             )
             assert code == 201
             targets.append(target)
-        for revision, variant in enumerate(list(categories())[shard::SHARDS], 1):
-            captured, expected = _source(send, targets, revision, variant)
+        for revision, (seed, variant) in enumerate(supervised_batch(shard), 1):
+            captured, expected = _source(send, targets, revision, seed, variant)
             older = _admit(send, wire, captured)
             newer = _admit(send, wire, captured)
             rows = snapshot(db)

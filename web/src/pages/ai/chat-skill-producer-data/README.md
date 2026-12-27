@@ -1,11 +1,65 @@
 # Native Agent / Target / Skill producer corpora
 
-## Current HTTPS-origin source refresh (2026-12-05)
+## Current D7 HTTP capture (2026-12-27)
 
-The current strict replay uses `producer-https-origin.json`, emitted unchanged by a
-separately user-approved invocation of `tests/chat/chat_skill_capture.py` on the live
-tree. It is the only bundle whose producer pins are checked against the current source
-bytes; every earlier bundle below remains byte-for-byte preserved.
+`producer-s02-d7.json` matches the supervised, operator-approved output
+`d7-refresh-7GPVhJ7I/native/producer.json` byte for byte (455908 bytes).
+The previous `producer-s02-offline.json` is retained and checked separately.
+
+- Bundle SHA-256: `50894e4f54fe8bd8d9fc43a56365af7d844c6fcaa9b35238450e4afaba7782fe`.
+- Capture source digest: `dd3012d31618717a8ec6214f93ed03dcd9fd5523e0ec356e99e05582f63f7b46`.
+  All 479 before/after snapshot entries match. Both checkouts matched all
+  132 producer hashes and modes. Only `src/aiddos/runs/lifetime.py` changed
+  among producer inputs since the previous capture. The consumer-side
+  packaging changes below are not backfilled into the snapshots.
+- The script ran once without retries. Agent 20, Target 22 and Skill 23:
+  all 65 product API response bodies matched the retained raw HTTP files.
+  The loopback provider received three synthetic requests per variant, nine
+  in total. There were no real-model calls. All three restarts were verified,
+  all handlers closed and all seven observed process identities retired.
+- The complete process receipts remain private. The public commitment hashes
+  the canonical private result without the final LF. Replay neither contacts
+  a provider nor grants permission for a future capture.
+
+## Local HTTP capture before D7 (2026-12-27)
+
+`producer-s02-offline.json` is the unchanged `producer.json` emitted by one
+separately approved, supervised invocation of `tests/chat/chat_skill_capture.py`.
+The provider was synthetic. The product API responses were not synthesized.
+
+- Bundle SHA-256: `b661e1f1570e5e6c610374a7c6f28b8a530be0b3a08cb4e8c566474054ad7288`.
+- Capture source digest: `644171f7b7af8a06920940b81bf403272b18754e0817968d77cdb7ffcff6c45d`.
+  The 478-entry before/after snapshots match. The 132 producer inputs were
+  checked against both the isolated checkout and the working copy, including
+  file modes. The snapshots precede consumer packaging and are not rewritten.
+- Agent 20, Target 22, Skill 23: 65 actual response bodies checked against the
+  private HTTP files, including both sides of each restart. Three sequential
+  variants, three synthetic requests each, no retries or real-model calls.
+  All provider handlers closed. The supervisor and capture exited zero within
+  900 seconds. The capture process and six API instances were verified gone.
+- Private label `chat-current-JIEyOjpw` holds the complete process receipts,
+  stdout, stores and private capture results. `capture.private_result_sha256`
+  hashes the canonical `capture-result.json` object without its trailing LF.
+  Only `actual_exit` and `cleanup_verified` from each process receipt are
+  published. The HTTP strings are unchanged.
+
+The new capture exposed a consumer bug: the tool transcript parser still
+required Skill 1.0.0 on reads even though the current catalog returns 1.1.0.
+The parser fix and regression tests followed capture. No producer input or
+response body changed. Replay checks live producer content and modes even
+for a single selected positive client case. Drift fails the test; no automatic
+capture or fallback is allowed. This is not S02 acceptance, a real-model run
+or an operating permit.
+
+## Historical HTTPS-origin captures
+
+`producer-https-origin.json` preserves the 2026-12-06 `chat-https-origin-v11`
+capture, not the earlier v1 below. Its bundle SHA-256 is
+`d072fa1e7eec805db2c196ea72ddcdecc228a3c82965db7d94aa72bd38e53a74`,
+source digest `3c9f0e361c32d446544da7c36aa5e77f80dda78ea9e199e1153b12a6c3d64792`.
+It recorded 409 source entries, 107 producer pins and 20/22/23 responses.
+
+### Earlier HTTPS-origin receipt (2026-12-05, v1)
 
 - Bundle SHA-256: `78d4d050b842267d1e5a441dfba3b8fbdd0bec09e68f08a6ab43b04b1e4b8251`.
 - Capture source digest: `ec0f1b5a71d39983eeff46d9add6a2ff050ad9d3d5d699dc81033d3ea654fa5e`.

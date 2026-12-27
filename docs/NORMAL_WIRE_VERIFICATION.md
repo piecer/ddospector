@@ -19,6 +19,19 @@ closeout gates; this document does not infer them from a generated file alone.
 
 ## Current promoted receipt
 
+The 2026-12-27 D7 fixture is the exact schema 3 projection emitted under
+`d7-refresh-7GPVhJ7I/runs` (259244 bytes, mode `0644`, SHA-256
+`b3e9dcdbca39ce293eb3ad4ab4f1ce471cba92c6dc80dc8855a23a2e713e5ab8`).
+Only `src/aiddos/runs/lifetime.py` changed among the 122 producer inputs.
+Reassembly from the original probe, workers and PostgreSQL journal matched
+the emitted bytes. The probe and selected worker exited 0, the three refused
+worker invocations exited 69, and native retirement and owned PostgreSQL
+cleanup were verified. Node and Chromium agreed on the ordered labels,
+hashes and verdicts for 12 actual ASGI responses and 39 unchanged synthetic
+negatives. This checks the parser, not D7 timing, W2 or device behavior.
+
+## Projects receipt (historical, before D7)
+
 The schema 3 fixture matches `normal-wire-20261225-projects` byte-for-byte
 (259244 bytes, mode `0644`, SHA-256
 `59f2bf386f4b621c63126f7d18ccd1d3287f182f677ec2019ef214143ad3c52a`).

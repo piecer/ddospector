@@ -175,6 +175,11 @@ async def _interrupt(app, value, trigger, barrier, statements):
         assert manager().operations == {op} and op.source_future.running()
         assert not barrier.reader.closed and not barrier.lock_available()
         assert os.path.samestat(os.fstat(barrier.fd), barrier.peer.path.stat())
+        if trigger == "expiry":
+            # A real response deadline enters retire() even while the source thread is held.
+            record = op.cleanup_observation
+            assert record.outcome == "STILL_HELD" and record.observed_ns >= record.deadline_ns
+            assert not op.coordinator.cancelling()
     finally:
         barrier.release.set()
         if not request.done():
@@ -183,6 +188,8 @@ async def _interrupt(app, value, trigger, barrier, statements):
 
     await asyncio.wait_for(asyncio.shield(op.coordinator), 2)
     assert not manager().operations and op.connection.closed and op.settled()
+    if trigger == "expiry":
+        assert op.cleanup_observation is record
     if trigger == "shutdown":
         assert manager().drain_result == drain
     assert barrier.lock_available()

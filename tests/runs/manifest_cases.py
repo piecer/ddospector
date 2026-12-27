@@ -5,7 +5,10 @@ from itertools import combinations, product
 
 from tests.api.scenario_producer import canonical, digest
 
-SHARDS = 30
+# Halve each original column to fit the same 60-second child budget under load.
+COLUMNS = 30
+PAIRS_PER_BATCH = 12
+SHARDS = 2 * COLUMNS
 ROLES = ("ingress_pcap", "egress_pcap", "dut_events", "service_probe", "resource_metrics")
 POLICIES = (
     ("ALLOW", "ALLOW", False),
@@ -47,6 +50,14 @@ def categories():
                     )
                 )
                 yield label, traffic, policy, resources, evidence
+
+
+def supervised_batch(shard):
+    """Keep the original numeric variation independent of the local DB revision."""
+    column, half = divmod(shard, 2)
+    variants = list(categories())[column::COLUMNS]
+    offset = half * PAIRS_PER_BATCH
+    return list(enumerate(variants[offset : offset + PAIRS_PER_BATCH], start=offset + 1))
 
 
 def expected_bytes(snapshot_digest, definition, policy, evidence, asset_status):

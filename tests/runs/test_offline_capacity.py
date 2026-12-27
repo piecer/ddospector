@@ -55,6 +55,44 @@ def test_only_actual_retirement_refunds_one_slot(owned_pg, mode, record_property
     assert proof["quota"] == ([2, 2, 0, 131072] if mode == "driver" else [0, 0, 0, 0])
 
 
+@pytest.mark.parametrize("first", ["close", "rollback"])
+def test_staggered_cleanup_observation(owned_pg, record_property, first):
+    """D7: compare the product record with an independent non-cancelling wait."""
+    proof = _capacity(owned_pg, "observe-" + first, record_property)
+    assert proof["observer"] == "OPERATION"
+    assert proof["occupancy"] == [2, 2, 1, 0]
+    assert proof["quota"] == [1, 1, 0, 65536]
+    assert proof["closes"] == 2 and proof["rollbacks"] == 1
+    earlier, later = proof["requests"]
+    assert earlier["phase"] == first
+    assert {row["phase"]: row["status"] for row in proof["requests"]} == {
+        "close": 202,
+        "rollback": 404,
+    }
+    for row in (earlier, later):
+        for key in ("start_ns", "response_ns", "deadline_ns", "release_ns", "observed_ns"):
+            assert type(row[key]) is int and row[key] >= 0
+        assert row["deadline_ns"] - row["start_ns"] == 1_000_000_000
+        assert row["start_ns"] <= row["response_ns"] < row["deadline_ns"]
+        record = row["product"]
+        for key in ("start_ns", "deadline_ns", "observed_ns"):
+            assert type(record[key]) is int
+        assert row["start_ns"] <= record["start_ns"] <= row["response_ns"]
+        assert record["deadline_ns"] - record["start_ns"] == 1_000_000_000
+        assert record["outcome"] == row["outcome"]
+    a, b = earlier["product"], later["product"]
+    assert a["deadline_ns"] <= a["observed_ns"] < later["release_ns"]
+    assert later["release_ns"] <= b["observed_ns"] <= later["observed_ns"] < b["deadline_ns"]
+    assert type(proof["drained_ns"]) is int
+    assert earlier["response_ns"] < later["start_ns"] < earlier["deadline_ns"]
+    assert later["response_ns"] < earlier["deadline_ns"]
+    assert earlier["outcome"] == "STILL_HELD"
+    assert later["outcome"] == "RETIRED"
+    assert earlier["deadline_ns"] <= earlier["observed_ns"] < later["release_ns"]
+    assert later["release_ns"] <= later["observed_ns"] < later["deadline_ns"]
+    assert later["observed_ns"] < earlier["release_ns"] <= proof["drained_ns"]
+
+
 def test_exact_capacity_and_overflow_are_distinct(owned_pg, record_property):
     proof = _capacity(owned_pg, "bounds", record_property)
     assert proof["request"] == [202, 413]

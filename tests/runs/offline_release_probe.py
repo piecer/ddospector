@@ -141,6 +141,8 @@ class Holds:
         ambiguous = named[self.handles["ambiguous"]]
         assert ambiguous.coordinator.done() and not ambiguous.settled()
         assert ambiguous.disposal == ["CLOSE_ERROR"]
+        assert ambiguous.cleanup_observation.outcome == "UNCONFIRMED"
+        assert named[self.handles["closing"]].cleanup_observation.outcome == "STILL_HELD"
         assert self.attempts == [self.handles["ambiguous"], self.handles["closing"]]
         return source, ambiguous
 
