@@ -86,7 +86,11 @@ def test_default_browser_suite_has_hosted_runner_headroom():
     config = (ROOT / "web/playwright.config.ts").read_text()
     match = re.search(r"globalTimeout:\s*([0-9_]+)", config)
     assert match is not None
-    assert int(match.group(1).replace("_", "")) >= 300_000
+    # A hosted run hit the five-minute suite cap without a single test timeout.
+    assert int(match.group(1).replace("_", "")) == 450_000
+    assert "\n  timeout: 45_000," in config
+    assert "expect: { timeout: 7_000 }" in config
+    assert "workers: 1," in config and "retries: 0," in config
 
 
 def test_live_deployment_docs_pin_the_authenticated_tls_ingress():
