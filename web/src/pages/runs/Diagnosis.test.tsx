@@ -8,7 +8,7 @@ import { collect, defaults } from "./telemetry";
 import { Diagnosis } from "./Diagnosis.tsx";
 import { diagnose } from "./diagnosis";
 
-async function historyWithMetrics(observations: [number, number, number][]) {
+async function metricProject(observations: [number, number, number][]) {
   const range = { minimum: 95, maximum: 100 };
   const scenario = { name: "서비스", version: 1, limits: defaults, range };
   let project: Project = { ...createProject("비교"), scenarios: [scenario] };
@@ -31,8 +31,63 @@ async function historyWithMetrics(observations: [number, number, number][]) {
       }),
     });
   }
-  return diagnose(project);
+  return project;
 }
+async function historyWithMetrics(observations: [number, number, number][]) {
+  return diagnose(await metricProject(observations));
+}
+
+it("exports only the selected breach, resets the draft on navigation and excludes it from print", async () => {
+  const project = await metricProject([
+    [100, 650, 92],
+    [120, 300, 40],
+  ]);
+  const downloads: string[][] = [];
+  const props = {
+    project,
+    disabled: false,
+    preview: false,
+    show: () => {},
+    t: (_en: string, ko: string) => ko,
+    send: (text: string, file: string) => downloads.push([file, text]),
+  };
+  const { rerender } = render(<History {...props} />);
+  expect(screen.queryByText("조치 기록 만들기")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "이전 시험" }));
+  const open = () => fireEvent.click(screen.getByText("조치 기록 만들기"));
+  open();
+  const fill = (name: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  const save = () => screen.getByRole("button", { name: "조치 기록 다운로드" });
+  expect(screen.getByLabelText("조치 대상 지표").querySelectorAll("option")).toHaveLength(2);
+  fill("조치 대상 지표", "cpu");
+  fill("조치 번호", "CHG-72");
+  fill("적용 시각 (UTC epoch ms)", "100009");
+  expect(save()).toBeDisabled();
+  fill("적용 시각 (UTC epoch ms)", "100010");
+  expect(screen.getByText(/1970-01-01T00:01:40.010Z/)).toBeVisible();
+  rerender(<History {...props} disabled />);
+  expect(save()).toBeDisabled();
+  rerender(<History {...props} />);
+  fireEvent.click(save());
+  expect(downloads).toHaveLength(1);
+  expect(downloads[0][0]).toBe("change.json");
+  expect(downloads[0][1].endsWith("\n")).toBe(true);
+  expect(JSON.parse(downloads[0][1])).toMatchObject({
+    reference: "CHG-72",
+    metric: "cpu",
+    applied_at_ms: 100010,
+    baseline: { value: 9200, target: { unit: "bp", max: 8500 } },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "다음 시험" }));
+  fireEvent.click(screen.getByRole("button", { name: "이전 시험" }));
+  open();
+  expect(screen.getByLabelText("조치 번호")).toHaveValue("");
+  expect(save()).toBeDisabled();
+  rerender(<History {...props} preview />);
+  expect(screen.queryByText("조치 기록 만들기")).toBeNull();
+  expect(JSON.stringify(project)).not.toContain("CHG-72");
+});
 
 it("distinguishes recurrence from a single return in the selected summary and links all three trials", async () => {
   const report = await historyWithMetrics([
@@ -81,6 +136,7 @@ it("keeps findings, evidence and retest limits bound to each selected trial and 
   const props = {
     project,
     preview: false,
+    send: () => {},
     disabled: false,
     show: () => {},
     t: (_en: string, ko: string) => ko,
@@ -94,6 +150,7 @@ it("keeps findings, evidence and retest limits bound to each selected trial and 
   expect(review()).toHaveTextContent("기준 이탈 4");
   expect(review()).toHaveTextContent("근거 부족 0");
   expect(review()).toHaveTextContent("합성 PCAP");
+  expect(screen.queryByText("조치 기록 만들기")).toBeNull();
   expect(review()).not.toHaveTextContent("SYNTHETIC/SYNTHETIC");
   expect(review()).toHaveTextContent("상한 초과");
   expect(review()).toHaveTextContent("≥ 99%");

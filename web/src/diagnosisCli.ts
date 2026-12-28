@@ -12,6 +12,7 @@ import {
   type Scenario,
 } from "./pages/runs/project";
 import { diagnose } from "./pages/runs/diagnosis";
+import { changeLimit, changeRecord, changeTime, verifyChange } from "./pages/runs/changeRecord";
 import { canonical, parseJSON } from "./pages/scenarios/json";
 import { sha256 } from "./lib/sha256";
 
@@ -79,21 +80,25 @@ function compare(before: Loaded, after: Loaded) {
   if (!checks.sample_times) blockers.push("SAMPLE_TIMES");
   return { checks, blockers };
 }
-async function rawReview(confirm: boolean) {
+async function readBaseline() {
   const raw = input("policy.json", 4096)!;
   const policy = parseJSON(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as Scenario;
   const project = await checkedProject({ ...createProject("Review"), scenarios: [policy] });
   if (!policy.limits || policy.server) throw Error();
   const before = await load("before", policy, policy.limits);
-  const after = await load("after", policy, policy.limits);
-  const rows = append(append(project, 0, before.entry), 0, after.entry);
+  return { raw, policy, limits: policy.limits, before, baseline: append(project, 0, before.entry) };
+}
+async function rawReview(confirm: boolean) {
+  const { raw, policy, limits, before, baseline } = await readBaseline();
+  const after = await load("after", policy, limits);
+  const rows = append(baseline, 0, after.entry);
   const pair = compare(before, after);
   const metadata = { pair_checks: pair.checks, policy_sha256: await sha256(raw) };
   if (!confirm) return { ...diagnose(rows, [pair.blockers]), basis: "RAW_PAIR", ...metadata };
 
   // Exact equality of raw profiles and schedules is transitive; source reuse and
   // timing are checked across all three combinations in the shared engine.
-  const followup = await load("followup", policy, policy.limits);
+  const followup = await load("followup", policy, limits);
   const next = compare(after, followup);
   const review = diagnose(append(rows, 0, followup.entry), [pair.blockers, next.blockers]);
   const result = review.trials[2].followUp;
@@ -127,22 +132,25 @@ function writeReport(text: string) {
     process.stdout.write(text, (error) => (error ? reject(error) : resolve()));
   });
 }
-let failure =
-  "Invalid or unreadable input: --project < backup.json or --pair / --confirm in a prepared directory.";
-try {
-  const mode = process.argv[2];
-  if (
-    process.argv.length !== 3 ||
-    (mode !== "--project" && mode !== "--pair" && mode !== "--confirm")
-  )
-    throw Error();
-  const report = mode === "--project" ? await backup() : await rawReview(mode === "--confirm");
-  const status = "status" in report ? report.status : report.trials.at(-1)?.status;
-  const output = canonical(report) + "\n";
-  failure = "Cannot write diagnostic report. Discard any partial output.";
-  await writeReport(output);
-  process.exitCode =
-    mode === "--project" || status === "INCONCLUSIVE"
+async function evaluate(args: string[]) {
+  const [mode, reference, when, metric] = args;
+  if (mode === "--record-change") {
+    if (args.length !== 4) throw Error();
+    const { baseline, before } = await readBaseline();
+    const applied = changeTime(when, before.entry.observations.end_ms);
+    return { report: changeRecord(diagnose(baseline), 0, metric, reference, applied), exit: 0 };
+  }
+  if (args.length !== 1) throw Error();
+  if (mode === "--project") return { report: await backup(), exit: 3 };
+  if (mode !== "--pair" && mode !== "--confirm" && mode !== "--verify-change") throw Error();
+  const observed = await rawReview(mode !== "--pair");
+  const report =
+    mode === "--verify-change"
+      ? { ...observed, change: await verifyChange(observed, input("change.json", changeLimit)!) }
+      : observed;
+  const status = "status" in observed ? observed.status : observed.trials.at(-1)?.status;
+  const exit =
+    status === "INCONCLUSIVE"
       ? 3
       : status === "RETURNED_TO_RANGE" ||
           status === "NO_BREACH" ||
@@ -150,6 +158,16 @@ try {
           status === "STABLE"
         ? 0
         : 1;
+  return { report, exit };
+}
+let failure =
+  "Invalid input or change binding: --project, --pair, --confirm, --record-change REF EPOCH_MS METRIC, or --verify-change.";
+try {
+  const { report, exit } = await evaluate(process.argv.slice(2));
+  const output = canonical(report) + "\n";
+  failure = "Cannot write diagnostic report. Discard any partial output.";
+  await writeReport(output);
+  process.exitCode = exit;
 } catch {
   process.exitCode = 2;
   // The error channel may also be a disconnected pipe.

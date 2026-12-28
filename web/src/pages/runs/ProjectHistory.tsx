@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { diagnose } from "./diagnosis";
 import { Diagnosis } from "./Diagnosis.tsx";
-import { Badge, Button, Field } from "../../components/ui";
+import { Badge, Button, Field, Notice } from "../../components/ui";
+import { canonical } from "../scenarios/json";
+import { changeRecord, changeTargets, changeTime, validReference } from "./changeRecord";
 import { metrics, summary, type Metric } from "./projectSummary";
 import { type Scenario, type Project } from "./project";
 
@@ -156,17 +158,127 @@ function Warning({ t }: { t: T }) {
     </p>
   );
 }
+type Send = (text: string, filename: string) => void;
+
+function ChangeRecordForm({
+  report,
+  index,
+  t,
+  disabled,
+  send,
+}: {
+  report: ReturnType<typeof diagnose>;
+  index: number;
+  t: T;
+  disabled: boolean;
+  send: Send;
+}) {
+  const [reference, setReference] = useState("");
+  const [time, setTime] = useState("");
+  const [selection, select] = useState("");
+  const [failed, setFailed] = useState(false);
+  const trial = report.trials[index];
+  const targets = changeTargets(report, index);
+  if (!trial.window || !targets.length) return null;
+  const end = trial.window[1];
+  const applied = changeTime(time, end);
+  const metric = selection || targets[0].metric;
+  const valid = applied !== null && validReference(reference);
+  const names = labels(t);
+  function save() {
+    if (!valid || disabled) return;
+    try {
+      const record = changeRecord(report, index, metric, reference, applied);
+      send(canonical(record) + "\n", "change.json");
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  }
+  return (
+    <details className="project-server">
+      <summary>{t("Create change record", "조치 기록 만들기")}</summary>
+      <fieldset disabled={disabled} onChange={() => setFailed(false)}>
+        <p>
+          #{trial.sequence} · {t("Measurement ended", "관측 종료")} {end} (
+          {new Date(end).toISOString()})
+        </p>
+        <Field label={t("Affected metric", "조치 대상 지표")}>
+          <select value={metric} onChange={(e) => select(e.target.value)}>
+            {targets.map((f) => (
+              <option key={f.metric} value={f.metric}>
+                {names[f.metric]} · {format(f.metric, f.value)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <div className="project-pair">
+          <Field
+            label={t("Change reference", "조치 번호")}
+            hint={t("Non-sensitive ID, e.g. CHG-72", "비민감 번호 예: CHG-72")}
+          >
+            <input
+              value={reference}
+              autoComplete="off"
+              placeholder="CHG-72"
+              aria-invalid={!!reference && !validReference(reference)}
+              onChange={(e) => setReference(e.target.value)}
+            />
+          </Field>
+          <Field
+            label={t("Applied at (UTC epoch ms)", "적용 시각 (UTC epoch ms)")}
+            hint={
+              applied === null
+                ? t(
+                    "After this window and before the next measurement",
+                    "관측 종료 후, 재측정 시작 전의 정수 밀리초",
+                  )
+                : new Date(applied).toISOString()
+            }
+          >
+            <input
+              value={time}
+              inputMode="numeric"
+              autoComplete="off"
+              aria-invalid={!!time && applied === null}
+              onChange={(e) => setTime(e.target.value)}
+            />
+          </Field>
+        </div>
+        <p>
+          {t(
+            "Keep change.json separately. Run --verify-change with the three original sets. This statement is not an approval or proof of cause.",
+            "프로젝트에 저장되지 않습니다. change.json을 따로 보관하고 원본 세 세트와 함께 --verify-change로 대조하세요. 이 기록은 승인이나 원인 증명이 아닙니다.",
+          )}
+        </p>
+        {failed && (
+          <Notice tone="danger">
+            {t("Could not export the record.", "조치 기록을 내보내지 못했습니다.")}
+          </Notice>
+        )}
+        <div className="button-row">
+          <Button disabled={!valid || disabled} onClick={save}>
+            {t("Download change record", "조치 기록 다운로드")}
+          </Button>
+        </div>
+      </fieldset>
+    </details>
+  );
+}
+
 export function History({
   project,
   t,
   preview,
   show,
+  send,
   disabled,
 }: {
   project: Project;
   t: T;
   preview: boolean;
   show: (value: boolean) => void;
+  send: Send;
   disabled: boolean;
 }) {
   const [filter, setFilter] = useState("all"),
@@ -291,6 +403,16 @@ export function History({
           <Numbers row={row} t={t} />
           <ComparisonTable data={data} row={row} t={t} />
           <Diagnosis report={diagnosis} index={row.sequence - 1} t={t} />
+          {!project.scenarios[row.scenario].server && (
+            <ChangeRecordForm
+              key={row.sequence}
+              report={diagnosis}
+              index={row.sequence - 1}
+              t={t}
+              disabled={disabled}
+              send={send}
+            />
+          )}
           <details>
             <summary>{t("Input digests and counts", "입력 지문 및 집계")}</summary>
             <pre>{JSON.stringify(row, null, 2)}</pre>

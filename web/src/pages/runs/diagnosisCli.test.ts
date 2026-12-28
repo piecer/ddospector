@@ -239,6 +239,181 @@ it("withholds cross-trial claims for any broken link while retaining the measure
   verify(2);
 });
 
+// Change files are offline operator statements; only raw observations determine the outcome.
+const invokeChange = (...args: string[]) =>
+  spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
+function recordChange() {
+  const result = invokeChange("--record-change", "CHG-72", "110000", "latency");
+  expect(result.status, result.stderr).toBe(0);
+  write("change.json", result.stdout);
+  return result.stdout;
+}
+
+it("links an existing breach to a change before any retest and distinguishes relapse from a side effect", () => {
+  fixture();
+  rmSync(join(dir, "after.ingress.pcap"));
+  const raw = recordChange();
+  const record = JSON.parse(raw);
+  expect(record).toMatchObject({
+    kind: "offline_change_v1",
+    reference: "CHG-72",
+    applied_at_ms: 110000,
+    metric: "latency",
+    policy,
+    baseline: { value: 601, window: [100000, 100009] },
+  });
+  expect(record.baseline.evidence.service.sha256).toBe(
+    createHash("sha256")
+      .update(readFileSync(join(dir, "before.service.csv")))
+      .digest("hex"),
+  );
+  expect(record).not.toHaveProperty("status");
+  expect(raw).not.toContain(dir);
+  for (const [ms, cpu, code, overall, targeted] of [
+    [290, 1, 0, "REPEATED_RETURN", "REPEATED_RETURN"],
+    [525, 1, 1, "RECURRENCE", "RECURRENCE"],
+    [290, 91, 1, "REVIEW", "REPEATED_RETURN"],
+  ] as const) {
+    confirmFixture(ms, cpu);
+    const r = invokeChange("--verify-change");
+    expect(r.status, r.stderr).toBe(code);
+    const doc = JSON.parse(r.stdout);
+    expect(doc).toMatchObject({
+      status: overall,
+      defense_verdict: null,
+      basis: "RAW_SERIES",
+      change: {
+        reference: "CHG-72",
+        applied_at_ms: 110000,
+        metric: "latency",
+        result: targeted,
+        values: [601, 300, ms],
+        unit: "ms",
+        causal_effect: null,
+        record_sha256: createHash("sha256").update(raw).digest("hex"),
+      },
+    });
+    expect(doc.change.result).toBe(doc.trials[2].followUp.issues[0].result);
+    expect(doc.change.next_action).toBe(doc.trials[2].followUp.next_action);
+    expect(verify(code)).not.toHaveProperty("change");
+    expect(readFileSync(join(dir, "change.json"), "utf8")).toBe(raw);
+  }
+});
+
+it("rejects a different baseline, policy, invalid timing or non-breach, without leaking input", () => {
+  confirmFixture();
+  const raw = recordChange();
+  const reject = (...args: string[]) => {
+    const p = invokeChange(...args);
+    expect(p.status).toBe(2);
+    expect(p.stdout).toBe("");
+    expect(p.stderr).not.toContain(dir);
+    expect(p.stderr).not.toContain("PRIVATE");
+  };
+  for (const at of ["100009", "100000", " 110000", "110000.0", "1e5", "0110000"])
+    reject("--record-change", "CHG-72", at, "latency");
+  reject("--record-change", "PRIVATE PATH", "110000", "latency");
+  reject("--record-change", "CHG-72", "110000", "cpu");
+  reject("--record-change", "CHG-72", "110000", "__proto__");
+  write("before.events.csv", "timestamp_ms,event\n100004,DETECT");
+  reject("--verify-change");
+  confirmFixture();
+  write("policy.json", JSON.stringify({ ...policy, limits: { ...defaults, cpu_pct: 84 } }));
+  reject("--verify-change");
+  confirmFixture();
+  for (const v of [
+    raw.replace("110000", "120000"),
+    raw.replace("110000", "130000"),
+    raw.replace("{", '{"metric":"latency",'),
+    raw.replace("{", '{"status":"PRIVATE",'),
+    raw.replace('"value":601', '"value":600'),
+    raw.replace('"applied_at_ms":110000', '"applied_at_ms":"110000"'),
+    raw.trimEnd(),
+    "\uFEFF" + raw,
+    " ".repeat(8193),
+  ]) {
+    write("change.json", v);
+    reject("--verify-change");
+  }
+  expect(verify(0).status).toBe("REPEATED_RETURN");
+  rmSync(join(dir, "change.json"));
+  reject("--verify-change");
+  write("copy.json", raw);
+  symlinkSync("copy.json", join(dir, "change.json"));
+  try {
+    reject("--verify-change");
+  } finally {
+    rmSync(join(dir, "change.json"));
+  }
+});
+
+it("rejects invalid UTF-8 in an otherwise valid change record without a partial report", () => {
+  confirmFixture();
+  const raw = recordChange();
+  const split = raw.indexOf("CHG-72");
+  expect(split).toBeGreaterThan(0);
+  const bytes = Buffer.concat([
+    Buffer.from(raw.slice(0, split)),
+    Buffer.from([0xff]),
+    Buffer.from(raw.slice(split)),
+  ]);
+  write("change.json", bytes);
+  const rejected = invokeChange("--verify-change");
+  expect(rejected.status).toBe(2);
+  expect(rejected.stdout).toBe("");
+  expect(readFileSync(join(dir, "change.json"))).toEqual(bytes);
+});
+
+it("rejects a change at the follow-up start even when the first retest starts later", () => {
+  confirmFixture();
+  recordChange();
+  // Keep the whole follow-up aligned. Order alone would withhold rather than reject.
+  for (const side of ["ingress", "egress"]) write(`followup.${side}.pcap`, capture(side, 110));
+  write("followup.events.csv", "timestamp_ms,event\n110003,DETECT");
+  write("followup.service.csv", "timestamp_ms,ok,latency_ms\n110000,1,290");
+  write("followup.resources.csv", "timestamp_ms,cpu_pct,memory_pct\n110000,1,2");
+  const unbound = verify(3);
+  expect(unbound.trials[1].window[0]).toBe(120000);
+  expect(unbound.trials[2].window[0]).toBe(110000);
+  expect(unbound.trials[2].followUp.blockers).toContain("WINDOW_ORDER");
+  const rejected = invokeChange("--verify-change");
+  expect(rejected.status).toBe(2);
+  expect(rejected.stdout).toBe("");
+});
+
+it("binds an exact probe fraction and keeps a missing latency out of the selectable findings", () => {
+  confirmFixture();
+  write("before.service.csv", "timestamp_ms,ok,latency_ms\n100000,0,");
+  expect(invokeChange("--record-change", "CHG-72", "110000", "latency").status).toBe(2);
+  const record = invokeChange("--record-change", "CHG-72", "110000", "availability");
+  expect(record.status).toBe(0);
+  expect(JSON.parse(record.stdout).baseline).toMatchObject({
+    fraction: { numerator: 0, denominator: 1 },
+    value: 0,
+    target: { min: 9900, unit: "bp" },
+  });
+  write("change.json", record.stdout);
+  const held = invokeChange("--verify-change");
+  expect(held.status).toBe(3);
+  expect(JSON.parse(held.stdout).change).toMatchObject({
+    result: null,
+    values: [0, 10000, 10000],
+    unit: "bp",
+  });
+});
+
+it("keeps a valid record but withholds effect when the independent measurements are incomplete", () => {
+  confirmFixture();
+  recordChange();
+  rmSync(join(dir, "followup.resources.csv"));
+  const held = invokeChange("--verify-change");
+  expect(held.status).toBe(3);
+  expect(JSON.parse(held.stdout)).toMatchObject({
+    status: "INCONCLUSIVE",
+    change: { result: null, next_action: "COLLECT_EVIDENCE", causal_effect: null },
+  });
+});
+
 it("replays a checked backup without treating the imported history as verified", async () => {
   const pair = await compareCaptures(
     new Uint8Array(capture("ingress", 100)),
