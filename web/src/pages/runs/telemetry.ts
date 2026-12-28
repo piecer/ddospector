@@ -217,5 +217,9 @@ export async function collectWithSchedule(capture: WindowBasis, limits: Limits, 
     },
   } as const;
   const offsets=(rows:{at:number}[])=>rows.map(r=>r.at-start).sort((a,b)=>a-b);
-  return {observations,schedule:{service:offsets(service.rows),resources:offsets(resources.rows)}};
+  return {
+    observations,
+    eventOffsets: offsets(events.rows),
+    schedule: { service: offsets(service.rows), resources: offsets(resources.rows) },
+  };
 }

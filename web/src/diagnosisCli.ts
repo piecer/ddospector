@@ -15,6 +15,7 @@ import { diagnose } from "./pages/runs/diagnosis";
 import { changeLimit, changeRecord, changeTime, verifyChange } from "./pages/runs/changeRecord";
 import { canonical, parseJSON } from "./pages/scenarios/json";
 import { sha256 } from "./lib/sha256";
+import { openTrust, TrustError } from "./diagnosisTrust";
 
 // Only fixed leaf names under the caller's trusted, quiescent working directory.
 function input(name: string, limit: number, optional: boolean = false) {
@@ -52,7 +53,7 @@ async function load(prefix: "before" | "after" | "followup", s: Scenario, limits
   );
   const logs: Partial<Record<(typeof channels)[number], Uint8Array<ArrayBuffer>>> = {};
   for (const key of channels) logs[key] = input(`${prefix}.${key}.csv`, csvLimit, true);
-  const { observations, schedule } = await collectWithSchedule(capture, limits, logs);
+  const { observations, schedule, eventOffsets } = await collectWithSchedule(capture, limits, logs);
   const e = capture.egress;
   const aligned =
     e.timestamps_ordered &&
@@ -65,7 +66,14 @@ async function load(prefix: "before" | "after" | "followup", s: Scenario, limits
     observations,
     compared_at: new Date(observations.start_ms).toISOString(),
   };
-  return { entry, ingress, schedule, aligned };
+  const relative = (ns: string | null) =>
+    ns === null ? [] : [Number(BigInt(ns) / 1000000n) - observations.start_ms];
+  const timing = {
+    ...schedule,
+    events: eventOffsets,
+    egress: [...relative(e.first_timestamp_ns), ...relative(e.last_timestamp_ns)],
+  };
+  return { entry, ingress, schedule, aligned, timing };
 }
 type Loaded = Awaited<ReturnType<typeof load>>;
 function compare(before: Loaded, after: Loaded) {
@@ -88,7 +96,7 @@ async function readBaseline() {
   const before = await load("before", policy, policy.limits);
   return { raw, policy, limits: policy.limits, before, baseline: append(project, 0, before.entry) };
 }
-async function rawReview(confirm: boolean) {
+async function rawReview(confirm: boolean, trust?: ReturnType<typeof openTrust>) {
   const { raw, policy, limits, before, baseline } = await readBaseline();
   const after = await load("after", policy, limits);
   const rows = append(baseline, 0, after.entry);
@@ -100,7 +108,30 @@ async function rawReview(confirm: boolean) {
   // timing are checked across all three combinations in the shared engine.
   const followup = await load("followup", policy, limits);
   const next = compare(after, followup);
-  const review = diagnose(append(rows, 0, followup.entry), [pair.blockers, next.blockers]);
+  const projectSeries = append(rows, 0, followup.entry);
+  const series = (holds: string[]) =>
+    diagnose(projectSeries, [
+      [...pair.blockers, ...holds],
+      [...next.blockers, ...holds],
+    ]);
+  let review = series([]);
+  let attested;
+  if (trust) {
+    const rawChange = input("change.json", changeLimit)!;
+    const change = await verifyChange(review, rawChange);
+    const provenance = trust({ ...review, ...metadata }, change, [
+      before.timing,
+      after.timing,
+      followup.timing,
+    ]);
+    // A global uncertainty must also suppress pair credit and the selected issue's recovery.
+    if (provenance.blockers.length) {
+      review = series(["PROVENANCE"]);
+      attested = { provenance, change: await verifyChange(review, rawChange) };
+    } else {
+      attested = { provenance, change };
+    }
+  }
   const result = review.trials[2].followUp;
   if (!result) throw Error();
   return {
@@ -109,6 +140,7 @@ async function rawReview(confirm: boolean) {
     ...metadata,
     followup_checks: next.checks,
     status: result.status,
+    ...attested,
   };
 }
 async function backup() {
@@ -140,10 +172,13 @@ async function evaluate(args: string[]) {
     const applied = changeTime(when, before.entry.observations.end_ms);
     return { report: changeRecord(diagnose(baseline), 0, metric, reference, applied), exit: 0 };
   }
-  if (args.length !== 1) throw Error();
+  const strict = mode === "--verify-provenance";
+  if (args.length !== (strict ? 2 : 1)) throw Error();
   if (mode === "--project") return { report: await backup(), exit: 3 };
-  if (mode !== "--pair" && mode !== "--confirm" && mode !== "--verify-change") throw Error();
-  const observed = await rawReview(mode !== "--pair");
+  if (!strict && mode !== "--pair" && mode !== "--confirm" && mode !== "--verify-change")
+    throw Error();
+  const trust = strict ? openTrust(args[1], input) : undefined;
+  const observed = await rawReview(mode !== "--pair", trust);
   const report =
     mode === "--verify-change"
       ? { ...observed, change: await verifyChange(observed, input("change.json", changeLimit)!) }
@@ -161,14 +196,17 @@ async function evaluate(args: string[]) {
   return { report, exit };
 }
 let failure =
-  "Invalid input or change binding: --project, --pair, --confirm, --record-change REF EPOCH_MS METRIC, or --verify-change.";
+  process.argv[2] === "--verify-provenance"
+    ? "Invalid or missing provenance input."
+    : "Invalid input or change binding: --project, --pair, --confirm, --record-change REF EPOCH_MS METRIC, or --verify-change.";
 try {
   const { report, exit } = await evaluate(process.argv.slice(2));
   const output = canonical(report) + "\n";
   failure = "Cannot write diagnostic report. Discard any partial output.";
   await writeReport(output);
   process.exitCode = exit;
-} catch {
+} catch (err) {
+  if (err instanceof TrustError) failure = `Provenance rejected: ${err.message}.`;
   process.exitCode = 2;
   // The error channel may also be a disconnected pipe.
   process.stderr.once("error", () => {
