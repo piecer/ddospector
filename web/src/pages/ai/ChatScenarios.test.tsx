@@ -332,6 +332,8 @@ it("cold uncertain UI offers bounded explicit page inspection and never a Saved 
   await screen.findByText(
     "Execution remains uncertain. Matching current values do not prove this operation saved.",
   );
+  // The card renders before onRecord refreshes the fence used to choose the review scope.
+  await screen.findByText(/^Tool writes fenced\b/);
   fireEvent.click(screen.getByTestId("chat-tools-reconcile-review"));
   expect(
     await screen.findByRole("button", {
