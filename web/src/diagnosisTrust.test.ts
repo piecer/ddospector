@@ -1,7 +1,17 @@
 // Local protocol tests: all observations and authorities are synthetic and disposable.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -53,9 +63,9 @@ function calibration(name: string, subject: string, error: number, until = 15000
   return hash(raw);
 }
 
-function fixture() {
+function fixture(offset = 0, policyName = "Local") {
   const policy = {
-    name: "Local",
+    name: policyName,
     version: 1,
     range: { minimum: 95, maximum: 100 },
     limits: defaults,
@@ -63,7 +73,7 @@ function fixture() {
   write("policy.json", JSON.stringify(policy));
   const policy_sha256 = hash(read("policy.json"));
   const trials = phases.map((phase, i) => {
-    const at = 100 + i * 20;
+    const at = 100 + i * 20 + offset;
     const start = at * 1000;
     for (const side of ["ingress", "egress"]) {
       const file = readFileSync(`public/evidence-samples-v1/complete-${side}.pcap`);
@@ -88,13 +98,14 @@ function fixture() {
     return {
       phase,
       ...target,
-      run_sha256: hash(`run-${i}`),
+      run_sha256: hash(`run-${i + offset * phases.length}`),
       snapshot_sha256: hash(`snapshot-${i}`),
-      evidence_sha256: hash(`bundle-${i}`),
+      evidence_sha256: hash(`bundle-${i + offset * phases.length}`),
       config_sha256: hash(i === 0 ? "old" : "new"),
       window: [start, start + 9],
       clock_error_ms: 0 as number | null,
-      clock_proof_sha256: calibration(phase, hash(`run-${i}`), 0) as string | null,
+      clock_proof_sha256: calibration(phase, hash(`run-${i + offset * phases.length}`), 0) as
+        string | null,
       sources: {
         ingress: source("ingress", "pcap"),
         egress: source("egress", "pcap"),
@@ -118,7 +129,7 @@ function fixture() {
     collection_sha256: "",
     previous_config_sha256: hash("old"),
     applied_config_sha256: hash("new"),
-    coverage: [99000, 141000],
+    coverage: [99000, 141000 + offset * 1000],
     transitions: 1 as number | null,
     clock_error_ms: 0 as number | null,
     clock_proof_sha256: calibration("ledger", hash(read("change.json")), 0, 200000) as
@@ -486,4 +497,371 @@ it("never upgrades a known sample file even in a re-signed mixture", () => {
   write("followup.egress.pcap", readFileSync("public/evidence-samples-v1/complete-egress.pcap"));
   f.trials[2].sources.egress.sha256 = hash(read("followup.egress.pcap"));
   withheld(f.seal(), "followup:egress:CATALOG_SAMPLE");
+});
+// Labels are explicit test expectations, not an oracle derived from the diagnostic output.
+const assessor = generateKeyPairSync("ed25519");
+const expected = {
+  availability: "WITHIN",
+  latency: "WITHIN",
+  detection: "WITHIN",
+  match: "WITHIN",
+  cpu: "WITHIN",
+  memory: "WITHIN",
+};
+function benchmark(synthetic = false, offset = 0, policyName = "Local") {
+  const f = fixture(offset, policyName);
+  const dataset = synthetic ? "SYNTHETIC" : "OBSERVATION";
+  f.collection.dataset = f.trust.dataset = dataset;
+  const sample = {
+    trust_sha256: "",
+    policy_sha256: f.trust.policy_sha256,
+    reference_sha256: hash(`independent evidence-${offset}`),
+    labels: {
+      before: { ...expected, latency: "OUTSIDE" },
+      after: { ...expected },
+      followup: { ...expected },
+    },
+  };
+  const truth = { kind: "diagnosis_truth_v1", dataset, cases: [sample] };
+  // Freeze the enrollment outside the sample folders. Never use an input-supplied path.
+  function seal(key = assessor, folderName = "case-001") {
+    sample.trust_sha256 = f.seal();
+    const folder = join(dir, folderName);
+    mkdirSync(folder, { recursive: true });
+    const names = [
+      "policy.json",
+      "change.json",
+      "trust.json",
+      "collection.json",
+      "ledger.json",
+      "collection.sig",
+      "ledger.sig",
+      "ledger.clock.json",
+    ];
+    for (const phase of phases)
+      for (const suffix of [
+        "ingress.pcap",
+        "egress.pcap",
+        "resources.csv",
+        "service.csv",
+        "events.csv",
+        "clock.json",
+      ])
+        names.push(`${phase}.${suffix}`);
+    for (const name of names) copyFileSync(join(dir, name), join(folder, name));
+    return enroll(key);
+  }
+  function enroll(key = assessor) {
+    const truth_sha256 = receipt("truth", truth, key.privateKey);
+    write(
+      "benchmark.json",
+      JSON.stringify({
+        kind: "diagnosis_benchmark_v1",
+        dataset,
+        truth_sha256,
+        assessor_spki: spki(key.publicKey),
+      }),
+    );
+    return hash(read("benchmark.json"));
+  }
+  return { ...f, sample, truth, seal, enroll };
+}
+
+const evaluate = (pin: string, rc: number, synthetic = false) => {
+  const result = run(synthetic ? "--score-synthetic" : "--score-diagnostics", pin);
+  expect(result.status, result.stderr).toBe(rc);
+  expect(result.stderr).not.toContain(dir);
+  if (rc === 2) {
+    expect(result.stdout).toBe("");
+    return;
+  }
+  expect(result.stderr).toBe("");
+  return JSON.parse(result.stdout);
+};
+
+it("scores independent criterion labels per policy, separating FP, FN and missing truth", () => {
+  const f = benchmark();
+  f.sample.labels.before.latency = "WITHIN";
+  f.sample.labels.after.latency = "OUTSIDE";
+  f.sample.labels.followup.cpu = "UNKNOWN";
+  const pin = f.seal();
+  const report = evaluate(pin, 1);
+  expect(report).toMatchObject({
+    kind: "offline_accuracy_v1",
+    dataset: "OBSERVATION",
+    scope: "CRITERIA_ONLY",
+    benchmark_sha256: pin,
+    defense_verdict: null,
+    truth_sha256: hash(read("truth.json")),
+    status: "DISAGREEMENT",
+  });
+  expect(report.policies).toHaveLength(1);
+  const [bucket] = report.policies;
+  expect(bucket.policy_sha256).toBe(f.trust.policy_sha256);
+  expect(bucket.total).toMatchObject({
+    total: 18,
+    known: 17,
+    unknown_truth: 1,
+    tp: 0,
+    tn: 15,
+    fp: 1,
+    fn: 1,
+    withheld: 0,
+  });
+  expect(bucket.metrics.latency).toMatchObject({
+    total: 3,
+    fp: 1,
+    fn: 1,
+    tn: 1,
+    tp: 0,
+    false_positive_rate: { numerator: 1, denominator: 2, bp: 5000 },
+    false_negative_rate: { numerator: 1, denominator: 1, bp: 10000 },
+  });
+  expect(bucket.metrics.cpu.false_negative_rate).toEqual({
+    numerator: 0,
+    denominator: 0,
+    bp: null,
+  });
+  expect(report.cases[0].outcomes.before.latency).toBe("FP");
+  expect(report.cases[0].outcomes.after.latency).toBe("FN");
+  expect(report.cases[0].outcomes.followup.cpu).toBe("NO_TRUTH");
+  expect(JSON.stringify(report)).not.toContain(target.device_sha256);
+  expect(JSON.stringify(report)).not.toContain("CHG-72");
+  expect(evaluate(pin, 1)).toEqual(report);
+});
+
+it("keeps denominator-free rates null and ignores labels that are explicitly unknown", () => {
+  const f = benchmark();
+  const complete = evaluate(f.seal(), 0);
+  expect(complete.policies[0].total).toMatchObject({ tp: 1, tn: 17, coverage: { bp: 10000 } });
+  for (const labels of Object.values(f.sample.labels)) {
+    for (const metric of Object.keys(labels) as (keyof typeof labels)[]) labels[metric] = "UNKNOWN";
+  }
+  const report = evaluate(f.enroll(), 3);
+  expect(report).toMatchObject({ incomplete: true, status: "INCOMPLETE" });
+  expect(report.policies[0].total).toMatchObject({
+    unknown_truth: 18,
+    known: 0,
+    withheld: 0,
+    decided: 0,
+    tp: 0,
+    tn: 0,
+    fp: 0,
+    fn: 0,
+    coverage: { bp: null },
+    abstention_rate: { bp: null },
+    agreement_rate: { bp: null },
+  });
+});
+
+it("exposes positive and negative holds without counting abstention as agreement", () => {
+  const f = benchmark();
+  f.trials[2].sources.service.missed = 1;
+  const report = evaluate(f.seal(), 3);
+  expect(report.policies[0].metrics.latency).toMatchObject({
+    tp: 0,
+    tn: 0,
+    fp: 0,
+    fn: 0,
+    held_positive: 1,
+    held_negative: 2,
+    withheld: 3,
+    known: 3,
+    decided: 0,
+    coverage: { bp: 0 },
+    false_positive_rate: { bp: null },
+    false_negative_rate: { bp: null },
+    abstention_rate: { bp: 10000 },
+  });
+  expect(report.cases[0].blockers).toContain("followup:service:LOSS");
+});
+
+it("counts missing detections as withheld rather than within or missed violations", () => {
+  const f = benchmark();
+  write("after.events.csv", "timestamp_ms,event\n120003,BLOCK");
+  f.trials[1].sources.events.sha256 = hash(read("after.events.csv"));
+  f.sample.labels.after.detection = "OUTSIDE";
+  const report = evaluate(f.seal(), 3);
+  expect(report.policies[0].metrics.detection).toMatchObject({
+    tn: 2,
+    fn: 0,
+    held_positive: 1,
+    coverage: { numerator: 2, denominator: 3, bp: 6666 },
+  });
+  expect(report.policies[0].metrics.latency.tp).toBe(1);
+});
+
+it("requires a third, independently pinned signature and no unbound fields", () => {
+  const f = benchmark();
+  evaluate(f.seal(collector), 2);
+  evaluate(f.seal(historian), 2);
+  const pin = f.seal();
+  evaluate(hash("substitute"), 2);
+  expect(run("--score-diagnostics").status).toBe(2);
+  write("truth.sig", Buffer.alloc(64));
+  evaluate(pin, 2);
+  f.enroll();
+  write("truth.json", read("truth.json").toString() + " ");
+  evaluate(pin, 2);
+  f.sample.labels.followup.latency = "NO_LABEL";
+  evaluate(f.enroll(), 2);
+  f.sample.labels.followup.latency = "WITHIN";
+  f.sample.policy_sha256 = hash("different policy");
+  evaluate(f.enroll(), 2);
+  f.sample.policy_sha256 = f.trust.policy_sha256;
+  Object.assign(f.sample, { path: "unexpected" });
+  evaluate(f.enroll(), 2);
+});
+
+it("never mixes synthetic and observation modes or turns synthetic trust into an operational pass", () => {
+  const f = benchmark(true);
+  const pin = f.seal();
+  evaluate(pin, 2);
+  const report = evaluate(pin, 0, true);
+  expect(report).toMatchObject({
+    dataset: "SYNTHETIC",
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    defense_verdict: null,
+  });
+  expect(report.cases[0].blockers).toEqual(["SYNTHETIC"]);
+  f.ledger.transitions = 2;
+  expect(evaluate(f.seal(), 3, true).policies[0].total.withheld).toBe(18);
+  const genuineMode = benchmark();
+  evaluate(genuineMode.seal(), 2, true);
+});
+
+it("reports separate policy denominators and no partial output for late corruption", () => {
+  const a = benchmark();
+  a.seal();
+  const b = benchmark(false, 1, "Other");
+  b.seal(assessor, "case-002");
+  b.sample.labels.followup.cpu = "OUTSIDE";
+  a.truth.cases.push(b.sample);
+  const pin = a.enroll();
+  const report = evaluate(pin, 1);
+  expect(report.policies).toHaveLength(2);
+  expect(report.policies[0].total).toMatchObject({ known: 18, fn: 0 });
+  expect(report.policies[1].total).toMatchObject({ known: 18, fn: 1 });
+  write("case-002/ledger.sig", Buffer.alloc(64));
+  evaluate(pin, 2);
+});
+
+it("combines one policy once per independent sample and rejects reused observations", () => {
+  const a = benchmark();
+  a.seal();
+  const b = benchmark(false, 1);
+  b.seal(assessor, "case-002");
+  a.truth.cases.push(b.sample);
+  const report = evaluate(a.enroll(), 0);
+  expect(report.policies).toHaveLength(1);
+  expect(report.policies[0].total).toMatchObject({ known: 36, tp: 2, tn: 34 });
+  b.trials[1].sources.service.sha256 = a.trials[1].sources.service.sha256;
+  write("after.service.csv", "timestamp_ms,ok,latency_ms\n120004,1,300");
+  b.seal(assessor, "case-002");
+  evaluate(a.enroll(), 2);
+  a.truth.cases[1] = a.sample;
+  evaluate(a.enroll(), 2);
+  a.truth.cases = [];
+  evaluate(a.enroll(), 2);
+  a.truth.cases = Array(17).fill(a.sample);
+  evaluate(a.enroll(), 2);
+});
+
+it.each([
+  ["before", 0, 12000],
+  ["after", 1, 12000],
+  ["followup", 2, 3200],
+] as const)("withholds a non-monotone interior egress sample in %s", (phase, i, micros) => {
+  const f = benchmark();
+  const file = `${phase}.egress.pcap`;
+  const raw = read(file);
+  // Preserve both endpoints and the packet comparison keys; change just the second timestamp.
+  const second = 24 + 16 + raw.readUInt32LE(24 + 8);
+  expect(raw.readUInt32LE(second + 4)).toBe(1200);
+  raw.writeUInt32LE(micros, second + 4);
+  write(file, raw);
+  f.trials[i].sources.egress.sha256 = hash(raw);
+  if (phase === "before") {
+    const change = run("--record-change", "CHG-72", String(applied), "latency");
+    expect(change.status).toBe(0);
+    write("change.json", change.stdout);
+    f.ledger.change_sha256 = hash(read("change.json"));
+    f.ledger.clock_proof_sha256 = calibration("ledger", f.ledger.change_sha256, 0, 200000);
+  }
+  const pin = f.seal();
+  const original = run(mode, f.sample.trust_sha256);
+  expect(original.status).toBe(3);
+  expect(JSON.parse(original.stdout).trials[2].followUp.blockers).toContain("EGRESS_WINDOW");
+  const report = evaluate(pin, 3);
+  expect(report.status).toBe("INCOMPLETE");
+  expect(report.cases[0].blockers).toContain("EGRESS_WINDOW");
+  expect(report.policies[0].total).toMatchObject({ withheld: 18, decided: 0 });
+});
+
+it("does not withhold valid single-window scores solely for a different probe cadence", () => {
+  const f = benchmark();
+  write("after.service.csv", "timestamp_ms,ok,latency_ms\n120004,1,300\n120007,1,300");
+  f.trials[1].sources.service.sha256 = hash(read("after.service.csv"));
+  const pin = f.seal();
+  expect(run(mode, f.sample.trust_sha256).status).toBe(3);
+  expect(evaluate(pin, 0).policies[0].total.decided).toBe(18);
+});
+
+it("rejects a truth reference pointing at its own trust manifest", () => {
+  const f = benchmark();
+  f.seal();
+  f.sample.reference_sha256 = f.sample.trust_sha256;
+  evaluate(f.enroll(), 2);
+});
+
+it.each(["reference_sha256", "run_sha256", "evidence_sha256"] as const)(
+  "rejects an independent cross-case duplicate of %s",
+  (key) => {
+    const a = benchmark();
+    a.seal();
+    const b = benchmark(false, 1);
+    if (key === "reference_sha256") b.sample[key] = a.sample[key];
+    else {
+      b.trials[1][key] = a.trials[1][key];
+      b.trust.runs[1][key] = a.trials[1][key];
+      if (key === "run_sha256")
+        b.trials[1].clock_proof_sha256 = calibration("after", b.trials[1][key], 0);
+    }
+    b.seal(assessor, "case-002");
+    expect(run(mode, b.sample.trust_sha256).status).toBe(0);
+    a.truth.cases.push(b.sample);
+    evaluate(a.enroll(), 2);
+  },
+);
+
+it("holds a partial capture basis even when the comparable packets alone agree", () => {
+  const f = benchmark();
+  const raw = read("after.egress.pcap");
+  // Non-IPv4 record: the comparison can still count other packets, but not the full sample.
+  raw.writeUInt16BE(0x0806, 24 + 16 + 12);
+  write("after.egress.pcap", raw);
+  f.trials[1].sources.egress.sha256 = hash(raw);
+  const report = evaluate(f.seal(), 3);
+  expect(report.cases[0].blockers).toContain("after:CAPTURE_BASIS");
+  expect(report.policies[0].total.withheld).toBe(18);
+});
+
+it("requires a complete truth matrix and rejects symlink substitution for a case", () => {
+  const f = benchmark();
+  f.seal();
+  const labels = f.sample.labels.after;
+  Reflect.deleteProperty(labels, "cpu");
+  evaluate(f.enroll(), 2);
+  labels.cpu = "WITHIN";
+  const pin = f.enroll();
+  const dest = join(dir, "case-001");
+  const real = join(dir, "real-case");
+  renameSync(dest, real);
+  try {
+    symlinkSync(real, dest, "dir");
+    evaluate(pin, 2);
+  } finally {
+    unlinkSync(dest);
+    renameSync(real, dest);
+  }
 });
