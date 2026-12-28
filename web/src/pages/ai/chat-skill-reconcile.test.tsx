@@ -218,6 +218,7 @@ it("U11 UI reaches every summary and explicit detail; acknowledgment never relab
   render(<ChatPanel locale="en" />);
   fireEvent.click(await screen.findByTestId(`chat-session-${sid}`));
   await screen.findByTestId(`chat-tool-${cid}`);
+  await screen.findByText(/^Tool writes fenced\b/);
   fireEvent.click(screen.getByTestId("chat-tools-reconcile-review"));
   await screen.findByTestId("chat-tools-current-skills");
   expect(

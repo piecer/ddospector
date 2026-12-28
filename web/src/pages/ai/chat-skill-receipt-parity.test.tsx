@@ -184,6 +184,8 @@ it.each([false, true])(
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(readGate.owner).toBeNull();
       expect(Number.isFinite(readGate.completed)).toBe(true);
+      // A successful read releases the gate before React publishes the record.
+      if (!collision) expect(onRecord).toHaveBeenCalledWith(value);
     });
     const saved = `chat-tool-view-saved-${value.calls[0].id}`;
     if (collision) {
@@ -200,7 +202,7 @@ it.each([false, true])(
         screen.getByTestId(`chat-tool-${value.calls[0].id}`),
       ).toHaveTextContent("Saved ·");
       expect(records.get(value.turn_id)).toEqual(value);
-      expect(onRecord).toHaveBeenCalledWith(value);
+      expect(onRecord).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByTestId(saved));
       expect(onViewSkill).toHaveBeenCalledTimes(1);
       expect(onViewSkill).toHaveBeenCalledWith({
