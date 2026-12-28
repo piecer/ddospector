@@ -395,6 +395,59 @@ test("project and scenario names each allow 48 Unicode code points",async({page}
   await expect(page.getByLabel("시험 시나리오")).toContainText(label);
 });
 
+test("an offline change record uses the chosen measurement, not the comparison clock", async ({
+  page,
+}) => {
+  await create(page, "조치 추적");
+  await page.getByLabel("입력 자료").selectOption("files");
+  for (const [label, side] of [
+    ["유입", "ingress"],
+    ["유출", "egress"],
+  ]) {
+    const bytes = readFileSync(`public/evidence-samples-v1/complete-${side}.pcap`);
+    // Move an example capture to a distinct synthetic window; no live target is involved.
+    for (let pos = 24; pos < bytes.length; pos += 16 + bytes.readUInt32LE(pos + 8))
+      bytes.writeUInt32LE(100, pos);
+    await page.getByLabel(`${label} PCAP`).setInputFiles({
+      name: `input-${side}.pcap`,
+      mimeType: "application/octet-stream",
+      buffer: bytes,
+    });
+  }
+  await page.getByRole("checkbox", { name: "종합 보고서" }).check();
+  await page.getByLabel("서비스 점검 CSV").setInputFiles({
+    name: "input-service.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("timestamp_ms,ok,latency_ms\n100000,1,650"),
+  });
+  await page.getByLabel("새 시나리오 이름").fill("지연");
+  await click(page, "현재 기준으로 추가");
+  await click(page, "비교 실행");
+  await click(page, "현재 결과 기록");
+  await page.getByText("조치 기록 만들기", { exact: true }).click();
+  await page.getByLabel("조치 번호").fill("CHG-72");
+  await page.getByLabel("적용 시각 (UTC epoch ms)").fill("100009");
+  await expect(page.getByRole("button", { name: "조치 기록 다운로드" })).toBeDisabled();
+  await page.getByLabel("적용 시각 (UTC epoch ms)").fill("110000");
+  const pending = page.waitForEvent("download");
+  await click(page, "조치 기록 다운로드");
+  const file = await pending;
+  expect(file.suggestedFilename()).toBe("change.json");
+  const text = readFileSync(await file.path(), "utf8");
+  expect(text).not.toMatch(/input-service|timestamp_ms,|\.pcap|\.csv|조치 추적/);
+  expect(JSON.parse(text)).toMatchObject({
+    kind: "offline_change_v1",
+    reference: "CHG-72",
+    applied_at_ms: 110000,
+    metric: "latency",
+    policy: { name: "지연" },
+    baseline: { window: [100000, 100009], value: 650 },
+  });
+  const backup = page.waitForEvent("download");
+  await click(page, "프로젝트 백업");
+  expect(readFileSync(await (await backup).path(), "utf8")).not.toContain("CHG-72");
+});
+
 test("automatic diagnostics explain the selected evidence and withhold misleading retests", async ({
   page,
 }) => {

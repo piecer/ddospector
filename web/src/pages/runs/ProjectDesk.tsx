@@ -618,6 +618,7 @@ export function ProjectDesk({
           t={t}
           preview={preview}
           show={setPreview}
+          send={send}
           disabled={working || comparing}
         />
       )}
