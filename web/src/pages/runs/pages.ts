@@ -1,9 +1,33 @@
 import { exact, integer, denseArray } from "../scenarios/validation";
-import { levels, successors, unique, type Node } from "./grammar";
+import { levels, matching, successors, unique, type Node } from "./grammar";
 import { parseSummary, requireValue, moment, uuid } from "./wire";
 import { snapshot, freeze } from "./object";
 import { canonical, utf8Length } from "../scenarios/json";
-import type { RunPage, EventPage, RunEvent } from "./types";
+import type { RunPage, EventPage, RunEvent, Summary } from "./types";
+
+// The page decoder checks one response. A later detail must also follow the
+// exact observed path, not just *some* history with the same counters.
+export function checkEventPrefix(run: Summary, events: readonly RunEvent[]) {
+  const last = events.at(-1);
+  requireValue(last && last.seq === events.length && last.seq <= run.event_count);
+  requireValue(events[0].at === run.created_at && moment(last.at) <= moment(run.updated_at));
+  const started = events.find(e => e.type === "CLAIMED")?.at;
+  const cancelled = events.find(e => e.type === "CANCEL_REQUESTED" || e.type === "CANCELLED")?.at;
+  for (const [seen, value] of [[started, run.started_at], [cancelled, run.cancel_requested_at]] as const) {
+    if (seen !== undefined) requireValue(seen === value);
+    else if (value !== null) requireValue(last.seq < run.event_count && moment(value) >= moment(last.at));
+  }
+  if (last.seq === run.event_count) requireValue(last.at === run.updated_at);
+  let nodes = levels[0];
+  for (const event of events) {
+    if (event.seq > 1) nodes = nodes.flatMap(successors);
+    nodes = nodes.filter(node => matches(node, event));
+    requireValue(nodes.length > 0);
+  }
+  for (let i = last.seq; i < run.event_count; i++) nodes = unique(nodes.flatMap(successors));
+  const targets = new Set(matching(run).map(node => canonical(node)));
+  requireValue(nodes.some(node => targets.has(canonical(node))));
+}
 export function parseList(
   value: unknown,
   after = 0,

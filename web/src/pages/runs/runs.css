@@ -53,6 +53,20 @@ html:has(.runs-page) {
   display: grid;
   gap: 16px;
 }
+.runs-page .runs-capacity {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.runs-page .runs-capacity meter {
+  width: 100%;
+  min-width: 0;
+  height: 12px;
+}
+.runs-page .runs-advice {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
 .runs-page details {
   border-top: 1px solid var(--border);
   margin-top: 16px;

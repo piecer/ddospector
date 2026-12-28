@@ -1,0 +1,160 @@
+// Invalid inputs must not emit a partial report or echo untrusted data.
+import process from "node:process";
+import { constants, closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { captureLimit, compareCaptures, sameIngressProfile } from "./pages/runs/capture";
+import { channels, collectWithSchedule, csvLimit, type Limits } from "./pages/runs/telemetry";
+import {
+  append,
+  checkedProject,
+  createProject,
+  decodeProject,
+  projectBytes,
+  type Scenario,
+} from "./pages/runs/project";
+import { diagnose } from "./pages/runs/diagnosis";
+import { canonical, parseJSON } from "./pages/scenarios/json";
+import { sha256 } from "./lib/sha256";
+
+// Only fixed leaf names under the caller's trusted, quiescent working directory.
+function input(name: string, limit: number, optional: boolean = false) {
+  let fd: number;
+  if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw Error();
+  try {
+    fd = openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if (optional && (err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+  try {
+    const original = fstatSync(fd, { bigint: true });
+    if (!original.isFile() || original.size > BigInt(limit)) throw Error();
+    const bytes = new Uint8Array(Number(original.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!n) throw Error();
+      offset += n;
+    }
+    const end = fstatSync(fd, { bigint: true });
+    if (original.size !== end.size || original.ctimeNs !== end.ctimeNs) throw Error();
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+async function load(prefix: "before" | "after" | "followup", s: Scenario, limits: Limits) {
+  const ingress = input(`${prefix}.ingress.pcap`, captureLimit)!;
+  const capture = await compareCaptures(
+    ingress,
+    input(`${prefix}.egress.pcap`, captureLimit)!,
+    s.range,
+  );
+  const logs: Partial<Record<(typeof channels)[number], Uint8Array<ArrayBuffer>>> = {};
+  for (const key of channels) logs[key] = input(`${prefix}.${key}.csv`, csvLimit, true);
+  const { observations, schedule } = await collectWithSchedule(capture, limits, logs);
+  const e = capture.egress;
+  const aligned =
+    e.timestamps_ordered &&
+    e.first_timestamp_ns !== null &&
+    e.last_timestamp_ns !== null &&
+    BigInt(e.first_timestamp_ns) / 1000000n >= BigInt(observations.start_ms) &&
+    BigInt(e.last_timestamp_ns) / 1000000n <= BigInt(observations.end_ms);
+  const entry = {
+    ...capture,
+    observations,
+    compared_at: new Date(observations.start_ms).toISOString(),
+  };
+  return { entry, ingress, schedule, aligned };
+}
+type Loaded = Awaited<ReturnType<typeof load>>;
+function compare(before: Loaded, after: Loaded) {
+  const checks = {
+    ingress_profile: sameIngressProfile(before.ingress, after.ingress),
+    egress_windows: before.aligned && after.aligned,
+    sample_times: canonical(before.schedule) === canonical(after.schedule),
+  };
+  const blockers: string[] = [];
+  if (!checks.ingress_profile) blockers.push("INGRESS_PROFILE");
+  if (!checks.egress_windows) blockers.push("EGRESS_WINDOW");
+  if (!checks.sample_times) blockers.push("SAMPLE_TIMES");
+  return { checks, blockers };
+}
+async function rawReview(confirm: boolean) {
+  const raw = input("policy.json", 4096)!;
+  const policy = parseJSON(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as Scenario;
+  const project = await checkedProject({ ...createProject("Review"), scenarios: [policy] });
+  if (!policy.limits || policy.server) throw Error();
+  const before = await load("before", policy, policy.limits);
+  const after = await load("after", policy, policy.limits);
+  const rows = append(append(project, 0, before.entry), 0, after.entry);
+  const pair = compare(before, after);
+  const metadata = { pair_checks: pair.checks, policy_sha256: await sha256(raw) };
+  if (!confirm) return { ...diagnose(rows, [pair.blockers]), basis: "RAW_PAIR", ...metadata };
+
+  // Exact equality of raw profiles and schedules is transitive; source reuse and
+  // timing are checked across all three combinations in the shared engine.
+  const followup = await load("followup", policy, policy.limits);
+  const next = compare(after, followup);
+  const review = diagnose(append(rows, 0, followup.entry), [pair.blockers, next.blockers]);
+  const result = review.trials[2].followUp;
+  if (!result) throw Error();
+  return {
+    ...review,
+    basis: "RAW_SERIES",
+    ...metadata,
+    followup_checks: next.checks,
+    status: result.status,
+  };
+}
+async function backup() {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    if (size > projectBytes) throw Error();
+    chunks.push(chunk);
+  }
+  const project = await decodeProject(
+    new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+  );
+  return diagnose(project);
+}
+// A failed write may invoke the callback and then emit an error on the stream.
+// Keep the listener through process exit: this CLI writes one report only.
+function writeReport(text: string) {
+  return new Promise<void>((resolve, reject) => {
+    process.stdout.once("error", reject);
+    process.stdout.write(text, (error) => (error ? reject(error) : resolve()));
+  });
+}
+let failure =
+  "Invalid or unreadable input: --project < backup.json or --pair / --confirm in a prepared directory.";
+try {
+  const mode = process.argv[2];
+  if (
+    process.argv.length !== 3 ||
+    (mode !== "--project" && mode !== "--pair" && mode !== "--confirm")
+  )
+    throw Error();
+  const report = mode === "--project" ? await backup() : await rawReview(mode === "--confirm");
+  const status = "status" in report ? report.status : report.trials.at(-1)?.status;
+  const output = canonical(report) + "\n";
+  failure = "Cannot write diagnostic report. Discard any partial output.";
+  await writeReport(output);
+  process.exitCode =
+    mode === "--project" || status === "INCONCLUSIVE"
+      ? 3
+      : status === "RETURNED_TO_RANGE" ||
+          status === "NO_BREACH" ||
+          status === "REPEATED_RETURN" ||
+          status === "STABLE"
+        ? 0
+        : 1;
+} catch {
+  process.exitCode = 2;
+  // The error channel may also be a disconnected pipe.
+  process.stderr.once("error", () => {
+    process.exitCode = 2;
+  });
+  process.stderr.write(failure + "\n");
+}

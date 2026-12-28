@@ -229,3 +229,36 @@
     padding: 10px;
   }
 }
+
+/* One component serves the immediate result, project history and print view. */
+.capture-trial .defense-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.defense-review h4 { margin: 0; }
+.defense-finding {
+  border-inline-start: 3px solid var(--accent);
+  padding: 8px 12px;
+  background: var(--panel-raised);
+  line-height: 1.5;
+  break-inside: avoid;
+}
+.defense-finding[data-priority="HIGH"] { border-color: var(--danger); }
+.defense-finding[data-priority="EVIDENCE"] { border-color: var(--muted); }
+.defense-finding small {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+@media print {
+  .capture-trial .defense-review { display: block; }
+  .capture-trial .defense-review * { color: #111; background: white; }
+  .defense-finding { padding: 4px 8px; margin-block: 5px; }
+}

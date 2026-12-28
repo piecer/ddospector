@@ -171,7 +171,7 @@ def execute(data):
         for p in output.glob('draft.json*'):
             if p.is_file():
                 p.rename(p.with_name('unavailable-' + p.name))
-        with child(data, 'worker', [data['python'], '-m', 'aiddos.runs.worker'],
+        with child(data, 'worker', [data['python'], '-m', 'aiddos.runs.worker', '--automatic'],
                    env={'AIDDOS_RUN_DB_SOCKET': data['socket']}) as worker:
             until = time.monotonic() + 4
             while True:

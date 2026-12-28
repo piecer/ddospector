@@ -6,7 +6,6 @@ import { ScenarioDetails } from "../scenarios/ScenarioDetails";
 import type { RunsController } from "./controller";
 import type { EventPage } from "./types";
 import { runAPI } from "./transport";
-import { requireValue } from "./wire";
 import { errorText, term } from "./labels";
 export function RunDetails({
   controller: c,
@@ -22,6 +21,7 @@ export function RunDetails({
     d = v.detail;
   const [events, setEvents] = useState<EventPage | null>(null),
     [eventError, setEventError] = useState(false),
+    [behind, setBehind] = useState(false),
     [reload, setReload] = useState(0);
   const [cancelFocused, setCancelFocused] = useState(false);
   const id = v.id,
@@ -31,34 +31,25 @@ export function RunDetails({
     const abort = new AbortController();
     void runAPI.events(id, 0, 16, abort.signal).then(
       (page) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted || c.view !== v) return;
         try {
-          const current = c.view?.detail;
-          if (
-            current?.run.id === id &&
-            page.total === current.run.event_count
-          ) {
-            const last = page.items.at(-1)!;
-            requireValue(
-              last.state === current.run.state &&
-                last.at === current.run.updated_at &&
-                last.attempt === current.run.attempt &&
-                last.generation === current.run.generation,
-            );
-            requireValue(page.items[0].at === current.run.created_at);
-          }
-          setEvents(page);
+          const relation = c.observeEvents(v, page);
+          setBehind(relation === "behind");
+          setEvents(relation === "aligned" ? page : null);
           setEventError(false);
         } catch {
           setEventError(true);
         }
       },
       () => {
-        if (!abort.signal.aborted) setEventError(true);
+        if (!abort.signal.aborted && c.view === v) setEventError(true);
       },
     );
     return () => abort.abort();
-  }, [id, count, reload, c]);
+  }, [id, count, reload, c, v]);
+  // Do not paint a retained timeline beside a newer detail, even for one render.
+  const aligned = events?.run_id === id && events.total === count && !v.awaitingDetail
+    ? events : null;
   return (
     <Panel
       title={t("Run details", "실행 상세")}
@@ -71,6 +62,14 @@ export function RunDetails({
         <p role="status">
           {t("Verifying captured run…", "캡처 실행 확인 중…")}
         </p>
+      )}
+      {v.awaitingDetail && (
+        <Notice tone="warning">
+          {t(
+            "Events are newer than these details. Cancellation is paused until the run is verified. Retry the run read if needed.",
+            "이벤트가 실행 상세보다 최신입니다. 상태를 확인할 때까지 취소할 수 없습니다. 필요하면 실행 읽기를 재시도하세요.",
+          )}
+        </Notice>
       )}
       {v.error && (
         <Notice tone="danger">
@@ -141,6 +140,19 @@ export function RunDetails({
             <h3>{term(locale, d.run.state)}</h3>
             {v.stale && <Badge tone="warning">{t("Stale", "오래됨")}</Badge>}
           </div>
+          {d.run.state === "QUEUED" && !v.stale && !v.awaitingDetail && (
+            d.run.attempt === 0 ? (
+              <p className="muted">{t(
+                "Waiting for a separate worker. Registration alone does not start preparation.",
+                "별도 워커의 첫 할당을 기다립니다. 등록만으로 준비가 시작되지는 않습니다.",
+              )}</p>
+            ) : (
+              <Notice tone="warning">{t(
+                "Requeued after an earlier attempt. The selected worker cannot retry this run. Check its history before taking action. Do not submit a duplicate.",
+                "이전에 할당된 실행이 다시 대기 중입니다. 지정 워커로 재실행할 수 없습니다. 중복 제출하지 말고 이력을 확인하세요.",
+              )}</Notice>
+            )
+          )}
           {d.run.failure_code && (
             <Notice tone="warning">
               {term(locale, d.run.failure_code)} · {d.run.failure_code}
@@ -247,7 +259,13 @@ export function RunDetails({
                 )}
               </Notice>
             )}
-            {!events && !eventError && (
+            {behind && !eventError && !v.awaitingDetail && (
+              <Notice tone="warning">
+                {t("Events are older than the run details. Reload events.",
+                   "이벤트가 실행 상세보다 이전 기록입니다. 이벤트를 새로고침하세요.")}
+              </Notice>
+            )}
+            {!aligned && !behind && !v.awaitingDetail && !eventError && (
               <p role="status">{t("Loading events…", "이벤트 불러오는 중…")}</p>
             )}
             <ol
@@ -257,7 +275,7 @@ export function RunDetails({
                 "반영된 이벤트 타임라인",
               )}
             >
-              {events?.items.map((e) => (
+              {aligned?.items.map((e) => (
                 <li key={e.seq}>
                   <strong>
                     {e.seq}. {term(locale, e.type)}

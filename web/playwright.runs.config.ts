@@ -16,7 +16,11 @@ if (!output || !isAbsolute(output) || !lstatSync(output).isDirectory() || lstatS
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "runs.spec.ts",
-  grep: /real EN\/KO|exact-byte/,
+  // Playwright intersects this with the launcher's --grep. Never reduce a
+  // scoped invocation to parser parity alone or mix the two origin policies.
+  grep: [5175, 5182].includes(Number(match[1]))
+    ? /real EN\/KO|exact-byte/
+    : /owned ephemeral-origin|exact-byte/,
   fullyParallel: false,
   workers: 1,
   retries: 0,

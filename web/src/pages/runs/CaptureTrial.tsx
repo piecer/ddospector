@@ -19,6 +19,8 @@ import {
 } from "./TrialObservations";
 import "./capture.css";
 import { ProjectDesk } from "./ProjectDesk";
+import { Diagnosis } from "./Diagnosis.tsx";
+import { diagnoseEntry } from "./diagnosis";
 import type { Settings } from "./project";
 
 type Source = NonNullable<Comparison["sample_id"]> | "files";
@@ -532,6 +534,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
               {report.observations && (
                 <ObservationReport data={report.observations} locale={locale} />
               )}
+              <Diagnosis report={diagnoseEntry(report)} index={0} t={t} />
               <div className="capture-sides">
                 {sides.map((side) => {
                   const s = report[side];

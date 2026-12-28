@@ -12,11 +12,11 @@ const p0a = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wir
 assert.equal(createHash("sha256").update(p0a).digest("hex"),
   "04fa85bd80ea052efb35c1fea781fe8dac01095da36addbc95fc1bca947877d2");
 const bytes = readFileSync(resolve(normalWireRoot, "tests/fixtures/runs/normal-wire-current.json"));
-// D7 portable capture (2026-12-27, d7-refresh-7GPVhJ7I/runs).
+// OFFLINE worker capture (2026-12-28, diag-tzKxlS2J/runs).
 // Promoted unchanged after validating the raw records and 122 source inputs.
 assert.equal(bytes.length, 259244);
 assert.equal(createHash("sha256").update(bytes).digest("hex"),
-  "b3e9dcdbca39ce293eb3ad4ab4f1ce471cba92c6dc80dc8855a23a2e713e5ab8");
+  "b136f64e1bd843ed8b4a0e648e98b0c627fc83d2a14fc96c605c45e73b1a9220");
 const paths = ["pyproject.toml", "uv.lock", "tests/api/scenario_producer.py",
   "tests/runs/phase1_probe.py", "tools/s02_harness.py", "tools/s02_web_probe.py",
   "tools/normal_wire.py", "tools/normal_wire_observer/sitecustomize.py"];

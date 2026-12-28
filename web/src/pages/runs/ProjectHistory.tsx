@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { diagnose } from "./diagnosis";
+import { Diagnosis } from "./Diagnosis.tsx";
 import { Badge, Button, Field } from "../../components/ui";
 import { metrics, summary, type Metric } from "./projectSummary";
 import { type Scenario, type Project } from "./project";
@@ -169,6 +171,7 @@ export function History({
 }) {
   const [filter, setFilter] = useState("all"),
     [view, setView] = useState<number>();
+  const diagnosis = diagnose(project);
   const data = summary(project),
     counts = data.criterion_counts;
   const filtered = data.results.filter((r) => filter === "all" || String(r.scenario) === filter);
@@ -213,6 +216,7 @@ export function History({
                   </h4>
                   <Numbers row={r} t={t} />
                   <ComparisonTable data={data} row={r} t={t} />
+                  <Diagnosis report={diagnosis} index={r.sequence - 1} t={t} />
                 </div>
               ))}
             </section>
@@ -286,6 +290,7 @@ export function History({
           </h4>
           <Numbers row={row} t={t} />
           <ComparisonTable data={data} row={row} t={t} />
+          <Diagnosis report={diagnosis} index={row.sequence - 1} t={t} />
           <details>
             <summary>{t("Input digests and counts", "입력 지문 및 집계")}</summary>
             <pre>{JSON.stringify(row, null, 2)}</pre>

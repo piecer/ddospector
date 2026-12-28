@@ -352,6 +352,10 @@ def worker_child(data, mode):
     raise SystemExit(asyncio.run(worker.run()))
 
 
+def automatic_worker_argv():
+    return [sys.executable, "-m", "aiddos.runs.worker", "--automatic"]
+
+
 def seed(data, count=1, age=0):
     os.environ["AIDDOS_RUN_DB_SOCKET"] = data["socket"]
     os.environ["AIDDOS_UI_STATE_PATH"] = str(Path(data["output"]) / "draft.json")
@@ -621,7 +625,7 @@ def execute(data):
                 assert time.monotonic() - started < 310
                 time.sleep(0.5)
             assert not (output / "clock-fixture.json").exists()
-            with child(data, "expiry-worker", [sys.executable, "-m", "aiddos.runs.worker"]):
+            with child(data, "expiry-worker", automatic_worker_argv()):
                 until(
                     lambda: db.execute(
                         "SELECT state='TIMED_OUT' FROM aiddos_runs_v1.jobs"
@@ -693,7 +697,7 @@ def execute(data):
             assert db.execute("SELECT count(*) FROM aiddos_runs_v1.results").fetchone()[0] == 0
         with connect(data) as db:
             terminal = db.execute("SELECT * FROM aiddos_runs_v1.jobs").fetchall()
-            with child(data, "restart", [sys.executable, "-m", "aiddos.runs.worker"]):
+            with child(data, "restart", automatic_worker_argv()):
                 time.sleep(1.2)
                 assert db.execute("SELECT * FROM aiddos_runs_v1.jobs").fetchall() == terminal
         save(output / "result.json", {"failure_code": row[2]})
@@ -922,7 +926,7 @@ def execute(data):
                 save(output / "before-kill.json", h.identity_of(p.pid))
                 p.kill()
                 assert p.wait(timeout=2) == -9
-            with child(data, "reaper", [sys.executable, "-m", "aiddos.runs.worker"]):
+            with child(data, "reaper", automatic_worker_argv()):
                 time.sleep(2.1)
                 assert (
                     db.execute("SELECT state FROM aiddos_runs_v1.jobs").fetchone()[0]
@@ -991,7 +995,7 @@ def execute(data):
             ).fetchone() == (0, 0)
             assert db.execute("SELECT count(*) FROM aiddos_runs_v1.results").fetchone()[0] == 0
         with (
-            child(data, "restart", [sys.executable, "-m", "aiddos.runs.worker"]),
+            child(data, "restart", automatic_worker_argv()),
             connect(data) as db,
         ):
             time.sleep(1.2)
@@ -1017,7 +1021,7 @@ def execute(data):
         ):
             until(lambda: (output / "stale-claimed.json").exists())
             assert Path(f"/proc/{old.pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "T"
-            with child(data, "successor", [sys.executable, "-m", "aiddos.runs.worker"]):
+            with child(data, "successor", automatic_worker_argv()):
                 until(
                     lambda: db.execute(
                         "SELECT state='SUCCEEDED' FROM aiddos_runs_v1.jobs"
@@ -1074,7 +1078,7 @@ def execute(data):
                     )
                     p.kill()
                     assert p.wait(timeout=2) == -9
-            with child(data, "reaper", [sys.executable, "-m", "aiddos.runs.worker"]):
+            with child(data, "reaper", automatic_worker_argv()):
                 until(
                     lambda: db.execute("SELECT state='FAILED' FROM aiddos_runs_v1.jobs").fetchone()[
                         0
@@ -1114,7 +1118,7 @@ def execute(data):
             p.kill()
             assert p.wait(timeout=2) == -9
         with (
-            child(data, "successor", [sys.executable, "-m", "aiddos.runs.worker"]),
+            child(data, "successor", automatic_worker_argv()),
             connect(data) as db,
         ):
             until(
@@ -1158,7 +1162,7 @@ def execute(data):
                 "FROM aiddos_runs_v1.jobs WHERE state='RUNNING' ORDER BY run_id"
             ).fetchall()
             stack.enter_context(
-                child(data, "worker-third", [sys.executable, "-m", "aiddos.runs.worker"])
+                child(data, "worker-third", automatic_worker_argv())
             )
             try:
                 samples = []

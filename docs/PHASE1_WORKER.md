@@ -23,9 +23,13 @@ DDOSPECTOR_RUN_DB_SOCKET=/absolute/owned/socket \
   .venv/bin/python -m ddospector.runs.worker --run-id <exact-run-id>
 ```
 
-Do not use the no-argument Python daemon for Phase 1: it is the retained,
-unaccepted historical automatic-recovery path. The ordinary `make worker` target
-now always requests the supervised mode and refuses a missing Run ID.
+The CLI now requires exactly one explicit mode. Missing, abbreviated, repeated
+or conflicting selectors fail before database access (exit 2). This intentionally
+breaks no-argument queue launches, including the legacy module name. Audit old
+supervisor definitions before deployment; do not enable them automatically.
+The developer-only `--automatic` selector is for the existing OFFLINE manifest
+queue, not Phase 1 or authorization for unattended deployment. It does not start
+traffic, spawn a service, or affect `make worker` or `make worker-once`.
 
 The selected run must be QUEUED, have no prior attempt and remain within its
 original deadline. Other queued runs are untouched. Any unresolved leased job
@@ -52,20 +56,17 @@ alone never authorizes another write. These criteria do not reopen W2.
 | Confirmed commit, later cleanup error | Keep the stored result authoritative. An unsafe exit is not rollback. | Never repeat a close of uncertain disposition. Pending work or an unconfirmed handle prevents reconnect. |
 | Healthy guarded no-match (`STALE_CLAIM`) | Abandon the claim and exit 75, not a retry. | No writes. Discard the token and stop work within 1s or exit 75. Reuse only a healthy settled connection. A repository error here requires common abandon. |
 
-The last column states the required behavior under [§7.1](stages/S02_RUNS.md),
-not evidence that the daemon meets it. Compare the current implementation:
+The candidate implements the following decisions. The no-socket coordinator
+checks are not independent real-database fault acceptance.
 
-- **D1:** the [existing classifiers](../src/aiddos/runs/worker_connection.py)
-  distinguish `40003` and `08007` after a mutating COMMIT. The selected worker
-  treats both as uncertain. The daemon maps the former to `REPOSITORY_UNEXPECTED`
-  (exit 75) and the latter to `CONNECTION_FAILURE` (eligible for reconnect).
-  Only `COMMIT_UNCERTAIN` sets the pending affected-ID lookup in the
-  [coordinator](../src/aiddos/runs/worker.py). The lookup exists, but these two
-  diagnoses do not select it. This is not evidence of duplicate publication.
-- **D2:** a rollback error raised inside the stale-claim handler can reach the
-  outer exit path rather than the inner transient-error branch. This is a static
-  finding, not an observed database failure. Do not infer it from the normal
-  stale-owner test or change the automatic retry policy on that basis.
+- **D1:** Both modes classify uncertain mutating COMMITs consistently, including
+  `40003` and `08007`. Confirmed aborts retain their specific classification.
+  Only the automatic mode may reconnect after verified disposal. Its first
+  scheduled operation reads the affected Run. Failure preserves that target;
+  a missing target ID stops the worker. No read grants the abandoned token.
+- **D2:** A normal stale claim discards ownership. Reuse requires a settled,
+  open driver. Rollback errors are handled as repository errors under the
+  original shared grace, not another independent one-second window.
 - **D4:** `REQUEUED` does not reset the attempt. A previously attempted Run is
   not eligible for selected execution. Another eligible Run must be explicitly
   selected; never create a replacement to resolve uncertainty.
@@ -177,9 +178,13 @@ while another real unexecuted claim exists. The prior-attempt row is an admissio
 fixture; the operator recovery path uses the real PostgreSQL transition and event
 transaction.
 
-The current normal-wire corpus was captured from that normal ASGI/PG/worker path;
+The preceding normal-wire corpus was captured from the normal ASGI/PG/worker path;
 its 39 synthetic consumer negatives are retained unchanged. Producer-source and
-response-byte checks remain enforced. Historical TCP/browser capture evidence is
+response-byte checks remain enforced. This candidate changes two source inputs
+shared with the Chat proof, plus the Runs browser launcher. Until both captures
+are independently refreshed and checked,
+those fixtures are historical only and the full release gate is blocked.
+Historical TCP/browser capture evidence is
 preserved in Git and campaign artifacts, not relabeled as fresh Phase-1 browser
 verification. The owned network API/UI operator workflow is a separate milestone.
 
@@ -216,8 +221,8 @@ response or a worker `COMMIT_UNCERTAIN` diagnostic (exit 75). Neither proves
 rollback. The supervised `--run-id` worker preserves uncertainty when a mutating
 commit loses its connection or session, or the driver reports unknown transaction
 or statement completion. Known transaction aborts retain their own diagnosis.
-This diagnostic does not affect the legacy daemon's reconnect policy, change
-exit codes or authorize another invocation.
+For the selected worker this diagnostic never permits another invocation.
+The separate automatic candidate is described under error contracts above.
 
 | Observation | What to check |
 |---|---|

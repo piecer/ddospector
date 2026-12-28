@@ -44,11 +44,11 @@ directories together. Neither command is an authorization to use active services
   preloaded image and runs both strict targets. A successful local command does not
   establish a hosted run, deferred worker fault coverage, or active acceptance.
 
-The automatic daemon is **not** the selected worker. In particular, the existing
-[classifier tests](../tests/runs/test_supervised_worker.py) distinguish a supervised
-uncertain COMMIT from daemon classification of 40003 and 08007. Those tests do not
-establish the [§7.1](stages/S02_RUNS.md) reconnect and affected-ID reconciliation
-contract. The [D1, D2 and D4 decisions](S02_CONTRACT_ALIGNMENT.md#worker-entry-decisions)
+The automatic daemon is **not** the selected worker. Both modes now classify
+40003 and 08007 as uncertain after a mutating COMMIT. The selected worker exits;
+only the automatic candidate can reconnect after confirmed retirement and read
+the affected ID first. The [coordinator tests](../tests/runs/test_supervised_worker.py)
+use a driver model, not a real [§7.1](stages/S02_RUNS.md) fault campaign. The [D1, D2 and D4 decisions](S02_CONTRACT_ALIGNMENT.md#worker-entry-decisions)
 confirm the mode boundary and required behavior, not daemon compliance or
 permission to resume. The [D3 and D5 decisions](S02_CONTRACT_ALIGNMENT.md) apply to the
 shared app, not retroactively to the frozen contract. The owned A01 process runs

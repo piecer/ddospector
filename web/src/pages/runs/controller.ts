@@ -1,7 +1,7 @@
 import { randomUUID } from "../../lib/uuid";
 import { ReceiptStore } from "./storage";
 import type { ScenarioVersion } from "../scenarios/types";
-import type { Detail, Receipt, Summary } from "./types";
+import type { Detail, EventPage, Receipt, Summary } from "./types";
 import { runAPI } from "./transport";
 import { RunError } from "./errors";
 import { RunObserver, matchesReceipt } from "./observer";
@@ -16,6 +16,17 @@ export class RunsController {
   busy = false;
   error: string | null = null;
   createdId: string | null = null;
+  // Ordinals are immutable and never reused. A verified receipt can outpace
+  // the current history page, even after the final slot has been reserved.
+  private verifiedOrdinal = 0;
+  get retainedFloor() { return this.verifiedOrdinal; }
+  // Presentation only. Neither an error nor a lookup miss releases the saved key.
+  private firstFailure: { epoch: number; code: string } | null = null;
+  get submissionFailure() {
+    if (!this.store.receipt || this.store.receipt.checkpoint ||
+        this.firstFailure?.epoch !== this.store.epoch) return null;
+    return this.firstFailure.code;
+  }
   private revision = 0;
   private listeners = new Set<() => void>();
   private tail: Promise<unknown> = Promise.resolve();
@@ -97,6 +108,16 @@ export class RunsController {
       void this.viewOperation(false, v);
     }, 1000);
   }
+  observeEvents(v: RunObserver, page: EventPage) {
+    if (!this.visible(v)) return;
+    const relation = v.observeEvents(page);
+    if (relation === "ahead") {
+      // Reuse the original one-second poll. Reloading events never extends its budget.
+      if (v.timer === null && !v.reading && !v.cancelling) this.schedule(v);
+      this.changed();
+    }
+    return relation;
+  }
   private async receive(
     input: Detail,
     h: Hold,
@@ -114,7 +135,10 @@ export class RunsController {
     if (
       resolve &&
       (this.owns(h) || (!this.store.receipt && this.store.epoch === h.epoch + 1))
-    ) this.createdId = detail.run.id;
+    ) {
+      this.verifiedOrdinal = Math.max(this.verifiedOrdinal, detail.run.ordinal);
+      this.createdId = detail.run.id;
+    }
     this.changed();
   }
   async submit(scenario: ScenarioVersion): Promise<void> {
@@ -122,6 +146,7 @@ export class RunsController {
     this.busy = true;
     this.error = null;
     this.createdId = null;
+    this.firstFailure = null;
     this.changed();
     const v = this.view;
     await this.serial(async () => {
@@ -138,7 +163,10 @@ export class RunsController {
         h = this.hold();
         requireValue(h);
         this.changed();
-        const detail = await runAPI.create(request);
+        const detail = await runAPI.create(request).catch((error) => {
+          if (h && this.owns(h)) this.firstFailure = { epoch: h.epoch, code: code(error) };
+          throw error;
+        });
         if (!this.owns(h)) return;
         await this.receive(detail, h, v, false);
         if (!this.owns(h)) return;

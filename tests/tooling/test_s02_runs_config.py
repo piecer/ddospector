@@ -84,6 +84,23 @@ def test_repository_relative_full_collection_without_resources(tmp_path):
     assert "owned ephemeral-origin" not in result.stdout
 
 
+def test_scoped_launcher_collects_worker_and_parity_without_full_create(tmp_path):
+    from tools import s02_web_probe as probe
+
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "LANG": "C.UTF-8", "I3_WEB_ORIGIN": "http://127.0.0.1:39017",
+        "I3_WEB_OUTPUT": str(tmp_path),
+    }
+    result = subprocess.run(
+        [*probe.playwright_argv(probe.node_executable(), "scoped"), "--list"],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=15, check=True,
+    )
+    assert "Total: 2 tests in 1 file" in result.stdout
+    assert "owned ephemeral-origin" in result.stdout and "exact-byte" in result.stdout
+    assert "real EN/KO" not in result.stdout
+
+
 def test_default_browser_config_excludes_the_owned_runs_harness():
     config = (ROOT / "web/playwright.config.ts").read_text()
     assert 'testIgnore: "runs.spec.ts"' in config

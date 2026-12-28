@@ -136,6 +136,11 @@ type WindowBasis = {
 };
 
 export async function collect(capture: WindowBasis, limits: Limits, source: Sources | "example") {
+  return (await collectWithSchedule(capture,limits,source)).observations;
+}
+
+// Retest checks use relative sample times; the stored summary shape is unchanged.
+export async function collectWithSchedule(capture: WindowBasis, limits: Limits, source: Sources | "example") {
   if (!validLimits(limits)) throw Error("logs:LIMITS");
   const { ingress } = capture;
   if (
@@ -173,7 +178,7 @@ export async function collect(capture: WindowBasis, limits: Limits, source: Sour
     memory = resources.rows.map((r) => r.value.memory);
   const peakCPU = cpu.length ? Math.max(...cpu) : null,
     peakMemory = memory.length ? Math.max(...memory) : null;
-  return {
+  const observations = {
     provenance: source === "example" ? "SYNTHETIC" : "UNVERIFIED",
     alignment: "INGRESS_EPOCH_MS_INCLUSIVE",
     start_ms: start,
@@ -211,4 +216,6 @@ export async function collect(capture: WindowBasis, limits: Limits, source: Sour
       memory: atMost(peakMemory, limits.memory_pct * 100),
     },
   } as const;
+  const offsets=(rows:{at:number}[])=>rows.map(r=>r.at-start).sort((a,b)=>a-b);
+  return {observations,schedule:{service:offsets(service.rows),resources:offsets(resources.rows)}};
 }

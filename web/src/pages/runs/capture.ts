@@ -18,7 +18,7 @@ export function validRange({ minimum, maximum }: MatchRange) {
   );
 }
 
-function parse(bytes: Uint8Array<ArrayBuffer>, side: Side) {
+function parse(bytes: Uint8Array<ArrayBuffer>, side: Side, offsets?: bigint[]) {
   function requireData(ok: boolean, code: string) {
     if (!ok) throw Error(`${side}:${code}`);
   }
@@ -60,6 +60,7 @@ function parse(bytes: Uint8Array<ArrayBuffer>, side: Side) {
     const time = BigInt(u32(pos)) * 1000000000n + BigInt(frac) * (nanos ? 1n : 1000n);
     if (last !== undefined && time < last) ordered = false;
     first ??= time;
+    offsets?.push(time - first);
     last = time;
     wireBytes += size;
     const end = pos + 16 + size;
@@ -182,4 +183,17 @@ export async function compareCaptures(
     scenario_evaluation: "NOT_EVALUATED",
     defense_verdict: null,
   } as const;
+}
+
+// Compare ordered match keys AND relative times; do not retain packet keys in reports.
+export function sameIngressProfile(left: Uint8Array<ArrayBuffer>, right: Uint8Array<ArrayBuffer>) {
+  const a: bigint[] = [],
+    b: bigint[] = [];
+  const before = parse(left, "ingress", a),
+    after = parse(right, "ingress", b);
+  return (
+    before.keys.length > 0 &&
+    before.keys.length === after.keys.length &&
+    before.keys.every((key, i) => key !== null && key === after.keys[i] && a[i] === b[i])
+  );
 }

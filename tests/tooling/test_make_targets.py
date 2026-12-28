@@ -49,6 +49,24 @@ def test_default_worker_requires_an_explicit_run_id():
         assert dry_run(target).splitlines() == [expected], target
 
 
+def test_direct_queue_worker_launches_always_name_the_mode():
+    # Both quote styles occur. Check actual argv literals, not a comment or help string.
+    import ast
+
+    for path in ("tests/runs/i2_probe.py", "tests/runs/worker_lifecycle_probe.py",
+                 "tools/s02_web_probe.py"):
+        tree = ast.parse((ROOT / path).read_bytes())
+        modes = [
+            [ast.literal_eval(arg) for arg in node.elts[3:]]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.List) and len(node.elts) >= 3
+            and isinstance(node.elts[1], ast.Constant) and node.elts[1].value == "-m"
+            and isinstance(node.elts[2], ast.Constant)
+            and node.elts[2].value in ("aiddos.runs.worker", "ddospector.runs.worker")
+        ]
+        assert modes == [["--automatic"]], path
+
+
 def test_phase1_target_collects_scoped_tests_without_fault_campaign():
     result = subprocess.run(
         ["/usr/bin/make", "--no-print-directory", "--dry-run", "test-phase1"],

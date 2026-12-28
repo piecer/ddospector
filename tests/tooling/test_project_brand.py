@@ -38,7 +38,7 @@ def test_public_make_commands_use_ddospector_entrypoints():
 
 
 def test_worker_examples_select_one_run_instead_of_starting_the_daemon():
-    # An invocation with no --run-id selects the historical automatic queue.
+    # The documented command selects only an explicit Run. Missing mode is a CLI error.
     entry = ".venv/bin/python -m ddospector.runs.worker"
     guide = (ROOT / "docs/NAMING.md").read_text()
     examples = [

@@ -23,6 +23,8 @@ import {
 } from "./project";
 import { History, Criteria, titleOf } from "./ProjectHistory";
 import { summary } from "./projectSummary";
+import { diagnose } from "./diagnosis";
+import { canonical } from "../scenarios/json";
 import { isCurrent, listProjects, saveProject, removeProject, type Stored } from "./projectStore";
 import "./project.css";
 
@@ -372,6 +374,14 @@ export function ProjectDesk({
                   }
                 >
                   {t("Project report JSON", "프로젝트 보고서 JSON")}
+                </Button>
+                <Button
+                  disabled={!project.records.length}
+                  onClick={() => void task(async () => {
+                    send(canonical(diagnose(project)) + "\n", "ddospector-diagnosis.json");
+                  }, fileError)}
+                >
+                  {t("Defense diagnostics JSON", "방어 진단 JSON")}
                 </Button>
                 <Button onClick={() => void task(() => replace(), storageError)}>
                   {t("Close project", "프로젝트 닫기")}

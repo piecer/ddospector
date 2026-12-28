@@ -435,8 +435,21 @@ test("real EN/KO browser → isolated API → private PG → separate worker; re
       const label = (en: string, korean: string) => locale === "ko" ? korean : en;
       await page.getByRole("combobox", { name: /Interface language|화면 언어/ }).selectOption(locale);
       await keyboardRoute(page, "agent");
-      await expect(page.getByRole("button", { name: label("Run agent", "에이전트 실행"), exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: label("Connect MCP", "MCP 연결"), exact: true })).toBeDisabled();
+      // Agent controls are in a collapsed disclosure. Check the user-visible
+      // controls after keyboard expansion, not a hidden or missing element.
+      const assignment = page.locator("details.chat-assignment");
+      const toggle = assignment.locator(":scope > summary");
+      await expect(toggle).toBeVisible();
+      if (!(await assignment.evaluate(el => el.hasAttribute("open")))) {
+        await toggle.focus();
+        await expect(toggle).toBeFocused();
+        await page.keyboard.press("Enter");
+      }
+      for (const name of [label("Run agent", "에이전트 실행"), label("Connect MCP", "MCP 연결")]) {
+        const button = assignment.getByRole("button", { name, exact: true });
+        await expect(button).toBeVisible();
+        await expect(button).toBeDisabled();
+      }
       lock.agent = { runDisabled: true, connectMCPDisabled: true };
       await page.screenshot({ path: info.outputPath(`a19-agent-${locale}-390.png`), fullPage: true });
       await keyboardRoute(page, "campaigns");

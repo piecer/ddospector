@@ -1,9 +1,11 @@
-import type { Detail, Summary, Receipt } from "./types";
+import type { Detail, Summary, Receipt, EventPage, RunEvent } from "./types";
 import type { ReceiptStore } from "./storage";
 import { parseDetail, requireValue, uuid } from "./wire";
 import { bindList, compareDetail } from "./checkpoint";
 import { terminal } from "./grammar";
 import { RunError } from "./errors";
+import { canonical } from "../scenarios/json";
+import { checkEventPrefix } from "./pages";
 export function matchesReceipt(
   receipt: Receipt | null,
   id: string,
@@ -45,11 +47,29 @@ export class RunObserver {
     // Selection can strengthen a direct-ID view, never replace a previous pin.
     this.selected ??= summary;
   }
+  // Events can invalidate an old decision, but never publish a detail or a result.
+  private observed: readonly RunEvent[] = [];
+  get awaitingDetail() {
+    return !!this.detail && this.observed.length > this.detail.run.event_count;
+  }
+  observeEvents(page: EventPage) {
+    const run = this.detail?.run;
+    requireValue(this.active && run && page.run_id === this.id);
+    requireValue(page.after === 0 && page.items.length === page.total);
+    requireValue(page.items[0].at === run.created_at);
+    if (page.total < run.event_count) return "behind";
+    checkEventPrefix(run, page.items.slice(0, run.event_count));
+    if (page.total < this.observed.length) return "ahead";
+    requireValue(canonical(this.observed) === canonical(page.items.slice(0, this.observed.length)));
+    this.observed = page.items;
+    return this.awaitingDetail ? "ahead" : "aligned";
+  }
   get cancellationEligible() {
     return (
       this.active &&
       !!this.detail &&
       !this.stale &&
+      !this.awaitingDetail &&
       !terminal(this.detail.run.state)
     );
   }
@@ -58,6 +78,7 @@ export class RunObserver {
   }
   validate(value: Detail): void {
     requireValue(this.active && value.run.id === this.id);
+    if (this.observed.length) checkEventPrefix(value.run, this.observed);
     if (this.summary) bindList(this.summary, value.run);
     if (this.detail) compareDetail(this.detail, value);
   }

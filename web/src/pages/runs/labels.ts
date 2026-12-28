@@ -83,6 +83,32 @@ export function errorText(locale: Locale, code: string) {
     notices.RUN_CLIENT_INVALID[locale === "ko" ? 1 : 0]
   );
 }
+export function submissionAdvice(locale: Locale, first: string | null) {
+  const ko = locale === "ko";
+  switch (first) {
+    case "RUN_QUEUE_FULL":
+      return ko
+        ? "미완료 실행이 끝날 때까지 기다린 뒤 저장된 요청을 조회하세요. 필요하면 같은 요청만 다시 제출하세요."
+        : "Wait for an unfinished run to finish, then read the saved request. Retry only that request if needed.";
+    case "RUN_RETENTION_FULL":
+      return ko
+        ? "작업공간을 백업하고 이 요청의 등록 여부를 확인하세요. 취소해도 보관 공간은 늘어나지 않습니다."
+        : "Back up this workspace and check the saved request. Cancelling a run does not free a retained slot.";
+    case "RUN_SOURCE_NOT_FOUND":
+    case "RUN_SOURCE_CONFLICT":
+      return ko
+        ? "저장된 시나리오 버전과 다이제스트를 확인하세요. 다른 버전으로 바꾸지 말고 기존 요청 ID로 조회하세요."
+        : "Check the saved scenario version and digest. Keep the original version and read by the existing request ID.";
+    case "RUN_IDEMPOTENCY_CONFLICT":
+      return ko
+        ? "다른 입력에 쓰인 ID입니다. 재제출하지 말고 운영자에게 요청 ID를 알려주세요."
+        : "This ID belongs to another input. Do not resubmit. Give the request ID to the operator.";
+    default:
+      return ko
+        ? "조회되지 않아도 나중에 등록될 수 있습니다. 새 요청을 만들지 말고 저장된 요청을 다시 조회하세요."
+        : "The request may still be recorded even if not found. Read the saved request again instead of starting another.";
+  }
+}
 const terms: Record<string, readonly [string, string]> = {
   QUEUED: ["Queued", "대기 중"],
   RUNNING: ["Preparing", "준비 중"],
