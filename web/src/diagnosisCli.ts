@@ -1,6 +1,6 @@
 // Invalid inputs must not emit a partial report or echo untrusted data.
 import process from "node:process";
-import { constants, closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { captureLimit, compareCaptures, sameIngressProfile } from "./pages/runs/capture";
 import { channels, collectWithSchedule, csvLimit, type Limits } from "./pages/runs/telemetry";
 import {
@@ -15,7 +15,8 @@ import { diagnose } from "./pages/runs/diagnosis";
 import { changeLimit, changeRecord, changeTime, verifyChange } from "./pages/runs/changeRecord";
 import { canonical, parseJSON } from "./pages/scenarios/json";
 import { sha256 } from "./lib/sha256";
-import { openTrust, TrustError } from "./diagnosisTrust";
+import { openTrust, TrustError, type Read } from "./diagnosisTrust";
+import { score } from "./diagnosisAccuracy";
 
 // Only fixed leaf names under the caller's trusted, quiescent working directory.
 function input(name: string, limit: number, optional: boolean = false) {
@@ -44,15 +45,20 @@ function input(name: string, limit: number, optional: boolean = false) {
     closeSync(fd);
   }
 }
-async function load(prefix: "before" | "after" | "followup", s: Scenario, limits: Limits) {
-  const ingress = input(`${prefix}.ingress.pcap`, captureLimit)!;
+async function load(
+  prefix: "before" | "after" | "followup",
+  s: Scenario,
+  limits: Limits,
+  read: Read,
+) {
+  const ingress = read(`${prefix}.ingress.pcap`, captureLimit)!;
   const capture = await compareCaptures(
     ingress,
-    input(`${prefix}.egress.pcap`, captureLimit)!,
+    read(`${prefix}.egress.pcap`, captureLimit)!,
     s.range,
   );
   const logs: Partial<Record<(typeof channels)[number], Uint8Array<ArrayBuffer>>> = {};
-  for (const key of channels) logs[key] = input(`${prefix}.${key}.csv`, csvLimit, true);
+  for (const key of channels) logs[key] = read(`${prefix}.${key}.csv`, csvLimit, true);
   const { observations, schedule, eventOffsets } = await collectWithSchedule(capture, limits, logs);
   const e = capture.egress;
   const aligned =
@@ -88,17 +94,21 @@ function compare(before: Loaded, after: Loaded) {
   if (!checks.sample_times) blockers.push("SAMPLE_TIMES");
   return { checks, blockers };
 }
-async function readBaseline() {
-  const raw = input("policy.json", 4096)!;
+async function readBaseline(read: Read = input) {
+  const raw = read("policy.json", 4096)!;
   const policy = parseJSON(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as Scenario;
   const project = await checkedProject({ ...createProject("Review"), scenarios: [policy] });
   if (!policy.limits || policy.server) throw Error();
-  const before = await load("before", policy, policy.limits);
+  const before = await load("before", policy, policy.limits, read);
   return { raw, policy, limits: policy.limits, before, baseline: append(project, 0, before.entry) };
 }
-async function rawReview(confirm: boolean, trust?: ReturnType<typeof openTrust>) {
-  const { raw, policy, limits, before, baseline } = await readBaseline();
-  const after = await load("after", policy, limits);
+async function rawReview(
+  confirm: boolean,
+  trust?: ReturnType<typeof openTrust>,
+  read: Read = input,
+) {
+  const { raw, policy, limits, before, baseline } = await readBaseline(read);
+  const after = await load("after", policy, limits, read);
   const rows = append(baseline, 0, after.entry);
   const pair = compare(before, after);
   const metadata = { pair_checks: pair.checks, policy_sha256: await sha256(raw) };
@@ -106,7 +116,7 @@ async function rawReview(confirm: boolean, trust?: ReturnType<typeof openTrust>)
 
   // Exact equality of raw profiles and schedules is transitive; source reuse and
   // timing are checked across all three combinations in the shared engine.
-  const followup = await load("followup", policy, limits);
+  const followup = await load("followup", policy, limits, read);
   const next = compare(after, followup);
   const projectSeries = append(rows, 0, followup.entry);
   const series = (holds: string[]) =>
@@ -117,7 +127,7 @@ async function rawReview(confirm: boolean, trust?: ReturnType<typeof openTrust>)
   let review = series([]);
   let attested;
   if (trust) {
-    const rawChange = input("change.json", changeLimit)!;
+    const rawChange = read("change.json", changeLimit)!;
     const change = await verifyChange(review, rawChange);
     const provenance = trust({ ...review, ...metadata }, change, [
       before.timing,
@@ -166,6 +176,28 @@ function writeReport(text: string) {
 }
 async function evaluate(args: string[]) {
   const [mode, reference, when, metric] = args;
+  if (mode === "--score-diagnostics" || mode === "--score-synthetic") {
+    if (args.length !== 2) throw Error();
+    const dataset = mode === "--score-synthetic" ? "SYNTHETIC" : "OBSERVATION";
+    return score(input, args[1], dataset, async (number, pin, cohort) => {
+      // Never accept folder names from labels. The caller supplies a quiescent directory.
+      const folder = "case-" + String(number).padStart(3, "0");
+      if (!lstatSync(folder).isDirectory()) throw Error();
+      const read: Read = (leaf, limit, optional) => input(`${folder}/${leaf}`, limit, optional);
+      const result = await rawReview(true, openTrust(pin, read, cohort), read);
+      if (!("provenance" in result) || !result.provenance) throw Error();
+      // Raw timing checks include every phase's timestamp order. A changed probe
+      // cadence or ingress profile only affects comparisons, not a single reading.
+      const blockers = [...result.provenance.blockers];
+      if (!result.pair_checks.egress_windows || !result.followup_checks.egress_windows)
+        blockers.push("EGRESS_WINDOW");
+      return {
+        trials: result.trials,
+        policy_sha256: result.policy_sha256,
+        blockers,
+      };
+    });
+  }
   if (mode === "--record-change") {
     if (args.length !== 4) throw Error();
     const { baseline, before } = await readBaseline();
@@ -195,8 +227,9 @@ async function evaluate(args: string[]) {
         : 1;
   return { report, exit };
 }
-let failure =
-  process.argv[2] === "--verify-provenance"
+let failure = process.argv[2]?.startsWith("--score-")
+  ? "Invalid or missing diagnostic benchmark input."
+  : process.argv[2] === "--verify-provenance"
     ? "Invalid or missing provenance input."
     : "Invalid input or change binding: --project, --pair, --confirm, --record-change REF EPOCH_MS METRIC, or --verify-change.";
 try {

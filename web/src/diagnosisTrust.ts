@@ -10,7 +10,11 @@ const roles = ["ingress", "egress", "events", "service", "resources"] as const;
 const samples = new Set<string>(sampleCatalog.flatMap((s) => [s.ingress.sha256, s.egress.sha256]));
 const anchors = ["run_sha256", "snapshot_sha256", "evidence_sha256"] as const;
 const target = ["device_sha256", "path_sha256"] as const;
-type Read = (file: string, limit: number) => Uint8Array | undefined;
+export type Read = (
+  file: string,
+  limit: number,
+  optional?: boolean,
+) => Uint8Array<ArrayBuffer> | undefined;
 type Fields = Record<string, unknown>;
 type Report = ReturnType<typeof diagnose> & { policy_sha256: string };
 type Change = Awaited<ReturnType<typeof verifyChange>>;
@@ -18,10 +22,10 @@ type Timing = Record<Exclude<(typeof roles)[number], "ingress">, number[]>;
 
 // Only fixed diagnostic codes, never input strings, filesystem paths or key material.
 export class TrustError extends Error {}
-function requireMatch(ok: unknown, code = "SCHEMA"): asserts ok {
+export function requireMatch(ok: unknown, code = "SCHEMA"): asserts ok {
   if (!ok) throw new TrustError(code);
 }
-function fields(value: unknown, names: readonly string[]) {
+export function fields(value: unknown, names: readonly string[]) {
   requireMatch(value !== null && typeof value === "object" && !Array.isArray(value));
   requireMatch(
     Object.keys(value).length === names.length && names.every((k) => Object.hasOwn(value, k)),
@@ -32,7 +36,7 @@ function triple(value: unknown): unknown[] {
   requireMatch(Array.isArray(value) && value.length === 3);
   return value;
 }
-function hash(value: unknown) {
+export function hash(value: unknown) {
   requireMatch(typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
   return value;
 }
@@ -49,15 +53,15 @@ function interval(value: unknown) {
   requireMatch(first <= last);
   return [first, last] as const;
 }
-function bytes(read: Read, name: string, max: number) {
+export function bytes(read: Read, name: string, max: number) {
   const raw = read(name, max);
   requireMatch(raw && raw.length > 0 && raw.length <= max);
   return raw;
 }
-const digest = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex");
-const decode = (raw: Uint8Array) =>
+export const digest = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex");
+export const decode = (raw: Uint8Array) =>
   parseJSON(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
-function publicKey(value: unknown) {
+export function publicKey(value: unknown) {
   requireMatch(typeof value === "string" && value.length === 60, "SIGNER");
   const key = createPublicKey({ key: Buffer.from(value, "base64"), format: "der", type: "spki" });
   requireMatch(
@@ -67,8 +71,17 @@ function publicKey(value: unknown) {
   );
   return key;
 }
-function signed(read: Read, name: "collection" | "ledger", key: KeyObject, expected: unknown) {
-  const raw = bytes(read, name + ".json", name === "collection" ? 16384 : 4096);
+export function signed(
+  read: Read,
+  name: "collection" | "ledger" | "truth",
+  key: KeyObject,
+  expected: unknown,
+) {
+  const raw = bytes(
+    read,
+    name + ".json",
+    name === "truth" ? 65536 : name === "collection" ? 16384 : 4096,
+  );
   const signature = bytes(read, name + ".sig", 64);
   requireMatch(signature.length === 64 && verify(null, raw, key, signature), "SIGNATURE");
   requireMatch(digest(raw) === hash(expected), "RECEIPT_PIN");
@@ -234,7 +247,8 @@ function checkHistory(
 
 // Authenticate both statements before opening any observation files. Each pin describes
 // one historical export, not a general-purpose key ring or evidence import permission.
-export function openTrust(pin: string, read: Read) {
+export type Cohort = { assessor: KeyObject; dataset: string; identities: Set<string> };
+export function openTrust(pin: string, read: Read, cohort?: Cohort) {
   const raw = bytes(read, "trust.json", 8192);
   requireMatch(hash(pin) === digest(raw), "TRUST_PIN");
   const trust = fields(decode(raw), [
@@ -286,6 +300,20 @@ export function openTrust(pin: string, read: Read) {
   for (const name of anchors) {
     const refs = runs.map((r) => hash(r[name]));
     if (name !== "snapshot_sha256") requireMatch(new Set(refs).size === 3, "REUSED_RUN");
+  }
+  if (cohort) {
+    requireMatch(dataset === cohort.dataset, "DATASET");
+    requireMatch(
+      !cohort.assessor.equals(collector) && !cohort.assessor.equals(historian),
+      "ASSESSOR",
+    );
+    for (const run of runs) {
+      for (const key of ["run_sha256", "evidence_sha256"]) {
+        const id = `${key}:${hash(run[key])}`;
+        requireMatch(!cohort.identities.has(id), "REUSED_RUN");
+        cohort.identities.add(id);
+      }
+    }
   }
   const trials = triple(collection.trials);
   const checkTarget = (data: Fields) => {
