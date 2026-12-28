@@ -39,8 +39,11 @@ const historicalHttps = readFileSync(
 const historicalOffline = readFileSync(
   resolve("src/pages/ai/chat-skill-producer-data/producer-s02-offline.json"),
 );
-const bundleBytes = readFileSync(
+const historicalD7 = readFileSync(
   resolve("src/pages/ai/chat-skill-producer-data/producer-s02-d7.json"),
+);
+const bundleBytes = readFileSync(
+  resolve("src/pages/ai/chat-skill-producer-data/producer-offline-diagnostics.json"),
 );
 const bundle = JSON.parse(bundleBytes.toString("utf8")) as {
   schema_version: number;
@@ -62,7 +65,7 @@ const sha = (v: string | Uint8Array) =>
 // Also enforce freshness when running just one client case by name.
 function requireCurrentCapture() {
   expect(sha(bundleBytes)).toBe(
-    "50894e4f54fe8bd8d9fc43a56365af7d844c6fcaa9b35238450e4afaba7782fe",
+    "68d85b1986f804a06ed8222ca4fbcf6c6d0cb0c922175d21be5efb110643cfdb",
   );
   for (const pin of bundle.producer_inputs) {
     const path = resolve("..", pin.path);
@@ -147,9 +150,12 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   expect(sha(historicalOffline)).toBe(
     "b661e1f1570e5e6c610374a7c6f28b8a530be0b3a08cb4e8c566474054ad7288",
   );
+  expect(sha(historicalD7)).toBe(
+    "50894e4f54fe8bd8d9fc43a56365af7d844c6fcaa9b35238450e4afaba7782fe",
+  );
   requireCurrentCapture();
   expect(bundle.capture.private_result_sha256).toBe(
-    "2a949b615e64a0f7ea7ccd91d14af0e6789d35201d3f1c686acb92f5cc88f12d",
+    "0f0db171fbaad5ff82053a07f772328dfdd211bc76f8a08ec3e4732e040747e6",
   );
   expect(bundle.schema_version).toBe(1);
   expect(bundle.provenance).toBe(
@@ -167,9 +173,9 @@ it("requires genuine current native v1/v2/v3 closure and exact live producer has
   ]);
   expect(bundle.source_post).toEqual(bundle.source_pre);
   expect(sha(canonical(bundle.source_pre))).toBe(bundle.capture.source_sha256);
-  expect(bundle.source_pre).toHaveLength(479);
+  expect(bundle.source_pre).toHaveLength(487);
   expect(bundle.capture.source_sha256).toBe(
-    "dd3012d31618717a8ec6214f93ed03dcd9fd5523e0ec356e99e05582f63f7b46",
+    "8294848ec4bda59f60ec82bb7e7dc7097b0952fadc86497fa96293e6d726c37c",
   );
   expect(bundle.producer_inputs).toEqual(
     bundle.source_pre.filter(

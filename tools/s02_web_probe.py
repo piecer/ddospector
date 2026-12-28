@@ -551,7 +551,7 @@ def exercise(config, mode, reservation, node):
                     owner.revalidate()
                     worker = launch(
                         "worker",
-                        [python, "-m", "aiddos.runs.worker"],
+                        [python, "-m", "aiddos.runs.worker", "--automatic"],
                         {"AIDDOS_RUN_DB_SOCKET": str(owner.socket)},
                     )
                 if worker is not None and worker.poll() is not None:

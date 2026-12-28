@@ -80,7 +80,7 @@ They use the default UI port 5175; use the direct CLI to select 5182 explicitly.
    This validates original workspace custody and invokes exactly
    `.venv/bin/python -m ddospector.runs.worker --run-id <exact-run-id>` once.
    Its exit status is preserved. No queue drain, reconnect, retry, or legacy
-   no-argument daemon is started. See `PHASE1_WORKER.md` for worker exits.
+   automatic queue worker is started. See `PHASE1_WORKER.md` for worker exits.
 5. Inspect the actual terminal detail, events and manifest. Refresh the history
    list if it still shows its earlier empty snapshot. `SUCCEEDED` means OFFLINE
    preparation publication only: `NOT_EVALUATED`, measurements null, defense

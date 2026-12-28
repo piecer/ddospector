@@ -5,6 +5,7 @@ absence apart from a product failure. The doctor inspects by lookup alone: it ru
 command, so a probe callback handed to it is never invoked.
 """
 
+import argparse
 import os
 import shutil
 from pathlib import Path
@@ -72,6 +73,18 @@ def render(results):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument(
+        "--s02-inputs", action="append", metavar="ABSOLUTE_DIRECTORY",
+        help="Inventory named S02 review files instead of checking development tools",
+    )
+    args = parser.parse_args()
+    if args.s02_inputs is not None:
+        if len(args.s02_inputs) != 1:
+            parser.error("specify exactly one S02 directory")
+        from tools.s02_review_inputs import report
+
+        raise SystemExit(report(args.s02_inputs[0]))
     found = inspect()
     print(render(found))
     raise SystemExit(exit_code(found))

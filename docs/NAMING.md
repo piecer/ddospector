@@ -24,12 +24,13 @@ uv sync --frozen
 The migration and worker require the existing separately provisioned private PostgreSQL endpoint. These examples are not automatic setup or authority to start a service. `make api` and `make runs-migrate` use the new public module names.
 
 For [supervised OFFLINE execution](PHASE1_WORKER.md), `make worker` and
-`make worker-once` both require an explicit `RUN_ID`. Do not omit `--run-id`
-from the Python command: that selects the historical automatic worker, not
-supervised execution. Neither entry-point compatibility nor this example
-approves automatic recovery.
+`make worker-once` both require an explicit `RUN_ID`. The Python worker in
+both namespaces also refuses missing, duplicated or conflicting mode options.
+The historical implicit queue invocation is intentionally not compatible.
+Explicit queue selection is not part of the supervised workflow or authorization
+for automatic recovery.
 
-The internal `aiddos` implementation package remains installed. The new `ddospector` entry modules delegate to the existing functions and app object rather than loading a second implementation. This preserves shared class identities, locks, owner registries, legacy imports and existing producer-origin evidence. The new namespace exposes the documented entry points, not a second copy of every internal module. Existing `python -m aiddos...` commands still work.
+The internal `aiddos` implementation package remains installed. The new `ddospector` entry modules delegate to the existing functions and app object rather than loading a second implementation. This preserves shared class identities, locks, owner registries, legacy imports and existing producer-origin evidence. The new namespace exposes the documented entry points, not a second copy of every internal module. Existing module names are retained; the worker requires the explicit selection described above.
 
 ### Placement rule for new code
 
@@ -71,4 +72,4 @@ No data migration, database rename, service restart, directory move or Git histo
 
 ## 한국어 요약
 
-화면·브라우저 제목·배포 패키지와 공식 실행 명령을 DDoSpector로 변경합니다. 이전 실행 명령과 `AIDDOS_*` 설정은 호환 경로로 유지합니다. `DDOSPECTOR_*`가 존재하면 빈 값이어도 우선하며, 기존 값으로 자동 우회하지 않습니다. 언어 선택·대기 영수증·저장 데이터·DB 식별자와 과거 증거는 이름 변경 때문에 재작성하지 않습니다. 이번 작업은 전체 S02 완료나 서비스 재시작을 의미하지 않습니다.
+화면·브라우저 제목·배포 패키지와 공식 실행 명령을 DDoSpector로 변경합니다. 이전 모듈 이름과 `AIDDOS_*` 설정은 호환 경로로 유지합니다. 단, 두 이름 모두 워커의 무인자 실행은 거절합니다. 감독형은 `--run-id`로 대상을 지정해야 하며 자동 모드를 기본값으로 사용하지 않습니다. `DDOSPECTOR_*`가 존재하면 빈 값이어도 우선하며, 기존 값으로 자동 우회하지 않습니다. 언어 선택·대기 영수증·저장 데이터·DB 식별자와 과거 증거는 이름 변경 때문에 재작성하지 않습니다. 이번 작업은 전체 S02 완료나 서비스 재시작을 의미하지 않습니다.

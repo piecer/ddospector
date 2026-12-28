@@ -11,6 +11,10 @@ class Stopping(Exception):
     """Signal revocation; only cleanup remains authorized."""
 
 
+class ClosedDriver(Exception):
+    """A stale claim settled but the connection cannot be reused."""
+
+
 class ConnectionOwner:
     def __init__(self, stop_wait=None):
         self.connection = None
@@ -117,8 +121,16 @@ def classify(error, owner):
     }
     if sqlstate in known:
         return known[sqlstate]
-    if owner.commit_issued and sqlstate is None:
+    # Diagnose the transaction before applying the mode-specific continuation rule.
+    # Definite server aborts above are not ambiguous, even during COMMIT.
+    if owner.commit_issued and (
+        sqlstate is None
+        or (isinstance(sqlstate, str) and sqlstate.startswith("08"))
+        or sqlstate in {"40003", "57P01", "57P02", "57P04", "57P05"}
+    ):
         return "COMMIT_UNCERTAIN"
+    if isinstance(error, ClosedDriver):
+        return "CONNECTION_FAILURE"
     if isinstance(error, TimeoutError):
         return "CLIENT_TIMEOUT"
     if getattr(error, "code", None) == "RUN_STATE_CORRUPT":
@@ -136,15 +148,9 @@ def classify(error, owner):
     return "REPOSITORY_UNEXPECTED"
 
 
-def classify_supervised(error, owner):
-    # Only a supervised exit uses this diagnostic. The daemon uses classify()
-    # to decide whether to reconnect and must keep its original retry policy.
-    sqlstate = getattr(error, "sqlstate", None)
-    if owner.commit_issued and isinstance(sqlstate, str) and (
-        sqlstate.startswith("08") or sqlstate in {"40003", "57P01", "57P02", "57P04", "57P05"}
-    ):
-        return "COMMIT_UNCERTAIN"
-    return classify(error, owner)
+# Compatibility for selected-worker diagnostic callers. Only the coordinator
+# decides whether to exit or reconnect; neither classifier can authorize work.
+classify_supervised = classify
 
 
 def diagnostic(owner, primary, work, outcome):

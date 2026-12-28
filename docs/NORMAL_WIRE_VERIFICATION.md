@@ -19,6 +19,22 @@ closeout gates; this document does not infer them from a generated file alone.
 
 ## Current promoted receipt
 
+The OFFLINE worker refresh (2026-12-28, `diag-tzKxlS2J/runs`) produced the
+schema 3 projection `normal-wire-current.json` (259244 bytes, mode `0644`,
+SHA-256 `b136f64e1bd843ed8b4a0e648e98b0c627fc83d2a14fc96c605c45e73b1a9220`).
+All 122 producer paths were checked. The changed inputs relative to D7 are
+`src/aiddos/runs/worker.py`, `src/aiddos/runs/worker_connection.py` and
+`tools/s02_web_probe.py`. Reassembling the portable projection from the
+private records reproduced the file exactly. The selected worker exited 0;
+the other three invocations refused with exit 69. The probe exited 0, all
+observed children retired and the owned, network-isolated PostgreSQL
+container and volume were confirmed absent. Node and offline parser-page
+Chromium replay matched on the ordered labels, digests and decisions for
+12 recorded ASGI responses and 39 retained synthetic negatives. This does
+not measure a device or exercise W2 recovery.
+
+## D7 receipt (historical)
+
 The 2026-12-27 D7 fixture is the exact schema 3 projection emitted under
 `d7-refresh-7GPVhJ7I/runs` (259244 bytes, mode `0644`, SHA-256
 `b3e9dcdbca39ce293eb3ad4ab4f1ce471cba92c6dc80dc8855a23a2e713e5ab8`).

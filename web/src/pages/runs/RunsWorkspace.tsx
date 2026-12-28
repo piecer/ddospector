@@ -20,7 +20,7 @@ import { canonical } from "../scenarios/json";
 import { runsController } from "./controller";
 import { runAPI } from "./transport";
 import { RunError } from "./errors";
-import { errorText, term } from "./labels";
+import { errorText, submissionAdvice, term } from "./labels";
 import { bindList } from "./checkpoint";
 import type { RunPage, Summary } from "./types";
 import { LiveRunPanel } from "./LiveRunPanel";
@@ -139,10 +139,13 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
     history?.scenario_id === scenarioId && historyState === "ready"
       ? history.versions.find((x) => x.version === version)
       : undefined;
+  // `total` is pinned to the list snapshot (through), not the visible page size.
+  const remaining = listState === "ready" && list
+    ? 128 - Math.max(list.total, c.retainedFloor) : null;
   const canStart =
     !!selected &&
     sourceState === "ready" &&
-    listState === "ready" &&
+    remaining !== null && remaining > 0 &&
     c.store.canSubmit &&
     !c.busy;
   function show(from: HTMLElement | null, id: string, summary: Summary | null = null) {
@@ -255,8 +258,14 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
           {pending && c.store.resolved && c.store.notice !== "RECOVERY_CLEAR_UNCONFIRMED" && (
             <Notice tone="warning">{errorText(locale, "RECOVERY_CLEAR_UNCONFIRMED")}</Notice>
           )}
+          {c.submissionFailure && c.submissionFailure !== c.error && (
+            <p>{t("Initial submission: ", "최초 제출: ")}{errorText(locale, c.submissionFailure)}</p>
+          )}
           {c.error && (
             <Notice tone="danger">{errorText(locale, c.error)}</Notice>
+          )}
+          {pending && !pending.checkpoint && (c.submissionFailure || c.error) && (
+            <p className="runs-advice">{submissionAdvice(locale, c.submissionFailure)}</p>
           )}
           <div className="runs-toolbar">
             <Button
@@ -382,6 +391,27 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
                 <br />
                 {selected.digest}
               </p>
+            )}
+            {remaining !== null && (
+              <div className="runs-capacity">
+                <strong>{t(
+                  `${remaining} retained slot${remaining === 1 ? "" : "s"} left at last check`,
+                  `마지막 확인 기준 남은 보관 자리 ${remaining}개`,
+                )}</strong>
+                <meter min={0} max={128} value={128 - remaining}
+                  aria-label={t("Retained records out of 128", "전체 128개 중 보관된 실행")} />
+                {remaining <= 16 && (
+                  <Notice tone="warning">
+                    {remaining === 0
+                      ? t("Retention full. New submissions are paused. Reads remain available.",
+                          "보관 한도에 도달해 신규 제출을 중지했습니다. 기존 기록은 조회할 수 있습니다.")
+                      : t("Retention is nearly full.", "남은 보관 공간이 적습니다.")} {t(
+                      "Back up this workspace before switching to a new one. Cancellation does not free space.",
+                      "새 작업공간으로 전환하기 전에 이 공간을 백업하세요. 취소해도 보관 공간은 늘어나지 않습니다.",
+                    )}
+                  </Notice>
+                )}
+              </div>
             )}
             <Button type="submit" variant="primary" disabled={!canStart}>
               {t("Start OFFLINE preparation", "OFFLINE 준비 시작")}
@@ -587,7 +617,7 @@ export function RunsWorkspace({ data, locale, navigate, refresh }: PageProps) {
         {list && (
           <div className="runs-toolbar">
             <span>
-              {t("Retained membership", "보관 구성")} {list.after}–
+              {t("Retained membership", "보관 구성")} {list.items[0]?.ordinal ?? list.after}–
               {list.items.at(-1)?.ordinal ?? list.after} / {list.total}
             </span>
             <Button

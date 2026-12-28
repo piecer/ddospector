@@ -1,6 +1,33 @@
 # STATUS
 
-## 현재 기준 — 2026-12-27
+## 현재 기준 — 2026-12-28
+
+[오프라인 방어 진단](docs/DEFENSE_DIAGNOSIS.md)은 서비스 영향과 장비 관측을
+근거·확인 순서·재검증 기준으로 연결한다. 같은 기준으로 두 자료를 대조하되
+비교 조건이 맞지 않으면 개선 판정을 보류한다. 워커의 준비 완료는 방어 판정이 아니다.
+
+같은 워커 소스로 승인된 [Runs](docs/NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt)와
+[Chat](web/src/pages/ai/chat-skill-producer-data/README.md)을 각 한 번 재캡처했다.
+비공개 기록 `diag-tzKxlS2J`의 Runs 파일(259244바이트)과 Chat 번들(458686바이트)을
+그대로 반영했다. 기존 소스 불일치로 수집되지 않던 Runs 두 파일과 실패한 Chat
+네 사례가 모두 실행·통과했다. 실제 모델 호출이나 장비 시험은 없었다.
+**S02 NO-GO · W2 HOLD**는 유지한다. 아래 병합본 검증과 이번 후보의 검증은 별개다.
+
+## 이전 병합본 검증 — 2026-12-28
+
+`master`의 PR #12 병합본 `a18fbe5`에서 로컬 회귀 검증을 마쳤다. **S02 NO-GO · W2 HOLD**다.
+아래 수치는 이 커밋에 한하며 후속 도구·문서 변경이나 운영 환경을 검증한 결과가 아니다.
+
+- 별도 체크아웃의 lint·test·build·test-e2e·변경 검사 통과. 일반 시험 10,045건 통과, 건너뜀 0건.
+  Chromium 299건은 별도다. A03·A04는 실행한 마이그레이션 레시피와 요청별 입력까지 대조했다.
+- 병합 후 [CI](https://github.com/piecer/ddospector/actions/runs/52193018572)는 8개 작업 모두 성공했다.
+  이미지 부재로 CI가 실행하지 않은 Runs 249건은 같은 커밋의 로컬 통과 목록과 대조했다.
+  비공개 기록 `s02-acceptance-review-5wyndHfv`의 `ci-local-result.json`과 `acceptance.csv` 참조.
+- [원본 자료 확인](docs/S02_ACCEPTANCE_PLAN.md#original-inputs)이 다음 순서다. 로컬 검토는
+  보류된 장애 시험이나 원본 R01 심사가 아니다. [자동 워커의 D1·D2 차이](docs/S02_CONTRACT_ALIGNMENT.md#worker-entry-decisions),
+  독립 통합 검토와 승인된 활성 환경 검증도 남아 있다. 감독형 지정 실행은 그대로 유지한다.
+
+## 이전 측정 — 2026-12-27
 
 `6c241bb`에 [요청별 정리 관찰](docs/S02_VERIFICATION_STATUS.md#capacity-and-retirement-checks),
 매니페스트 시험 분할, Skill 조회 호환과 Runs·Chat 캡처 갱신을 반영했다.
@@ -382,14 +409,14 @@ Node와 Chromium에서 새 HTTP 응답, 변조 대조군, 기존 고정 자료�
 
 정상 API 종료와 미완료 종료를 구분했다. 원본 읽기·드라이버 반환·연결 종료를 지연하고 한 연결의 닫기 결과를 미확인으로 남기면, 공유 유예 시간 뒤 API가 `INCOMPLETE`를 기록하고 새 실행과 조회를 거절했다. 지연을 해제하거나 시험 프로세스가 끝나도 이 기록을 `CLEAN`으로 바꾸지 않는다.
 
-## S02 D7 · 요청별 정리 관찰 (2026-12-27)
+## S02 D7 · 요청별 정리 관찰 (이전 기록, 2026-12-27)
 
 [API 수명 관리](src/aiddos/runs/lifetime.py)는 정리 진입 시각부터 요청마다 별도로
 1초를 관찰한다. 관찰 종료로 작업을 취소하거나 슬롯을 반환하지 않는다. 관리자는
 최근 네 건의 시각과 결과만 메모리에 보관한다. [시차 시험](docs/S02_VERIFICATION_STATUS.md#capacity-and-retirement-checks)에서
 연결 종료와 롤백 반환 순서를 바꿔도 점유는 2→2→1→0이었다. 응답과 종료 진단의 형식은 그대로다.
 
-운영자 승인 후 같은 D7 소스로 [Runs](docs/NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt)와
+운영자 승인 후 같은 D7 소스로 [Runs](docs/NORMAL_WIRE_VERIFICATION.md#d7-receipt-historical)와
 [Chat](web/src/pages/ai/chat-skill-producer-data/README.md)을 각각 한 번 재캡처했다.
 기존 자료와 달라진 입력은 두 경우 모두 `src/aiddos/runs/lifetime.py` 하나였다.
 `d7-refresh-7GPVhJ7I`에서 나온 Runs 파일(259244바이트)과 Chat 번들(455908바이트)을

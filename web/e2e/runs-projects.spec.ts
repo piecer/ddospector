@@ -394,3 +394,45 @@ test("project and scenario names each allow 48 Unicode code points",async({page}
   await click(page,"현재 기준으로 추가");
   await expect(page.getByLabel("시험 시나리오")).toContainText(label);
 });
+
+test("automatic diagnostics explain the selected evidence and withhold misleading retests", async ({
+  page,
+}) => {
+  await create(page, "진단 시험");
+  await page.getByRole("checkbox", { name: "종합 보고서" }).check();
+  await page.getByLabel("새 시나리오 이름").fill("비교");
+  await click(page, "현재 기준으로 추가");
+  const live = page.getByRole("region", { name: "비교 보고서" });
+  for (const value of ["violation", "complete"]) {
+    await page.getByLabel("입력 자료").selectOption(value);
+    await click(page, "비교 실행");
+    const review = live.getByRole("region", { name: "방어 진단" });
+    await expect(review).toContainText(value === "violation" ? "측정 실패 시각" : "모두 기준 안");
+    await click(page, "현재 결과 기록");
+  }
+  const history = page.getByRole("region", { name: "변화 비교" });
+  await expect(history).toContainText("효과 판단 보류");
+  const pending = page.waitForEvent("download");
+  await click(page, "방어 진단 JSON");
+  const json = JSON.parse(readFileSync(await (await pending).path(), "utf8"));
+  expect(json.kind).toBe("offline_diagnosis_v1");
+  expect(json.trials[1].blockers).toContain("SYNTHETIC");
+  expect(json.trials[0].findings[0].action).toBe("CHECK_SERVICE");
+  expect(json.trials[0].observed.values.availability).toBe(7500);
+  expect(json.defense_verdict).toBeNull();
+  // Keep the intermediate trial: a third synthetic example is not confirmation.
+  await page.getByLabel("입력 자료").selectOption("violation");
+  await click(page, "비교 실행");
+  await click(page, "현재 결과 기록");
+  const trend = history.getByRole("region", { name: "세 번의 관측 추적" });
+  await expect(trend).toContainText("요약 기준 · 효과 판단 보류");
+  await expect(trend).toContainText("입력 재사용");
+  await expect(trend).toContainText("합성 자료");
+  await click(page, "이전 시험");
+  await expect(trend).toHaveCount(0);
+  await click(page, "프로젝트 보고서 보기");
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator(".project-review .defense-review")).toHaveCount(3);
+  await expect(page.locator(".project-review")).toContainText("#1 → #2 → #3");
+  await expect(page.locator(".project-review")).toContainText("측정 실패 시각");
+});

@@ -1,6 +1,24 @@
 # Native Agent / Target / Skill producer corpora
 
-## Current D7 HTTP capture (2026-12-27)
+## Current OFFLINE diagnostics HTTP capture (2026-12-28)
+
+`producer-offline-diagnostics.json` is byte-identical to the separately approved
+`diag-tzKxlS2J/native/producer.json` (458686 bytes, schema 1).
+
+- Bundle SHA-256: `68d85b1986f804a06ed8222ca4fbcf6c6d0cb0c922175d21be5efb110643cfdb`.
+- Capture source digest: `8294848ec4bda59f60ec82bb7e7dc7097b0952fadc86497fa96293e6d726c37c`.
+  All 487 pre/post snapshot entries agree. We checked the content and modes of
+  all 132 producer inputs. Only `src/aiddos/runs/worker.py` and
+  `src/aiddos/runs/worker_connection.py` changed since the D7 capture. The
+  snapshots describe the time of capture, not later changes to Web consumers.
+- One supervised batch, no retry. All 65 product HTTP bodies (Agent 20,
+  Target 22, Skill 23) matched the retained bytes, including the three
+  restart checks. Nine loopback synthetic provider requests, no real model.
+  All handlers closed and the seven observed process identities retired.
+- The bundle commits to the canonical private result without its trailing LF.
+  The D7 bundle is retained and checked independently, never as a fallback.
+
+## D7 HTTP capture (historical, 2026-12-27)
 
 `producer-s02-d7.json` matches the supervised, operator-approved output
 `d7-refresh-7GPVhJ7I/native/producer.json` byte for byte (455908 bytes).

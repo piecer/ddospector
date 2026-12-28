@@ -26,7 +26,7 @@ def test_ambiguous_driver_error_requires_a_commit_attempt(state, before):
     assert classify_supervised(error, owner) == classify(error, owner) == before
     owner.commit_issued = True
     assert classify_supervised(error, owner) == "COMMIT_UNCERTAIN"
-    assert classify(error, owner) == before
+    assert classify(error, owner) == "COMMIT_UNCERTAIN"
 
 
 @pytest.mark.parametrize("state,expected", [
@@ -166,34 +166,61 @@ def test_non_success_never_claims_again(monkeypatch, coordinator_model, stopped_
     assert coordinator_model == ["connect"]
 
 
-@pytest.mark.parametrize("state", ["40003", "57P02", "57P04", "57P05"])
+@pytest.mark.parametrize("state", ["40003", "08007", "57P02", "57P04", "57P05"])
 @pytest.mark.parametrize("selected", [False, True], ids=["daemon", "supervised"])
-def test_claim_commit_diagnostic_never_enables_reconnect(
+def test_commit_outcome_binds_first_read_not_same_token_retry(
     monkeypatch, coordinator_model, capfd, state, selected,
 ):
-    run_id = "b81c0a84-4c4a-441f-a969-afd548e700d0"
+    from aiddos.runs import repository
+
+    run_id = str(uuid4())
+    owners = []
 
     async def recover(owner):
         coordinator_model.append("recover")
 
     async def fail_commit():
-        raise psycopg.errors.lookup(state)("injected at claim commit")
+        raise psycopg.errors.lookup(state)("private diagnostic")
 
     async def claim(owner, **kwargs):
+        owners.append(owner)
         coordinator_model.append(("claim", kwargs))
-        if coordinator_model.count("connect") != 1:
-            raise RuntimeError("unexpected extra connection")
+        if len(owners) > 1:
+            raise worker.Stopping()
         owner.affected = run_id
         await owner.call(fail_commit, commit=True)
 
+    async def begin(owner, *, read):
+        assert read and owner is not owners[0] and owners[0].connection.closed
+        coordinator_model.append("read-only")
+
+    async def lookup(owner, key):
+        coordinator_model.append((owner.phase, key))
+        return None
+
+    async def commit(owner):
+        coordinator_model.append("finish-read")
+
     monkeypatch.setattr(worker.transitions, "recover", recover)
     monkeypatch.setattr(worker.transitions, "claim", claim)
-    assert asyncio.run(worker.run(run_id=run_id if selected else None)) == 75
-    expected = ["connect"] if selected else ["connect", "recover"]
-    assert coordinator_model == [*expected, ("claim", {"run_id": run_id} if selected else {})]
+    monkeypatch.setattr(repository, "begin", begin)
+    monkeypatch.setattr(repository, "lookup", lookup)
+    monkeypatch.setattr(repository, "commit", commit)
+    status = asyncio.run(worker.run(run_id=run_id if selected else None))
+    if selected:
+        assert status == 75
+        assert coordinator_model == ["connect", ("claim", {"run_id": run_id})]
+    else:
+        assert status == 0
+        assert coordinator_model == [
+            "connect", "recover", ("claim", {}), "connect", "read-only",
+            ("RECONCILE", run_id), "finish-read", "recover", ("claim", {}),
+        ]
     diagnostic = json.loads(capfd.readouterr().err)
-    assert diagnostic["phase"] == "CLAIM" and diagnostic["outcome"] == "EXIT75"
-    assert diagnostic["primary"] == ("COMMIT_UNCERTAIN" if selected else "REPOSITORY_UNEXPECTED")
+    assert diagnostic["phase"] == "CLAIM"
+    assert diagnostic["primary"] == "COMMIT_UNCERTAIN"
+    assert diagnostic["outcome"] == ("EXIT75" if selected else "RECONNECT")
+    assert diagnostic["close"] == "CLOSED" and diagnostic["work"] == "QUIESCENT"
 
 
 @pytest.mark.parametrize("state,issued,primary", [
@@ -316,3 +343,223 @@ def test_supervised_holds_exclusive_directory_lock_through_driver_close(
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         os.close(fd)
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("rollback", ["ok", "transient", "permanent"])
+def test_stale_disposition_respects_mode_and_one_retirement(
+    monkeypatch, coordinator_model, capfd, selected, rollback,
+):
+    owners = []
+
+    class Transaction:
+        async def __aexit__(self, *args):
+            coordinator_model.append("rollback")
+            if rollback == "transient":
+                raise psycopg.errors.lookup("08006")("private failure")
+            if rollback == "permanent":
+                raise ValueError("private failure")
+
+    async def recover(owner):
+        coordinator_model.append("recover")
+
+    async def claim(owner, **kwargs):
+        owners.append(owner)
+        coordinator_model.append("claim")
+        if len(owners) == 1:
+            owner.transaction = Transaction()
+            raise worker.transitions.StaleClaim()
+        if owner is not owners[0]:
+            assert owners[0].connection.closed
+        raise worker.Stopping()
+
+    monkeypatch.setattr(worker.transitions, "recover", recover)
+    monkeypatch.setattr(worker.transitions, "claim", claim)
+    result = asyncio.run(worker.run(run_id=str(uuid4()) if selected else None))
+    resumes = not selected and rollback != "permanent"
+    assert result == (0 if resumes else 75)
+    expected = ["connect"] + ([] if selected else ["recover"]) + ["claim", "rollback"]
+    if resumes:
+        if rollback == "transient":
+            expected.append("connect")
+        expected.extend(["recover", "claim"])
+        assert (owners[0] is owners[1]) == (rollback == "ok")
+    assert coordinator_model == expected
+    raw = capfd.readouterr().err
+    if rollback == "ok":
+        assert not raw
+        return
+    assert "private" not in raw and len(raw.encode()) <= 512
+    record = json.loads(raw)
+    assert record["primary"] == (
+        "CONNECTION_FAILURE" if rollback == "transient" else "REPOSITORY_UNEXPECTED"
+    )
+    assert record["outcome"] == ("RECONNECT" if resumes else "EXIT75")
+    assert record["close"] == "CLOSED" and record["rollback"] == "FAILED"
+
+
+def test_uncertain_mutation_without_a_known_target_cannot_start_another_claim(
+    monkeypatch, coordinator_model, capfd,
+):
+    async def claim(owner):
+        coordinator_model.append("claim")
+        if coordinator_model.count("claim") > 1:
+            raise worker.Stopping()
+        owner.commit_issued = True
+        raise TimeoutError()
+
+    async def recover(owner):
+        coordinator_model.append("recover")
+
+    monkeypatch.setattr(worker.transitions, "recover", recover)
+    monkeypatch.setattr(worker.transitions, "claim", claim)
+    assert asyncio.run(worker.run()) == 75
+    assert coordinator_model == ["connect", "recover", "claim"]
+    record = json.loads(capfd.readouterr().err)
+    assert record["primary"] == "COMMIT_UNCERTAIN" and record["outcome"] == "EXIT75"
+
+@pytest.mark.parametrize("args", [
+    [], ["--auto"], ["--automatic", "--automatic"],
+    ["--automatic", "--run-id", str(uuid4())],
+    ["--run-id", str(uuid4()), "--run-id", str(uuid4())],
+], ids=["omitted", "abbreviated", "duplicate-auto", "mixed", "duplicate-selected"])
+def test_cli_rejects_implicit_or_ambiguous_work_before_entry(monkeypatch, args):
+    async def forbidden(**kwargs):
+        pytest.fail("unexpected worker entry")
+
+    monkeypatch.setattr(worker, "run", forbidden)
+    monkeypatch.setattr(sys, "argv", ["worker", *args])
+    with pytest.raises(SystemExit) as refused:
+        worker.main()
+    assert refused.value.code == 2
+
+
+def test_cli_explicit_automatic_selection_is_not_a_run_id(monkeypatch):
+    entered = []
+
+    async def observe(**kwargs):
+        entered.append(kwargs)
+        return 75
+
+    monkeypatch.setattr(worker, "run", observe)
+    monkeypatch.setattr(sys, "argv", ["worker", "--automatic"])
+    assert worker.main() == 75
+    assert entered == [{"run_id": None}]
+
+@pytest.mark.parametrize("elapsed", [1.0, 1.01])
+def test_shared_grace_must_confirm_retirement_before_deadline(
+    monkeypatch, coordinator_model, capfd, elapsed,
+):
+    # Move only the coordinator's clock; keep asyncio and the real test runner untouched.
+    from types import SimpleNamespace
+
+    now = 0.0
+    forced = []
+
+    class Transaction:
+        async def __aexit__(self, *args):
+            nonlocal now
+            now = 0.78
+            raise psycopg.errors.lookup("08006")("temporary failure")
+
+    async def recover(owner):
+        coordinator_model.append("recover")
+
+    async def claim(owner):
+        coordinator_model.append("claim")
+        if coordinator_model.count("claim") > 1:
+            raise worker.Stopping()
+        owner.transaction = Transaction()
+        close = owner.connection.close
+
+        async def late_close():
+            nonlocal now
+            await close()
+            now = elapsed
+
+        owner.connection.close = late_close
+        raise worker.transitions.StaleClaim()
+
+    def exit_worker(code):
+        forced.append(code)
+        raise worker.Watchdog()
+
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(worker.os, "_exit", exit_worker)
+    monkeypatch.setattr(worker.transitions, "recover", recover)
+    monkeypatch.setattr(worker.transitions, "claim", claim)
+    assert asyncio.run(worker.run()) == 75
+    assert forced == [75]
+    assert coordinator_model == ["connect", "recover", "claim"]
+    report = json.loads(capfd.readouterr().err)
+    assert report["primary"] == "CONNECTION_FAILURE"
+    assert report["rollback"] == "FAILED" and report["outcome"] == "EXIT75"
+
+
+def test_healthy_rollback_does_not_restore_a_closed_driver(
+    monkeypatch, coordinator_model, capfd,
+):
+    owners = []
+
+    async def claim(owner):
+        owners.append(owner)
+        if len(owners) == 1:
+            owner.connection.closed = True
+            raise worker.transitions.StaleClaim()
+        raise worker.Stopping()
+
+    async def recover(owner):
+        coordinator_model.append("recover")
+
+    monkeypatch.setattr(worker.transitions, "claim", claim)
+    monkeypatch.setattr(worker.transitions, "recover", recover)
+    assert asyncio.run(worker.run()) == 0
+    assert coordinator_model == ["connect", "recover", "connect", "recover"]
+    assert owners[0] is not owners[1]
+    diagnostic = json.loads(capfd.readouterr().err)
+    assert diagnostic["primary"] == "CONNECTION_FAILURE"
+    assert diagnostic["outcome"] == "RECONNECT"
+
+
+def test_readback_failure_preserves_target_until_success(monkeypatch, coordinator_model, capfd):
+    from aiddos.runs import repository
+
+    run_id = str(uuid4())
+    reads = []
+
+    async def claim(owner):
+        coordinator_model.append("claim")
+        if coordinator_model.count("claim") > 1:
+            raise worker.Stopping()
+        owner.affected = run_id
+        owner.commit_issued = True
+        raise TimeoutError()
+
+    async def recover(owner):
+        coordinator_model.append("recover")
+
+    async def begin(owner, *, read):
+        assert read
+
+    async def lookup(owner, value):
+        coordinator_model.append("lookup")
+        reads.append(value)
+        if len(reads) == 1:
+            raise TimeoutError()
+
+    async def commit(owner):
+        coordinator_model.append("finished-read")
+
+    monkeypatch.setattr(worker.transitions, "claim", claim)
+    monkeypatch.setattr(worker.transitions, "recover", recover)
+    monkeypatch.setattr(repository, "begin", begin)
+    monkeypatch.setattr(repository, "lookup", lookup)
+    monkeypatch.setattr(repository, "commit", commit)
+    assert asyncio.run(worker.run()) == 0
+    assert reads == [run_id, run_id]
+    assert coordinator_model == [
+        "connect", "recover", "claim", "connect", "lookup", "connect", "lookup",
+        "finished-read", "recover", "claim",
+    ]
+    receipts = [json.loads(line) for line in capfd.readouterr().err.splitlines()]
+    assert [r["phase"] for r in receipts] == ["CLAIM", "RECONCILE"]
+    assert [r["primary"] for r in receipts] == ["COMMIT_UNCERTAIN", "CLIENT_TIMEOUT"]

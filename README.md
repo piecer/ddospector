@@ -14,6 +14,14 @@ What works, what does not and what comes next: one page, [`STATUS.md`](STATUS.md
 Prerequisites and the BLOCKED-vs-failure distinction: `docs/DEV_SETUP.md`.
 License: Apache-2.0 (`LICENSE`). Vulnerability reporting: `SECURITY.md`. Gates and the evidence rule: `CONTRIBUTING.md`.
 
+## Evidence-based defense diagnostics
+
+[Offline diagnostics and retesting](docs/DEFENSE_DIAGNOSIS.md) identify deviations, evidence gaps,
+review actions and measurable recheck criteria. Inspect the diagnostics in a capture comparison or
+project history. For unattended, read-only comparisons of existing files, build the Node CLI with
+`node web/build-diagnosis.mjs <new-output.mjs>`. The CLI and UI share rules; the OFFLINE queue worker
+prepares Runs separately. Neither a completed Run nor a favorable trend certifies defense effectiveness.
+
 ## Try a local PCAP comparison
 
 Open **Runs → Compare PCAP files** or `/capture-trial` on the Web app. Compare a

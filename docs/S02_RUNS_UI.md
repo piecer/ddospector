@@ -9,6 +9,32 @@ read** first. If a retry is necessary, **Retry identical saved request** uses
 the original request ID and body. A successful POST still needs a verified
 GET before the recovery slot clears.
 
+The submission panel keeps the initial POST error separate from later lookup
+errors while the document still owns that request. This is a local hint, not an
+extra receipt field. Reload restores the saved identity, not that error. For a
+full queue, wait for work to finish. For a source mismatch, check the original
+version and digest. A 404 is not permission to discard or replace a key.
+
+The capacity indicator uses the larger of the last verified list's `total`
+(its `through` boundary) and the highest ordinal confirmed by the current
+session's receipt reads. It never counts visible rows. This is a retained-record limit,
+not physical disk usage or an estimate of unfinished jobs. Refresh the history
+for a new snapshot. With 16 or fewer slots left, plan a backup and a separate
+workspace. At 128, new submissions are disabled; existing reads and identical
+request recovery remain available. No automatic pruning or workspace switch.
+
+### Reading status safely
+
+A Run in `QUEUED` with a prior attempt cannot be claimed by the selected
+first-attempt worker. Do not register a replacement to resolve it. A separate
+worker, not opening or refreshing a page, performs OFFLINE preparation.
+
+Details and events are separate reads. A newer verified event sequence pauses
+cancellation and hides the mismatched timeline. The same selection's bounded
+poll reads the detail again without extending the original budget. A failed
+read requires explicit retry. An older page is never shown as current; use
+**Reload events**. Neither an event page nor a list row supplies a result.
+
 The [dedicated Chromium case](../web/e2e/runs-replay.case.ts) uses a real
 local build, loopback API and a new private PostgreSQL fixture for each row
 and source condition. The S01 API saves an 8192-byte ScenarioVersion; its

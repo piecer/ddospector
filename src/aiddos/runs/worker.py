@@ -18,7 +18,7 @@ from aiddos.startup import startup_setting
 from . import offline, schema, transitions
 from .config import driver, parameters
 from .contracts import identifier
-from .worker_connection import ConnectionOwner, Stopping, classify, classify_supervised, diagnostic
+from .worker_connection import ClosedDriver, ConnectionOwner, Stopping, classify, diagnostic
 
 
 class ControlRequested(Exception):
@@ -78,7 +78,7 @@ async def run(*, run_id=None):
                 break
             await asyncio.sleep(min(0.01, max(0, end - time.monotonic())))
         clean = cleanup.done() and not cleanup.cancelled() and cleanup.exception() is None
-        clean = clean and cleanup.result() is True and quiescent()
+        clean = clean and cleanup.result() is True and quiescent() and time.monotonic() < end
         consume_work()
         if primary is not None:
             diagnostic(current, primary, quiescent(), outcome if clean else "EXIT75")
@@ -149,21 +149,44 @@ async def run(*, run_id=None):
             code = failure_code if isinstance(error, ValueError) else "OFFLINE_PREPARATION_FAILED"
             raise PureFailure(code) from None
 
-    async def settle_control(*, stale=False):
+    async def settle_control(*, stale=False, deadline=None):
         nonlocal final_grace
-        end = time.monotonic() + 1
+        end = time.monotonic() + 1 if deadline is None else deadline
         work_stop.set()
         rollback = asyncio.create_task(owner.rollback()) if stale else None
         while time.monotonic() < end:
-            if quiescent() and (rollback is None or rollback.done()):
-                break
-            await asyncio.sleep(0.01)
-        if not quiescent() or (rollback is not None and not rollback.done()):
-            final_grace = end
-            raise Watchdog()
-        consume_work()
-        if rollback is not None:
-            rollback.result()
+            if rollback is not None and rollback.done():
+                # Hand a failed rollback to common disposal without first waiting
+                # out a second work grace. Never issue another rollback here.
+                if rollback.cancelled():
+                    raise RuntimeError("ROLLBACK_CANCELLED")
+                rollback.result()
+                rollback = None
+            if quiescent() and rollback is None:
+                consume_work()
+                return
+            await asyncio.sleep(min(0.01, max(0, end - time.monotonic())))
+        final_grace = end
+        raise Watchdog()
+
+    reconcile_id = None
+
+    async def abandon(error, *, deadline=None):
+        nonlocal owned, reconcile_id
+        owned = None
+        primary = classify(error, owner)
+        retry = run_id is None and primary in {
+            "LOCK_NOT_AVAILABLE", "DEADLOCK_DETECTED", "SERIALIZATION_FAILURE",
+            "QUERY_CANCELED", "CLIENT_TIMEOUT", "CONNECTION_FAILURE", "COMMIT_UNCERTAIN",
+        }
+        if primary == "COMMIT_UNCERTAIN":
+            reconcile_id = owner.affected
+            # Unknown identity is not permission to resume with a general claim.
+            retry = retry and reconcile_id is not None
+        await dispose(
+            owner, primary=primary, outcome="RECONNECT" if retry else "EXIT75", deadline=deadline
+        )
+        return retry and await reconnect()
 
     owner.compute = compute
     try:
@@ -181,7 +204,6 @@ async def run(*, run_id=None):
             ).decode(),
             flush=True,
         )
-        reconcile_id = None
         while not stop.is_set():
             try:
                 if reconcile_id is not None:
@@ -192,9 +214,11 @@ async def run(*, run_id=None):
                     await lookup(owner, reconcile_id)
                     await commit(owner)
                     reconcile_id = None
+                owner.affected = None
                 if run_id is None:
                     owner.phase = "RECOVERY"
                     await transitions.recover(owner)
+                owner.affected = None
                 owner.phase = "CLAIM"
                 owned = (
                     await transitions.claim(owner)
@@ -249,33 +273,24 @@ async def run(*, run_id=None):
                         return 1
             except transitions.StaleClaim:
                 owned = None
-                await settle_control(stale=True)
-                if run_id is not None:
-                    return 75
-                await pause(1)
+                end = time.monotonic() + 1
+                try:
+                    await settle_control(stale=True, deadline=end)
+                    if owner.connection is None or owner.connection.closed is not False:
+                        raise ClosedDriver()
+                except (Stopping, Watchdog):
+                    raise
+                except Exception as error:
+                    if not await abandon(error, deadline=end):
+                        return 75
+                else:
+                    if run_id is not None:
+                        return 75
+                    await pause(1)
             except (Stopping, Watchdog):
                 raise
             except Exception as error:
-                if run_id is not None:
-                    await dispose(owner, primary=classify_supervised(error, owner))
-                    return 75
-                primary = classify(error, owner)
-                if primary == "COMMIT_UNCERTAIN":
-                    reconcile_id = owner.affected
-                owned = None
-                transient = primary in {
-                    "LOCK_NOT_AVAILABLE",
-                    "DEADLOCK_DETECTED",
-                    "SERIALIZATION_FAILURE",
-                    "QUERY_CANCELED",
-                    "CLIENT_TIMEOUT",
-                    "CONNECTION_FAILURE",
-                    "COMMIT_UNCERTAIN",
-                }
-                await dispose(
-                    owner, primary=primary, outcome="RECONNECT" if transient else "EXIT75"
-                )
-                if not transient or not await reconnect():
+                if not await abandon(error):
                     return 75
         return 130 if run_id is not None else 0
     except Stopping:
@@ -308,10 +323,19 @@ def selected_id(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Bounded OFFLINE worker")
-    parser.add_argument("--run-id", type=selected_id, help="supervise exactly one new queued Run")
+    parser = argparse.ArgumentParser(description="Bounded OFFLINE worker", allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--run-id", type=selected_id, action="append", help="supervise exactly one new queued Run"
+    )
+    mode.add_argument(
+        "--automatic", action="count", default=0,
+        help="explicit OFFLINE queue mode; never implied by an omitted Run ID",
+    )
     args = parser.parse_args()
-    return asyncio.run(run(run_id=args.run_id))
+    if args.automatic > 1 or (args.run_id and len(args.run_id) != 1):
+        parser.error("select exactly one worker mode and target")
+    return asyncio.run(run(run_id=None if args.automatic else args.run_id[0]))
 
 
 if __name__ == "__main__":
