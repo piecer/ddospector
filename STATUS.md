@@ -1,17 +1,25 @@
 # STATUS
 
-## 현재 기준 — 2026-12-28
+## 현재 기준 — 2026-12-29
 
-[오프라인 방어 진단](docs/DEFENSE_DIAGNOSIS.md)은 서비스 영향과 장비 관측을
-근거·확인 순서·재검증 기준으로 연결한다. 같은 기준으로 두 자료를 대조하되
-비교 조건이 맞지 않으면 개선 판정을 보류한다. 워커의 준비 완료는 방어 판정이 아니다.
+**S02 NO-GO · W2 HOLD.** 다음 작업은 [중단 당시 승인·차감·회수 기록](docs/S02_ACCEPTANCE_PLAN.md#w2-allowance)을
+확인하는 것이다. 실행·보정 잔여량은 미확인이다. [원본 R01 자료 색인](docs/S02_ACCEPTANCE_PLAN.md#original-inputs)은
+별도 절차이며, 색인 성공이나 로컬 회귀 시험 통과로 W2를 재개하거나 S03에 진입하지 않는다.
+
+PR #13 병합본 `53ea37d`의 [워커](docs/PHASE1_WORKER.md#error-contracts-by-mode)는 결과가 불명확한
+COMMIT과 정상적인 소유권 거절을 구별한다. 조정자 시험은 실제 장애·복구의 통합 검증이 아니다.
+[오프라인 방어 진단](docs/DEFENSE_DIAGNOSIS.md)은 최초·변경 직후·후속 관측을 대조한다.
+CLI에서 [수집 기록과 변경 원장](docs/OBSERVATION_PROVENANCE.md)을 대조하고
+[독립 정답과의 차이](docs/DIAGNOSIS_ACCURACY.md)를 집계할 수 있다. 합성 자료로 실제 장비의 방어 효과를 판정하지 않는다.
+
+## 워커 변경 후 원본 갱신 — 2026-12-28
 
 같은 워커 소스로 승인된 [Runs](docs/NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt)와
 [Chat](web/src/pages/ai/chat-skill-producer-data/README.md)을 각 한 번 재캡처했다.
 비공개 기록 `diag-tzKxlS2J`의 Runs 파일(259244바이트)과 Chat 번들(458686바이트)을
 그대로 반영했다. 기존 소스 불일치로 수집되지 않던 Runs 두 파일과 실패한 Chat
 네 사례가 모두 실행·통과했다. 실제 모델 호출이나 장비 시험은 없었다.
-**S02 NO-GO · W2 HOLD**는 유지한다. 아래 병합본 검증과 이번 후보의 검증은 별개다.
+아래 PR #12 병합본 검증과 이 원본 갱신은 별개다.
 
 ## 이전 병합본 검증 — 2026-12-28
 

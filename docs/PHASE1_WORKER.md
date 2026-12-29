@@ -178,15 +178,14 @@ while another real unexecuted claim exists. The prior-attempt row is an admissio
 fixture; the operator recovery path uses the real PostgreSQL transition and event
 transaction.
 
-The preceding normal-wire corpus was captured from the normal ASGI/PG/worker path;
-its 39 synthetic consumer negatives are retained unchanged. Producer-source and
-response-byte checks remain enforced. This candidate changes two source inputs
-shared with the Chat proof, plus the Runs browser launcher. Until both captures
-are independently refreshed and checked,
-those fixtures are historical only and the full release gate is blocked.
-Historical TCP/browser capture evidence is
-preserved in Git and campaign artifacts, not relabeled as fresh Phase-1 browser
-verification. The owned network API/UI operator workflow is a separate milestone.
+The [Runs receipt](NORMAL_WIRE_VERIFICATION.md#current-promoted-receipt) and
+[Chat receipt](../web/src/pages/ai/chat-skill-producer-data/README.md) were
+refreshed separately after the worker changes. Runs retains 39 synthetic
+negatives alongside 12 recorded ASGI responses. Check the producer inputs
+and response bytes before using either fixture. Chat also checks file
+permissions: a clean Git diff alone does not establish a match.
+These checks do not exercise the browser against a running API or authorize
+[W2 recovery testing](S02_ACCEPTANCE_PLAN.md#w2-allowance).
 
 ### M1-2: supervised lease recovery
 
