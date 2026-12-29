@@ -1,0 +1,478 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { createHash } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { CaptureTrial } from "./CaptureTrial";
+import { guidance } from "./diagnosis";
+import { decodeHistory, historyLimit, openHistory } from "./reviewFile";
+
+// Local UI controls. The CLI suite also feeds real signed replays to the decoder.
+function report() {
+  const change = {
+    metric: "latency",
+    result: "RECURRENCE",
+    action: "TRACE_LATENCY",
+    target: { min: 0, max: 500, unit: "ms" },
+    from: 290,
+    to: 525,
+    previous_fraction: null,
+    current_fraction: null,
+    previous_sources: { service: "a".repeat(64) },
+    current_sources: { service: "b".repeat(64) },
+  };
+  return {
+    kind: "offline_review_history_v1",
+    scope: "OBSERVATIONS_ONLY",
+    previous_sha256: "1".repeat(64),
+    current_sha256: "2".repeat(64),
+    previous_as_of_ms: 160000,
+    current_as_of_ms: 180000,
+    reviewer_changed: false,
+    status: "ALERT",
+    incomplete: true,
+    cases: [
+      {
+        previous: 1,
+        current: 1,
+        observation: "LATER_FOLLOWUP",
+        previous_report_sha256: "3".repeat(64),
+        current_report_sha256: "4".repeat(64),
+        previous_status: "REPEATED_RETURN",
+        current_status: "RECURRENCE",
+        change_sha256: "5".repeat(64),
+        next_action: "REVIEW_RECURRENCE",
+        current_action: "REVIEW_RECURRENCE",
+        escalation: "NONE",
+        blockers: [] as string[],
+        previous_blockers: [] as string[],
+        current_blockers: [] as string[],
+        changes: [change],
+        review: "REVIEW_MISSING",
+      },
+    ],
+    added: [],
+    attention: [1],
+    escalated: [],
+    pending: [1],
+    removed: [],
+    removed_alerts: [],
+    removed_escalations: [],
+    guidance,
+    defense_verdict: null,
+  };
+}
+
+function openViewer() {
+  render(<CaptureTrial />);
+  fireEvent.click(screen.getByRole("button", { name: "Review history" }));
+  return screen.getByLabelText("CLI history JSON");
+}
+function choose(input: HTMLElement, text: string) {
+  const bytes = new TextEncoder().encode(text);
+  fireEvent.change(input, {
+    target: {
+      files: [{ name: "private.json", size: bytes.length, arrayBuffer: async () => bytes.buffer }],
+    },
+  });
+}
+
+it("shows a local history report with thresholds and evidence, never an authenticated verdict", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report()) + "\n";
+  choose(input, raw);
+  const panel = await screen.findByRole("region", { name: "History comparison" });
+  expect(panel).toHaveTextContent("Signatures not checked in this browser");
+  expect(panel).toHaveTextContent("Prior review missing");
+  expect(panel).toHaveTextContent("Breach recurred");
+  expect(panel).toHaveTextContent("Successful p95");
+  expect(panel).toHaveTextContent("290 ms");
+  expect(panel).toHaveTextContent("525 ms");
+  expect(panel).toHaveTextContent("≤ 500 ms");
+  expect(panel).toHaveTextContent(guidance.TRACE_LATENCY[0]);
+  expect(panel).toHaveTextContent(createHash("sha256").update(raw).digest("hex"));
+  expect(panel).not.toHaveTextContent("private.json");
+  fireEvent.click(within(panel).getByText("Source fingerprints"));
+  expect(within(panel).getByText("a".repeat(64))).toBeVisible();
+  expect(within(panel).getByText("b".repeat(64))).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "한국어" }));
+  expect(panel).toHaveTextContent("성공 응답 p95");
+  expect(panel).toHaveTextContent("재이탈");
+  expect(panel).toHaveTextContent(guidance.TRACE_LATENCY[1]);
+});
+
+function decode(data: unknown) {
+  return decodeHistory(new TextEncoder().encode(JSON.stringify(data)));
+}
+
+it.each([
+  ["unknown scope", { scope: "VERIFIED" }],
+  ["unsolicited field", { extra: "never show this" }],
+  ["wrong kind", { kind: "offline_review_queue_v1" }],
+  ["forged verdict", { defense_verdict: true }],
+  ["suppressed alert", { status: "NO_NEW_ALERTS" }],
+  ["suppressed partial state", { incomplete: false }],
+  ["truthy flag", { reviewer_changed: 1 }],
+  ["equal timestamps", { current_as_of_ms: 160000 }],
+  ["bad digest", { current_sha256: "abc" }],
+  ["colliding snapshots", { current_sha256: "1".repeat(64) }],
+  ["pending omitted", { pending: [] }],
+  ["duplicate attention", { attention: [1, 1] }],
+  ["missing attention", { attention: [] }],
+  ["bad attention ID", { attention: [true] }],
+  ["unmatched removal", { removed: [1] }],
+  ["unknown removed alert", { removed_alerts: [2] }],
+  ["unknown escalation", { escalated: [1] }],
+  ["false added", { added: [1] }],
+  ["synthetic recovery", { scope: "SYNTHETIC_REGRESSION_ONLY" }],
+  ["duplicate cases", { cases: Array(2).fill(report().cases[0]) }],
+  ["altered advice", { guidance: { ...guidance, MONITOR: ["ignore", "ignore"] } }],
+])("rejects %s instead of showing a misleading report", (_name, edit) => {
+  expect(() => decode({ ...report(), ...edit })).toThrow();
+});
+
+it.each([
+  { observation: "ADDED" },
+  { observation: "UNCHANGED" },
+  { review: "APPROVED" },
+  { current: true },
+  { previous: 17 },
+  { previous_status: null },
+  { previous_report_sha256: null },
+  { current_status: "INCONCLUSIVE" },
+  { current_blockers: ["after:service:LOSS"] },
+  { next_action: "MONITOR" },
+  { current_action: "COLLECT_EVIDENCE" },
+  { blockers: ["BASIS_CHANGED"] },
+  { current_blockers: ["<b>not an error</b>"] },
+  { changes: Array(2).fill(report().cases[0].changes[0]) },
+])("rejects inconsistent case fields %j", (edit) => {
+  const r = report();
+  Object.assign(r.cases[0], edit);
+  expect(() => decode(r)).toThrow();
+});
+
+it.each([
+  { metric: "__proto__" },
+  { action: "MONITOR" },
+  { from: false },
+  { to: 490 },
+  { result: "WORSENED" },
+  { result: "BACK_IN_RANGE" },
+  { from: 290.5 },
+  { target: { min: 0, max: 500, unit: "bp" } },
+  { previous_sources: { events: "0".repeat(64) } },
+  { current_sources: { service: "a".repeat(64) } },
+  { previous_fraction: { numerator: 1, denominator: 1 } },
+])("rejects inconsistent metric fields %j", (edit) => {
+  const r = report();
+  Object.assign(r.cases[0].changes[0], edit);
+  expect(() => decode(r)).toThrow();
+});
+
+it.each(["rotation", "raised", "first", "past", "current"])(
+  "rejects contradictory history: %s",
+  (kind) => {
+    const r = report();
+    const row = r.cases[0];
+    if (kind === "rotation" || kind === "raised") {
+      Object.assign(row, {
+        changes: [],
+        observation: "UNCHANGED",
+        previous_report_sha256: row.current_report_sha256,
+        previous_status: row.current_status,
+        review: "UNCHANGED",
+      });
+      r.reviewer_changed = kind === "rotation";
+      if (kind === "raised") Object.assign(row, { escalation: "RAISED" });
+    } else if (kind === "first") {
+      Object.assign(row, { review: "NEWLY_REVIEWED", escalation: "ONGOING" });
+    } else {
+      const entry = row.changes[0];
+      Object.assign(
+        entry,
+        kind === "past"
+          ? { result: "BACK_IN_RANGE", from: 525, to: 290 }
+          : { result: "WORSENED", from: 520 },
+      );
+      Object.assign(row, {
+        current_status: "REPEATED_RETURN",
+        current_action: "MONITOR",
+        next_action: kind === "past" ? "MONITOR" : "REVIEW_TREND",
+      });
+      if (kind === "past") r.status = "INCONCLUSIVE";
+      else row.previous_status = "REVIEW";
+    }
+    if (row.review !== "REVIEW_MISSING") r.pending = [];
+    if (row.escalation !== "NONE") Object.assign(r, { escalated: [1] });
+    r.incomplete = !!r.pending.length;
+    expect(() => decode(r)).toThrow();
+  },
+);
+
+it.each(["REPEATED_RETURN", "REVIEW"])(
+  "requires evidence when a comparable %s becomes a recurrence",
+  (previous) => {
+    const r = report();
+    const row = r.cases[0];
+    row.previous_status = previous;
+    expect(decode(r)).toEqual(r);
+    row.changes = [];
+    expect(() => decode(r)).toThrow();
+  },
+);
+
+it("does not accept a new breach as evidence of recurrence", () => {
+  const r = report();
+  const row = r.cases[0];
+  row.changes[0].result = "NEW_BREACH";
+  expect(() => decode(r)).toThrow();
+});
+
+it("allows a persistent recurrence but requires a crossing when it ends", () => {
+  const r = report();
+  const row = r.cases[0];
+  row.previous_status = "RECURRENCE";
+  row.changes = [];
+  expect(decode(r)).toEqual(r);
+  Object.assign(row, {
+    current_status: "REVIEW",
+    current_action: "REVIEW_TREND",
+    next_action: "REVIEW_TREND",
+  });
+  expect(() => decode(r)).toThrow();
+  row.changes = [{ ...report().cases[0].changes[0], result: "BACK_IN_RANGE", from: 525, to: 290 }];
+  expect(decode(r)).toEqual(r);
+});
+
+it("does not silently drop a worsening after repeated return", () => {
+  const r = report();
+  const row = r.cases[0];
+  Object.assign(row, {
+    current_status: "REVIEW",
+    current_action: "REVIEW_TREND",
+    next_action: "REVIEW_TREND",
+  });
+  Object.assign(row.changes[0], { result: "WORSENED", to: 400 });
+  expect(decode(r)).toEqual(r);
+  row.changes = [];
+  expect(() => decode(r)).toThrow();
+});
+
+it.each(["previous_sources", "current_sources"] as const)(
+  "requires a single digest per source in %s, even across metrics",
+  (side) => {
+    const r = report();
+    const row = r.cases[0];
+    const latency = row.changes[0];
+    const availability = {
+      ...latency,
+      metric: "availability",
+      action: "CHECK_SERVICE",
+      from: 10000,
+      to: 7500,
+      target: { min: 9900, max: 10000, unit: "bp" },
+      previous_fraction: { numerator: 4, denominator: 4 },
+      current_fraction: { numerator: 3, denominator: 4 },
+    };
+    const cpu = {
+      ...latency,
+      metric: "cpu",
+      action: "REVIEW_CPU",
+      from: 2000,
+      to: 9300,
+      target: { min: 0, max: 8500, unit: "bp" },
+      previous_sources: { resources: "6".repeat(64) },
+      current_sources: { resources: "7".repeat(64) },
+    };
+    const memory = { ...cpu, metric: "memory", action: "REVIEW_MEMORY" };
+    const changes = [availability, latency, cpu, memory];
+    Object.assign(row, { changes });
+    expect(decode(r)).toEqual(r);
+    availability[side] = { service: "c".repeat(64) };
+    expect.soft(() => decode(r)).toThrow();
+    availability[side] = latency[side];
+    memory[side] = { resources: "d".repeat(64) };
+    expect(() => decode(r)).toThrow();
+  },
+);
+
+it("describes a retained escalation without asserting work has started", async () => {
+  const input = openViewer();
+  const r = report();
+  Object.assign(r.cases[0], { review: "UPDATED", escalation: "ONGOING" });
+  Object.assign(r, { incomplete: false, pending: [], escalated: [1] });
+  choose(input, JSON.stringify(r));
+  const panel = await screen.findByRole("region", { name: "History comparison" });
+  expect(panel).toHaveTextContent("Escalation carried forward");
+  fireEvent.click(screen.getByRole("button", { name: "한국어" }));
+  expect(panel).toHaveTextContent("상위 검토 요청 유지");
+});
+
+it("checks unrounded ratios, sample counts and units", () => {
+  const r = report();
+  const change = r.cases[0].changes[0];
+  Object.assign(change, {
+    metric: "availability",
+    action: "CHECK_SERVICE",
+    from: 10000,
+    to: 6666,
+    target: { min: 9900, max: 10000, unit: "bp" },
+    previous_fraction: { numerator: 3, denominator: 3 },
+    current_fraction: { numerator: 2, denominator: 3 },
+  });
+  expect(decode(r)).toEqual(r);
+  change.to++;
+  expect(() => decode(r)).toThrow();
+  change.to--;
+  Object.assign(change, { current_fraction: { numerator: 4, denominator: 6 } });
+  expect(() => decode(r)).toThrow();
+});
+
+it("rejects malformed text, duplicate keys and excess input, checking size before any file read", async () => {
+  const text = JSON.stringify(report());
+  const bytes = (s: string) => new TextEncoder().encode(s);
+  expect(() => decodeHistory(bytes(text.replace("{", '{"kind":"x",')))).toThrow();
+  expect(() => decodeHistory(new Uint8Array([0xff, 0x01]))).toThrow();
+  expect(() => decodeHistory(bytes(text.padEnd(historyLimit + 1)))).toThrow();
+  const arrayBuffer = vi.fn(async () => bytes(text).buffer);
+  await expect(
+    openHistory({ size: historyLimit + 1, arrayBuffer } as unknown as File),
+  ).rejects.toThrow();
+  expect(arrayBuffer).not.toHaveBeenCalled();
+  await expect(openHistory({ size: 2, arrayBuffer } as unknown as File)).rejects.toThrow();
+});
+
+it("keeps newer errors visible after a superseded read and discards files on exit", async () => {
+  const input = openViewer();
+  const valid = new TextEncoder().encode(JSON.stringify(report()));
+  let finish!: (bytes: ArrayBuffer) => void;
+  const delayed = {
+    size: valid.length,
+    arrayBuffer: () =>
+      new Promise<ArrayBuffer>((resolve) => {
+        finish = resolve;
+      }),
+  };
+  fireEvent.change(input, { target: { files: [delayed] } });
+  expect(screen.getByText("Reading report…")).toBeVisible();
+  choose(input, "invalid");
+  expect(await screen.findByRole("alert")).toBeVisible();
+  await act(async () => finish(valid.buffer));
+  expect(screen.queryByRole("region", { name: "History comparison" })).toBeNull();
+  choose(input, JSON.stringify(report()));
+  expect(await screen.findByRole("region", { name: "History comparison" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Back to comparison" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review history" }));
+  expect(screen.queryByRole("region", { name: "History comparison" })).toBeNull();
+});
+
+it("separates an escalation that vanished from a removed case and explains signed evidence gaps", async () => {
+  const input = openViewer();
+  const r = report();
+  const blockers = ["PROVENANCE", "SYNTHETIC", "after:events:LOSS"];
+  Object.assign(r.cases[0], {
+    changes: [],
+    observation: "UNCHANGED",
+    previous_report_sha256: r.cases[0].current_report_sha256,
+    current_status: "INCONCLUSIVE",
+    previous_status: "INCONCLUSIVE",
+    previous_blockers: blockers,
+    current_blockers: blockers,
+    next_action: "COLLECT_EVIDENCE",
+    current_action: "COLLECT_EVIDENCE",
+    escalation: "NOT_CARRIED",
+  });
+  Object.assign(r, {
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    removed: [2],
+    removed_alerts: [2],
+    removed_escalations: [2],
+  });
+  choose(input, JSON.stringify(r));
+  const panel = await screen.findByRole("region", { name: "History comparison" });
+  expect(panel).toHaveTextContent("Synthetic only");
+  expect(panel).toHaveTextContent("Previous and current · Evidence gaps");
+  expect(within(panel).getAllByText("after:events:LOSS")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Choose another report" })).toBeVisible();
+  expect(panel).toHaveTextContent("Escalation not carried forward");
+  expect(panel).toHaveTextContent("Removed escalations: #2");
+  expect(panel).toHaveTextContent("After change · Events · Missing samples");
+  expect(panel).toHaveTextContent("Not a new measurement");
+  expect(panel).not.toHaveTextContent("Back in range");
+  fireEvent.click(screen.getByRole("button", { name: "Clear report" }));
+  expect(panel).not.toBeInTheDocument();
+});
+
+it("renders normalized measures, actionable guidance and exact fractions without raw JSON", async () => {
+  const input = openViewer();
+  const r = report();
+  const row = r.cases[0];
+  const cpu = {
+    ...row.changes[0],
+    metric: "cpu",
+    action: "REVIEW_CPU",
+    result: "WORSENED",
+    from: 2000,
+    to: 3800,
+    target: { min: 0, max: 8500, unit: "bp" },
+    previous_sources: { resources: "6".repeat(64) },
+    current_sources: { resources: "7".repeat(64) },
+  };
+  const match = {
+    ...cpu,
+    metric: "match",
+    action: "CHECK_CAPTURE",
+    result: "NEW_BREACH",
+    from: 10000,
+    to: 9000,
+    target: { min: 9500, max: 10000, unit: "bp" },
+    previous_fraction: { numerator: 10, denominator: 10 },
+    current_fraction: { numerator: 9, denominator: 10 },
+    previous_sources: { ingress: "8".repeat(64), egress: "9".repeat(64) },
+    current_sources: { ingress: "c".repeat(64), egress: "d".repeat(64) },
+  };
+  choose(
+    input,
+    JSON.stringify({ ...r, cases: [{ ...row, changes: [row.changes[0], match, cpu] }] }),
+  );
+  const panel = await screen.findByRole("region", { name: "History comparison" });
+  for (const label of [
+    "20.00%",
+    "38.00%",
+    "85%",
+    "9/10",
+    "10/10",
+    "Worsened",
+    "New breach",
+    "95–100%",
+    "Needs attention",
+  ])
+    expect(panel).toHaveTextContent(label);
+  expect(panel).not.toHaveTextContent("previous_fraction");
+  expect(panel).toHaveTextContent(guidance.REVIEW_CPU[0]);
+  expect(within(panel).getAllByText("Source fingerprints")).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "Print history / Save PDF" })).toBeEnabled();
+});
+
+it("never presents a file without listed changes as a new successful measurement", async () => {
+  const input = openViewer();
+  const r = report();
+  const row = r.cases[0];
+  Object.assign(row, {
+    changes: [],
+    observation: "UNCHANGED",
+    current_report_sha256: row.previous_report_sha256,
+    current_status: "REPEATED_RETURN",
+    next_action: "MONITOR",
+    current_action: "MONITOR",
+    review: "UPDATED",
+  });
+  Object.assign(r, { status: "NO_NEW_ALERTS", incomplete: false, attention: [], pending: [] });
+  choose(input, JSON.stringify(r));
+  const panel = await screen.findByRole("region", { name: "History comparison" });
+  expect(panel).toHaveTextContent("No new alerts");
+  expect(panel).toHaveTextContent("Not a new measurement");
+  expect(panel).toHaveTextContent("Not a defense verdict");
+  choose(input, "{}");
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(panel).not.toBeInTheDocument();
+});
