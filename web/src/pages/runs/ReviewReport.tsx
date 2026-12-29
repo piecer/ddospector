@@ -4,6 +4,7 @@ import { goal, names } from "./Diagnosis.tsx";
 import { guidance } from "./diagnosis";
 import { label, type Translate as T } from "./historyLabels";
 import { ReviewTriage } from "./ReviewTriage";
+import { ReviewGaps } from "./ReviewGaps";
 import {
   alertCase,
   heldCase,
@@ -321,6 +322,13 @@ export function ReviewReport({
           {t("No matching cases.", "해당하는 사례가 없습니다.")}
         </p>
       )}
+      <ReviewGaps
+        rows={urgent}
+        matches={matches}
+        synthetic={r.scope === "SYNTHETIC_REGRESSION_ONLY"}
+        id={id}
+        t={t}
+      />
       <ReviewTriage
         rows={urgent}
         matches={matches}

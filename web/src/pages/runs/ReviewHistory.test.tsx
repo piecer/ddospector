@@ -509,6 +509,158 @@ it("separates a new breach from a return and a missing prior escalation", async 
   expect(restored).toHaveTextContent("Escalation not carried forward");
 });
 
+// Each case is numbered in the current snapshot; historical numbering can differ.
+function gapsReport() {
+  const base = report();
+  const cases = [1, 2, 3].map((current) => ({
+    ...base.cases[0],
+    current,
+    previous: 4 - current,
+    observation: "INCOMPARABLE",
+    previous_report_sha256: String(current + 2).repeat(64),
+    current_report_sha256: String(current + 5).repeat(64),
+    change_sha256: "abc"[current - 1].repeat(64),
+    review: current === 2 ? "UPDATED" : "PENDING",
+    previous_status: "INCONCLUSIVE",
+    current_status: "INCONCLUSIVE",
+    current_action: "COLLECT_EVIDENCE",
+    next_action: "COLLECT_EVIDENCE",
+    changes: [],
+    blockers: ["CURRENT_HELD", "PREVIOUS_HELD"],
+    previous_blockers: ["after:events:EXCLUDED"],
+    current_blockers: ["after:events:LOSS", "after:events:COVERAGE"],
+  }));
+  return { ...base, cases, status: "INCONCLUSIVE", attention: [3, 1, 2], pending: [1, 3] };
+}
+
+it("groups shared source gaps by phase and role, preserving attention order and review sides", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.cases[1].previous_blockers = ["ledger:CLOCK_LIMIT"];
+  r.cases[2].current_blockers = ["after:events:MISSING"];
+  choose(input, JSON.stringify(r));
+  await screen.findByRole("region", { name: "History comparison" });
+  const plan = screen.getByRole("region", { name: "Shared evidence gaps" });
+  expect(within(plan).getAllByRole("heading", { level: 4 })).toHaveLength(1);
+  expect(plan).toHaveTextContent("After change · Events");
+  expect(plan).toHaveTextContent("3 cases");
+  const links = within(plan).getAllByRole("button");
+  expect(links.map((button) => button.textContent)).toEqual(["#3", "#1", "#2"]);
+  expect(plan).toHaveTextContent("Previous #1 · Excluded records");
+  expect(plan).toHaveTextContent("Current · Source missing");
+  expect(plan).not.toHaveTextContent("Clock error");
+  fireEvent.click(links[0]);
+  expect(screen.getByRole("article", { name: "Current case #3" })).toHaveFocus();
+});
+
+it("orders gaps by collection phase and keeps filtered groups separate from printable ones", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  for (const row of r.cases) {
+    row.previous_blockers = ["ledger:NO_CLOCK_PROOF"];
+    row.current_blockers.push("before:service:LOSS", "after:service:MISSING");
+  }
+  r.cases[1].current_blockers = ["before:service:EXCLUDED", "after:service:COVERAGE"];
+  r.cases[0].current_blockers.push("followup:service:EMPTY");
+  choose(input, JSON.stringify(r));
+  const plan = await screen.findByRole("region", { name: "Shared evidence gaps" });
+  const headings = within(plan).getAllByRole("heading", { level: 4 });
+  expect(headings).toHaveLength(3);
+  expect(headings[0]).toHaveTextContent("Baseline · Service");
+  expect(plan).not.toHaveTextContent("Follow-up");
+  expect(plan).not.toHaveTextContent("Ledger");
+  expect(plan).not.toHaveTextContent("a".repeat(64));
+  fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "pending" } });
+  expect(
+    within(plan)
+      .getByRole("heading", { name: /After change · Service/ })
+      .closest("section"),
+  ).toHaveTextContent("2 cases");
+  expect(
+    within(plan)
+      .getByRole("heading", { name: /Baseline/ })
+      .closest("section"),
+  ).toHaveTextContent("2 cases");
+  fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "alert" } });
+  expect(plan).toHaveClass("review-filtered");
+});
+
+it("does not pool different phases, source roles or two snapshots of just one case", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  for (const row of r.cases) {
+    const code = ["after:events:LOSS", "before:events:LOSS", "after:resources:LOSS"][
+      row.current - 1
+    ];
+    row.current_blockers = [code, "after:NO_CLOCK_PROOF", "MISSING_METRIC"];
+    row.previous_blockers = [code, "after:DETECTION_UNCERTAIN"];
+  }
+  choose(input, JSON.stringify(r));
+  await screen.findByRole("region", { name: "Checks and retests" });
+  expect(screen.queryByRole("region", { name: "Shared evidence gaps" })).toBeNull();
+});
+
+it("counts unchanged sources once, includes added cases and never substitutes a removed case", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  const one = r.cases[0];
+  Object.assign(one, {
+    observation: "UNCHANGED",
+    blockers: [],
+    previous_blockers: one.current_blockers,
+    previous_report_sha256: one.current_report_sha256,
+  });
+  Object.assign(r.cases[2], {
+    observation: "ADDED",
+    previous: null,
+    previous_report_sha256: null,
+    previous_status: null,
+    previous_blockers: [],
+    blockers: [],
+  });
+  r.cases[1].previous_blockers = ["PROVENANCE"];
+  r.cases[1].current_blockers = ["PROVENANCE"];
+  choose(input, JSON.stringify({ ...r, added: [3], removed: [1] }));
+  const plan = await screen.findByRole("region", { name: "Shared evidence gaps" });
+  expect(plan).toHaveTextContent("Both reviews · Previous #3");
+  expect(plan).not.toHaveTextContent("Previous #1");
+  expect(
+    within(plan)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["#3", "#1"]);
+  fireEvent.change(screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" }), {
+    target: { value: "a".repeat(64) },
+  });
+  expect(plan).not.toBeInTheDocument();
+});
+
+it("keeps source gaps beyond the three-item triage preview and labels synthetic scope", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.scope = "SYNTHETIC_REGRESSION_ONLY";
+  for (const row of r.cases) {
+    row.previous_blockers = ["SYNTHETIC"];
+    row.current_blockers = [
+      "SYNTHETIC",
+      "CHANGE_COUNT",
+      "INGRESS_PROFILE",
+      "WINDOW_DURATION",
+      "followup:ingress:TIME_BOUNDARY",
+    ];
+  }
+  choose(input, JSON.stringify(r));
+  const plan = await screen.findByRole("region", { name: "Shared evidence gaps" });
+  expect(plan).toHaveTextContent("Synthetic only");
+  expect(plan).toHaveTextContent("Follow-up · Ingress");
+  expect(plan).toHaveTextContent("Window boundary uncertain");
+  expect(plan).not.toHaveTextContent("Change count uncertain");
+  choose(input, JSON.stringify(report()));
+  expect(plan).not.toBeInTheDocument();
+  await screen.findByText("525 ms");
+  expect(screen.queryByRole("region", { name: "Shared evidence gaps" })).toBeNull();
+});
+
 function decode(data: unknown) {
   return decodeHistory(new TextEncoder().encode(JSON.stringify(data)));
 }
