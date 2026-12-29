@@ -248,7 +248,9 @@ function checkHistory(
 // Authenticate both statements before opening any observation files. Each pin describes
 // one historical export, not a general-purpose key ring or evidence import permission.
 export type Cohort = { assessor: KeyObject; dataset: string; identities: Set<string> };
-export function openTrust(pin: string, read: Read, cohort?: Cohort) {
+// Unlabelled reviews use the same dataset and identity fences, but have no truth signer.
+export type ReviewGroup = { assessor: null; dataset: string; identities: Set<string> };
+export function openTrust(pin: string, read: Read, cohort?: Cohort | ReviewGroup) {
   const raw = bytes(read, "trust.json", 8192);
   requireMatch(hash(pin) === digest(raw), "TRUST_PIN");
   const trust = fields(decode(raw), [
@@ -303,10 +305,11 @@ export function openTrust(pin: string, read: Read, cohort?: Cohort) {
   }
   if (cohort) {
     requireMatch(dataset === cohort.dataset, "DATASET");
-    requireMatch(
-      !cohort.assessor.equals(collector) && !cohort.assessor.equals(historian),
-      "ASSESSOR",
-    );
+    if (cohort.assessor !== null)
+      requireMatch(
+        !cohort.assessor.equals(collector) && !cohort.assessor.equals(historian),
+        "ASSESSOR",
+      );
     for (const run of runs) {
       for (const key of ["run_sha256", "evidence_sha256"]) {
         const id = `${key}:${hash(run[key])}`;

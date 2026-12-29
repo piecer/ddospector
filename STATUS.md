@@ -2,15 +2,15 @@
 
 ## 현재 기준 — 2026-12-29
 
-**S02 NO-GO · W2 HOLD.** 다음 작업은 [중단 당시 승인·차감·회수 기록](docs/S02_ACCEPTANCE_PLAN.md#w2-allowance)을
-확인하는 것이다. 실행·보정 잔여량은 미확인이다. [원본 R01 자료 색인](docs/S02_ACCEPTANCE_PLAN.md#original-inputs)은
-별도 절차이며, 색인 성공이나 로컬 회귀 시험 통과로 W2를 재개하거나 S03에 진입하지 않는다.
+**과거 S02 원본 복구는 종료했다.** 누락된 자료를 다시 찾거나 현재 결과로 소급 작성하지 않는다.
+이후 개발은 현재 소스와 새 검증 기록을 기준으로 한다. [과거 판정과 한도](docs/S02_ACCEPTANCE_PLAN.md#current-baseline)는
+미확인으로 남긴다. **S02 NO-GO · W2 HOLD**는 독립적인 오프라인 진단 개발을 막지 않는다.
 
 PR #13 병합본 `53ea37d`의 [워커](docs/PHASE1_WORKER.md#error-contracts-by-mode)는 결과가 불명확한
 COMMIT과 정상적인 소유권 거절을 구별한다. 조정자 시험은 실제 장애·복구의 통합 검증이 아니다.
 [오프라인 방어 진단](docs/DEFENSE_DIAGNOSIS.md)은 최초·변경 직후·후속 관측을 대조한다.
-CLI에서 [수집 기록과 변경 원장](docs/OBSERVATION_PROVENANCE.md)을 대조하고
-[독립 정답과의 차이](docs/DIAGNOSIS_ACCURACY.md)를 집계할 수 있다. 합성 자료로 실제 장비의 방어 효과를 판정하지 않는다.
+CLI에서 [서명된 조치 여러 건을 한 번에 검토](docs/DEFENSE_DIAGNOSIS.md#batch-review)할 수 있다.
+재이탈·추가 검토·근거 부족·반복 복귀를 구분한다. [독립 정답과의 대조](docs/DIAGNOSIS_ACCURACY.md)는 별도다.
 
 ## 워커 변경 후 원본 갱신 — 2026-12-28
 
@@ -31,7 +31,7 @@ CLI에서 [수집 기록과 변경 원장](docs/OBSERVATION_PROVENANCE.md)을 �
 - 병합 후 [CI](https://github.com/piecer/ddospector/actions/runs/52193018572)는 8개 작업 모두 성공했다.
   이미지 부재로 CI가 실행하지 않은 Runs 249건은 같은 커밋의 로컬 통과 목록과 대조했다.
   비공개 기록 `s02-acceptance-review-5wyndHfv`의 `ci-local-result.json`과 `acceptance.csv` 참조.
-- [원본 자료 확인](docs/S02_ACCEPTANCE_PLAN.md#original-inputs)이 다음 순서다. 로컬 검토는
+- 당시 다음 순서는 [원본 자료 확인](docs/S02_ACCEPTANCE_PLAN.md#original-inputs)이었다. 로컬 검토는
   보류된 장애 시험이나 원본 R01 심사가 아니다. [자동 워커의 D1·D2 차이](docs/S02_CONTRACT_ALIGNMENT.md#worker-entry-decisions),
   독립 통합 검토와 승인된 활성 환경 검증도 남아 있다. 감독형 지정 실행은 그대로 유지한다.
 
@@ -461,7 +461,7 @@ OFFLINE 등록에서 LIVE는 항상 거절한다. 기존 LIVE·AI 연결 및 모
 
 ## 다음
 
-1. [W2 재개 조건](docs/S02_ACCEPTANCE_PLAN.md#w2-allowance): 당시 승인·시도별 차감 및 회수 원본을 확보해 잔여 한도를 산정한다. 차단 해소·별도 실행 권한·독립 계약 검토 전에는 재개하지 않는다.
+1. 오프라인 조치 검토에서 원본·정책·보고서 지문과 담당자의 검토 결과를 연결한다. 과거 캠페인의 원본 복구를 선행 조건으로 두지 않는다.
 2. [S02 미충족 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward): 전체 수용에는 같은 최종 소스의 통합 검증과 별도 승인된 운영 전제가 필요하다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 3. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 

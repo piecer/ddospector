@@ -3,7 +3,7 @@ import { append, createProject, type TrialEntry, type Project, type Scenario } f
 import { origin, summary, type Metric } from "./projectSummary";
 
 type Trial = ReturnType<typeof summary>["results"][number];
-const rule = {
+export const rule = {
   availability: { action: "CHECK_SERVICE", evidence: ["service"] },
   latency: { action: "TRACE_LATENCY", evidence: ["service"] },
   match: { action: "CHECK_CAPTURE", evidence: ["ingress", "egress"] },
@@ -12,7 +12,7 @@ const rule = {
   memory: { action: "REVIEW_MEMORY", evidence: ["resources"] },
 } as const;
 // Export the same review instructions in both locales. No imported text is executed.
-const guidance = {
+export const guidance = {
   CHECK_SERVICE: [
     "Check failed probe timestamps against application errors and policy logs. Retest with the same probe schedule.",
     "측정 실패 시각을 앱 오류·정책 로그와 대조하고 같은 점검 주기로 다시 확인하세요.",
@@ -59,7 +59,7 @@ const guidance = {
   ],
 } as const;
 const ordered = Object.keys(rule) as Metric[];
-function target(k: Metric, s: Scenario) {
+export function target(k: Metric, s: Scenario) {
   if (k === "match") return { min: s.range.minimum * 100, max: s.range.maximum * 100, unit: "bp" };
   const l = s.limits;
   if (!l) throw Error("Missing observation limits");

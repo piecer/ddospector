@@ -158,7 +158,34 @@ function fixture(offset = 0, policyName = "Local") {
     write("trust.json", JSON.stringify(trust));
     return hash(read("trust.json"));
   }
-  return { collection, trials, trust, ledger, seal };
+  function stage(folderName: string) {
+    const pin = seal();
+    const folder = join(dir, folderName);
+    mkdirSync(folder, { recursive: true });
+    const names = [
+      "policy.json",
+      "change.json",
+      "trust.json",
+      "collection.json",
+      "ledger.json",
+      "collection.sig",
+      "ledger.sig",
+      "ledger.clock.json",
+    ];
+    for (const phase of phases)
+      for (const suffix of [
+        "ingress.pcap",
+        "egress.pcap",
+        "resources.csv",
+        "service.csv",
+        "events.csv",
+        "clock.json",
+      ])
+        names.push(`${phase}.${suffix}`);
+    for (const name of names) copyFileSync(join(dir, name), join(folder, name));
+    return pin;
+  }
+  return { collection, trials, trust, ledger, seal, stage };
 }
 
 it("binds the two independently signed statements to the expected runs and raw observations", () => {
@@ -498,6 +525,272 @@ it("never upgrades a known sample file even in a re-signed mixture", () => {
   f.trials[2].sources.egress.sha256 = hash(read("followup.egress.pcap"));
   withheld(f.seal(), "followup:egress:CATALOG_SAMPLE");
 });
+// The review queue has no labels, accuracy benchmark or imported diagnosis reports.
+const batch = "--review-batch";
+function manifest(trust_sha256: string[], dataset = "OBSERVATION") {
+  const raw = JSON.stringify({ kind: "offline_review_batch_v1", dataset, trust_sha256 });
+  write("review.json", raw);
+  return hash(raw);
+}
+
+it("reviews signed changes without labels and binds the exact standalone report", () => {
+  const f = fixture();
+  const trust = f.stage("case-001");
+  const single = run(mode, trust);
+  expect(single.status).toBe(0);
+  const pin = manifest([trust]);
+  const result = run(batch, pin);
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    kind: "offline_review_queue_v1",
+    scope: "OBSERVATIONS_ONLY",
+    dataset: "OBSERVATION",
+    batch_sha256: pin,
+    status: "REPEATED_RETURN",
+    incomplete: false,
+    defense_verdict: null,
+    counts: { total: 1, repeated_return: 1, recurrence: 0, review: 0, inconclusive: 0 },
+    review_order: [1],
+    cases: [
+      {
+        number: 1,
+        trust_sha256: trust,
+        policy_sha256: f.trust.policy_sha256,
+        report_sha256: hash(single.stdout),
+        status: "REPEATED_RETURN",
+        change: {
+          metric: "latency",
+          values: [650, 300, 290],
+          unit: "ms",
+          result: "REPEATED_RETURN",
+        },
+        next_action: "MONITOR",
+        blockers: [],
+        findings: [
+          {
+            phase: "before",
+            metric: "latency",
+            value: 650,
+            action: "TRACE_LATENCY",
+            target: { max: 500, unit: "ms" },
+            sources: { service: hash(read("before.service.csv")) },
+          },
+        ],
+      },
+    ],
+  });
+  for (const text of [target.device_sha256, f.trust.collector_spki, "CHG-72", "Local", dir])
+    expect(result.stdout).not.toContain(text);
+  expect(run(batch, pin).stdout).toBe(result.stdout);
+});
+
+it("orders recurring service failures before side effects, holds and repeated returns", () => {
+  const restored = fixture().stage("case-001");
+  const loss = fixture(1);
+  loss.trials[1].sources.events.missed = 1;
+  const held = loss.stage("case-002");
+  const cpu = fixture(2, "Other");
+  write("followup.resources.csv", "timestamp_ms,cpu_pct,memory_pct\n142005,94,52");
+  cpu.trials[2].sources.resources.sha256 = hash(read("followup.resources.csv"));
+  const worse = cpu.stage("case-003");
+  const latency = fixture(3);
+  write("followup.service.csv", "timestamp_ms,ok,latency_ms\n143004,1,525");
+  latency.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+  const again = latency.stage("case-004");
+  const pin = manifest([restored, held, worse, again]);
+  const result = run(batch, pin);
+  expect(result.status, result.stderr).toBe(1);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    status: "RECURRENCE",
+    incomplete: true,
+    counts: { total: 4, repeated_return: 1, recurrence: 1, review: 1, inconclusive: 1 },
+    review_order: [4, 3, 2, 1],
+  });
+  expect(report.cases[1]).toMatchObject({
+    number: 2,
+    status: "INCONCLUSIVE",
+    issues: [],
+    change: { result: null },
+    blockers: ["PROVENANCE", "after:events:LOSS"],
+    next_action: "COLLECT_EVIDENCE",
+  });
+  expect(report.cases[2]).toMatchObject({
+    number: 3,
+    status: "REVIEW",
+    change: { result: "REPEATED_RETURN" },
+    policy_sha256: cpu.trust.policy_sha256,
+    worsened: ["cpu"],
+    next_action: "REVIEW_TREND",
+  });
+  expect(report.cases[3]).toMatchObject({
+    number: 4,
+    status: "RECURRENCE",
+    change: { result: "RECURRENCE" },
+    next_action: "REVIEW_RECURRENCE",
+  });
+  expect(report.cases[3].findings[1]).toMatchObject({
+    phase: "followup",
+    value: 525,
+    priority: "HIGH",
+    action: "TRACE_LATENCY",
+    sources: { service: latency.trials[2].sources.service.sha256 },
+  });
+  expect(run(batch, manifest([restored, held])).status).toBe(3);
+  expect(run(batch, manifest([restored, held, worse])).status).toBe(1);
+});
+
+function batchError(pin: string, reason?: string) {
+  const result = run(batch, pin);
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).not.toContain(dir);
+  if (reason) expect(result.stderr).toBe(`Provenance rejected: ${reason}.\n`);
+}
+
+it("rejects batch reuse of an earlier raw source even under independent run identities", () => {
+  const a = fixture();
+  const first = a.stage("case-001");
+  const b = fixture(1);
+  write("after.service.csv", read("case-001/after.service.csv"));
+  b.trials[1].sources.service.sha256 = a.trials[1].sources.service.sha256;
+  const second = b.stage("case-002");
+  expect(run(mode, second).status).toBe(3);
+  batchError(manifest([first, second]), "REUSED_OBSERVATION");
+});
+
+it("checks batch pins, exact schema and case count before opening a case", () => {
+  const pin = hash("missing");
+  batchError(manifest([pin, pin]), "DUPLICATE_CASE");
+  batchError(manifest([]), "COHORT_SIZE");
+  batchError(manifest(Array(17).fill(pin)), "COHORT_SIZE");
+  batchError(manifest([pin, "../case-001"]), "SCHEMA");
+  const good = manifest([pin]);
+  write("review.json", Buffer.concat([read("review.json"), Buffer.from("\n")]));
+  batchError(good, "BATCH_PIN");
+  const extra = JSON.stringify({ ...JSON.parse(read("review.json").toString()), path: "case-001" });
+  write("review.json", extra);
+  batchError(hash(extra), "SCHEMA");
+  const duplicate = extra.replace('"path":"case-001"', '"dataset":"OBSERVATION"');
+  write("review.json", duplicate);
+  batchError(hash(duplicate));
+  const oversized = Buffer.alloc(2049, 32);
+  write("review.json", oversized);
+  batchError(hash(oversized));
+});
+
+it("never emits a partial queue for a late invalid signature, case link or duplicate Run", () => {
+  const a = fixture();
+  const first = a.stage("case-001");
+  const b = fixture(1);
+  const second = b.stage("case-002");
+  const pin = manifest([first, second]);
+  expect(run(batch, pin).status).toBe(0);
+  batchError(manifest([second, first]), "TRUST_PIN");
+  manifest([first, second]);
+  const folder = join(dir, "case-002");
+  const saved = join(dir, "real-second");
+  renameSync(folder, saved);
+  try {
+    symlinkSync(saved, folder, "dir");
+    batchError(pin);
+  } finally {
+    unlinkSync(folder);
+    renameSync(saved, folder);
+  }
+  write("case-002/collection.sig", Buffer.alloc(64));
+  batchError(pin, "SIGNATURE");
+  b.trials[1].run_sha256 = b.trust.runs[1].run_sha256 = a.trials[0].run_sha256;
+  b.trials[1].clock_proof_sha256 = calibration("after", b.trials[1].run_sha256, 0);
+  batchError(manifest([first, b.stage("case-002")]), "REUSED_RUN");
+});
+
+it("keeps a signed synthetic batch separate and never grants it recovery credit", () => {
+  const f = fixture();
+  f.collection.dataset = f.trust.dataset = "SYNTHETIC";
+  const first = f.stage("case-001");
+  batchError(manifest([first]), "DATASET");
+  const pin = manifest([first], "SYNTHETIC");
+  batchError(pin, "DATASET");
+  const demo = run("--review-synthetic", pin);
+  expect(demo.status, demo.stderr).toBe(3);
+  expect(JSON.parse(demo.stdout)).toMatchObject({
+    dataset: "SYNTHETIC",
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    incomplete: true,
+    status: "INCONCLUSIVE",
+    counts: { inconclusive: 1, repeated_return: 0 },
+    cases: [{ change: { result: null }, blockers: ["PROVENANCE", "SYNTHETIC"] }],
+  });
+  const mixed = manifest([first, fixture(1).stage("case-002")], "SYNTHETIC");
+  expect(run("--review-synthetic", mixed)).toMatchObject({ status: 2, stdout: "" });
+});
+
+it("explains an in-band deterioration with the affected phase and evidence", () => {
+  const f = fixture();
+  write("followup.resources.csv", "timestamp_ms,cpu_pct,memory_pct\n140005,45,52");
+  const source = hash(read("followup.resources.csv"));
+  f.trials[2].sources.resources.sha256 = source;
+  const result = run(batch, manifest([f.stage("case-001")]));
+  expect(result.status).toBe(1);
+  const item = JSON.parse(result.stdout).cases[0];
+  expect(item.status).toBe("REVIEW");
+  expect(item.deteriorations).toEqual([
+    {
+      phase: "followup",
+      metric: "cpu",
+      from: 4200,
+      to: 4500,
+      target: { min: 0, max: 8500, unit: "bp" },
+      previous_sources: { resources: f.trials[1].sources.resources.sha256 },
+      sources: { resources: source },
+      action: "REVIEW_CPU",
+    },
+  ]);
+});
+
+it("puts current service impact first within the same review category, then keeps input order", () => {
+  const slow = fixture();
+  write("followup.resources.csv", "timestamp_ms,cpu_pct,memory_pct\n140005,91,52");
+  slow.trials[2].sources.resources.sha256 = hash(read("followup.resources.csv"));
+  const pins = [slow.stage("case-001")];
+  for (const offset of [1, 2]) {
+    const issue = fixture(offset);
+    for (const t of issue.trials.slice(1)) {
+      const name = `${t.phase}.service.csv`;
+      write(name, `timestamp_ms,ok,latency_ms\n${t.window[0] + 4},1,600`);
+      t.sources.service.sha256 = hash(read(name));
+    }
+    pins.push(issue.stage(`case-00${offset + 1}`));
+  }
+  const result = run(batch, manifest(pins));
+  expect(result.status).toBe(1);
+  const report = JSON.parse(result.stdout);
+  expect(report.counts.review).toBe(3);
+  expect(report.review_order).toEqual([2, 3, 1]);
+  expect(report.cases.map((c: { number: number }) => c.number)).toEqual([1, 2, 3]);
+  expect(report.cases[0].deteriorations[0]).toMatchObject({
+    previous_sources: { resources: slow.trials[1].sources.resources.sha256 },
+    target: { min: 0, max: 8500, unit: "bp" },
+  });
+});
+
+it("withholds a changed sample cadence despite complete attestations", () => {
+  const f = fixture();
+  write("followup.service.csv", "timestamp_ms,ok,latency_ms\n140006,1,290");
+  f.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+  const result = run(batch, manifest([f.stage("case-001")]));
+  expect(result.status).toBe(3);
+  expect(JSON.parse(result.stdout).cases[0]).toMatchObject({
+    status: "INCONCLUSIVE",
+    blockers: ["SAMPLE_TIMES"],
+    change: { result: null },
+    provenance_status: "ATTESTATIONS_MATCHED",
+    deteriorations: [],
+  });
+});
+
 // Labels are explicit test expectations, not an oracle derived from the diagnostic output.
 const assessor = generateKeyPairSync("ed25519");
 const expected = {
@@ -525,30 +818,7 @@ function benchmark(synthetic = false, offset = 0, policyName = "Local") {
   const truth = { kind: "diagnosis_truth_v1", dataset, cases: [sample] };
   // Freeze the enrollment outside the sample folders. Never use an input-supplied path.
   function seal(key = assessor, folderName = "case-001") {
-    sample.trust_sha256 = f.seal();
-    const folder = join(dir, folderName);
-    mkdirSync(folder, { recursive: true });
-    const names = [
-      "policy.json",
-      "change.json",
-      "trust.json",
-      "collection.json",
-      "ledger.json",
-      "collection.sig",
-      "ledger.sig",
-      "ledger.clock.json",
-    ];
-    for (const phase of phases)
-      for (const suffix of [
-        "ingress.pcap",
-        "egress.pcap",
-        "resources.csv",
-        "service.csv",
-        "events.csv",
-        "clock.json",
-      ])
-        names.push(`${phase}.${suffix}`);
-    for (const name of names) copyFileSync(join(dir, name), join(folder, name));
+    sample.trust_sha256 = f.stage(folderName);
     return enroll(key);
   }
   function enroll(key = assessor) {
