@@ -13,7 +13,8 @@
   overflow-wrap: anywhere;
   word-break: keep-all;
 }
-.review-tools {
+.review-tools,
+.review-pin {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
@@ -22,6 +23,27 @@
 .review-tools .button,
 .review-history time {
   white-space: normal;
+}
+.review-pin {
+  align-items: center;
+}
+.review-pin textarea {
+  min-height: 0;
+  font-family: monospace;
+  word-break: break-all;
+}
+.review-pin textarea[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.review-check {
+  color: var(--muted);
+  font-size: 14px;
+}
+.review-check[data-state="match"] strong {
+  color: var(--accent);
+}
+.review-check:is([data-state="invalid"], [data-state="mismatch"]) strong {
+  color: var(--danger);
 }
 .review-times {
   display: flex;
@@ -128,8 +150,12 @@
   display: none;
 }
 @media (max-width: 640px) {
-  .review-tools {
+  .review-tools,
+  .review-pin {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .review-pin textarea {
+    min-height: 6.5em;
   }
   .review-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
