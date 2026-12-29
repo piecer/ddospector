@@ -20,6 +20,7 @@ import {
 import "./capture.css";
 import { ProjectDesk } from "./ProjectDesk";
 import { Diagnosis } from "./Diagnosis.tsx";
+import { ReviewHistory } from "./ReviewHistory";
 import { diagnoseEntry } from "./diagnosis";
 import type { Settings } from "./project";
 
@@ -126,6 +127,7 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [projectBusy, setProjectBusy] = useState(false);
+  const [viewHistory, setViewHistory] = useState(false);
   const [projectActions, setProjectActions] = useState<HTMLDivElement | null>(null);
   const inputSource = useRef<HTMLSelectElement>(null);
   const active = useRef<AbortController | null>(null);
@@ -133,7 +135,9 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
   const range = { minimum: Number(low), maximum: Number(high) };
   const ready = /^\d{1,3}$/.test(low) && /^\d{1,3}$/.test(high) && validRange(range);
   const oversize = source === "files" && sides.find((s) => (files[s]?.size ?? 0) > captureLimit);
-  const title = t("Compare PCAP files", "PCAP 비교 시험");
+  const title = viewHistory
+    ? t("Review history", "검토 이력")
+    : t("Compare PCAP files", "PCAP 비교 시험");
   const label = (side: Side) =>
     side === "ingress" ? t("Ingress PCAP", "유입 PCAP") : t("Egress PCAP", "유출 PCAP");
   const sourceNames = {
@@ -271,23 +275,44 @@ export function CaptureTrial({ samples = loadSample }: { samples?: typeof loadSa
   }
 
   return (
-    <main className="capture-trial">
+    <main className="capture-trial" data-history={viewHistory || undefined}>
       <PageHeader
         eyebrow="DDoSpector / OFFLINE"
         title={title}
-        description={localServer ? t(
-          "PCAP and CSV files stay in this browser. Project summaries are sent only when you choose server save.",
-          "PCAP·CSV 원본은 브라우저에 남습니다. 서버 저장을 선택할 때만 프로젝트 요약을 전송합니다.",
-        ) : t(
-          "Compare two captures locally. Save projects in this browser or to a file. No upload or device connection.",
-          "두 지점의 캡처를 비교하고 시험 프로젝트를 브라우저나 파일에 저장합니다. 업로드나 장비 접속은 없습니다.",
-        )}
+        description={
+          viewHistory
+            ? t(
+                "Compare follow-ups in a CLI report. Files stay in this tab and are not saved to projects.",
+                "CLI 보고서에서 두 후속 관측을 대조합니다. 이 탭에서만 열며 프로젝트에 저장하지 않습니다.",
+              )
+            : localServer
+              ? t(
+                  "PCAP and CSV files stay in this browser. Project summaries are sent only when you choose server save.",
+                  "PCAP·CSV 원본은 브라우저에 남습니다. 서버 저장을 선택할 때만 프로젝트 요약을 전송합니다.",
+                )
+              : t(
+                  "Compare two captures locally. Save projects in this browser or to a file. No upload or device connection.",
+                  "두 지점의 캡처를 비교하고 시험 프로젝트를 브라우저나 파일에 저장합니다. 업로드나 장비 접속은 없습니다.",
+                )
+        }
         actions={
-          <Button onClick={() => setLocale(locale === "en" ? "ko" : "en")}>
-            {t("한국어", "English")}
-          </Button>
+          <>
+            <Button
+              disabled={!viewHistory && (busy || projectBusy)}
+              aria-expanded={viewHistory}
+              onClick={() => setViewHistory(!viewHistory)}
+            >
+              {viewHistory
+                ? t("Back to comparison", "비교 화면으로")
+                : t("Review history", "검토 이력")}
+            </Button>
+            <Button onClick={() => setLocale(locale === "en" ? "ko" : "en")}>
+              {t("한국어", "English")}
+            </Button>
+          </>
         }
       />
+      {viewHistory && <ReviewHistory t={t} />}
       <ProjectDesk
         localServer={localServer}
         t={t}

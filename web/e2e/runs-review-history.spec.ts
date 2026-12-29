@@ -1,0 +1,205 @@
+import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { guidance } from "../src/pages/runs/diagnosis";
+
+// UI-only control for numeric formatting. Signed subprocess outputs are tested in diagnosisTrust.
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+function control() {
+  const row = {
+    previous: 2,
+    current: 1,
+    observation: "LATER_FOLLOWUP",
+    previous_status: "REPEATED_RETURN",
+    current_status: "RECURRENCE",
+    current_action: "REVIEW_RECURRENCE",
+    next_action: "REVIEW_RECURRENCE",
+    previous_report_sha256: hash("old"),
+    current_report_sha256: hash("new"),
+    change_sha256: hash("record"),
+    review: "UPDATED",
+    escalation: "NOT_CARRIED",
+    blockers: [],
+    previous_blockers: [],
+    current_blockers: [],
+    changes: [
+      {
+        metric: "latency",
+        action: "TRACE_LATENCY",
+        result: "RECURRENCE",
+        from: 290,
+        to: 525,
+        target: { min: 0, max: 500, unit: "ms" },
+        previous_fraction: null,
+        current_fraction: null,
+        previous_sources: { service: hash("a") },
+        current_sources: { service: hash("b") },
+      },
+      {
+        metric: "cpu",
+        action: "REVIEW_CPU",
+        result: "WORSENED",
+        from: 2000,
+        to: 3800,
+        target: { min: 0, max: 8500, unit: "bp" },
+        previous_fraction: null,
+        current_fraction: null,
+        previous_sources: { resources: hash("aa") },
+        current_sources: { resources: hash("bb") },
+      },
+    ],
+  };
+  return JSON.stringify({
+    kind: "offline_review_history_v1",
+    scope: "OBSERVATIONS_ONLY",
+    status: "ALERT",
+    incomplete: true,
+    previous_as_of_ms: 160000,
+    current_as_of_ms: 180000,
+    previous_sha256: hash("a1"),
+    current_sha256: hash("b1"),
+    reviewer_changed: true,
+    pending: [2],
+    added: [],
+    escalated: [],
+    removed: [3],
+    removed_alerts: [3],
+    removed_escalations: [3],
+    attention: [1, 2],
+    guidance,
+    defense_verdict: null,
+    cases: [
+      row,
+      {
+        ...row,
+        previous: 1,
+        current: 2,
+        observation: "INCOMPARABLE",
+        changes: [],
+        previous_report_sha256: hash("old2"),
+        current_report_sha256: hash("new2"),
+        change_sha256: hash("record2"),
+        current_status: "INCONCLUSIVE",
+        current_action: "COLLECT_EVIDENCE",
+        next_action: "COLLECT_EVIDENCE",
+        review: "PENDING",
+        escalation: "NONE",
+        blockers: ["CURRENT_HELD"],
+        current_blockers: ["PROVENANCE", "after:events:LOSS"],
+      },
+    ],
+  });
+}
+
+for (const portable of [false, true]) {
+  test(`review history stays local and prints all cases (${portable ? "file" : "web"})`, async ({
+    page,
+    context,
+  }) => {
+    const errors: string[] = [],
+      network: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.name));
+    let url = "/capture-trial?lang=ko";
+    if (portable) {
+      const file = test.info().outputPath("ui.html");
+      execFileSync(process.execPath, ["build-capture.mjs", file]);
+      await context.setOffline(true);
+      url = pathToFileURL(file).href + "?lang=ko";
+    }
+    await page.goto(url);
+    const toggle = page.getByRole("button", { name: "검토 이력" });
+    await expect(toggle).toBeVisible();
+    await page.getByLabel("최소 (%)", { exact: true }).fill("92");
+    const before = await page.evaluate(() => [
+      JSON.stringify(localStorage),
+      JSON.stringify(sessionStorage),
+    ]);
+    page.on("request", (r) => {
+      if (
+        /^https?:/.test(r.url()) &&
+        (portable || r.method() !== "GET" || r.url().includes("/api/"))
+      )
+        network.push(r.method());
+    });
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    const raw = control();
+    const choose = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "CLI 이력 JSON 열기" }).click();
+    await (
+      await choose
+    ).setFiles({
+      name: "do-not-print.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(raw),
+    });
+    const panel = page.getByRole("region", { name: "이력 비교" });
+    await expect(panel).toContainText("누락된 상위 검토 요청: #3");
+    await expect(panel).toContainText("상위 검토 요청 미이월");
+    await expect(panel).toContainText("조치 직후 · 장비 이벤트 · 누락 발생");
+    await expect(panel).toContainText("525 ms");
+    await expect(panel).toContainText("38.00%");
+    await expect(panel).toContainText(hash(raw));
+    await expect(page.getByRole("button", { name: "비교 실행" })).toHaveCount(0);
+    for (const [width, height] of [
+      [1280, 820],
+      [780, 380],
+      [360, 760],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+        .toBe(true);
+    }
+    const filter = page.getByLabel("사례 필터");
+    const upload = page.getByRole("button", { name: "다른 보고서 선택" });
+    await expect(upload).toBeVisible();
+    await filter.selectOption("pending");
+    await expect(panel.getByText("525 ms")).toBeHidden();
+    await expect(panel.getByText("사례 #2", { exact: true })).toBeVisible();
+    await page.emulateMedia({ media: "print" });
+    await expect(panel.getByText("525 ms")).toBeVisible();
+    await expect(panel.getByText(`JSON SHA-256: ${hash(raw)}`, { exact: true })).toBeVisible();
+    await expect(panel.getByText("사례 #2", { exact: true })).toBeVisible();
+    await expect(upload).toBeHidden();
+    await expect(filter).toBeHidden();
+    await page.emulateMedia({ media: "screen" });
+    await page.getByRole("button", { name: "English" }).click();
+    await expect(page.getByLabel("Show cases")).toHaveValue("pending");
+    await expect(page.getByText("Case #2", { exact: true })).toBeVisible();
+    // A contradictory case hidden by the filter must invalidate the whole export, even for print.
+    const inconsistent = JSON.parse(raw);
+    inconsistent.cases[0].changes = [];
+    await page.getByLabel("CLI history JSON").setInputFiles({
+      name: "missing-recurrence.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(inconsistent)),
+    });
+    await expect(page.getByRole("alert")).toContainText("Cannot read this history");
+    await page.emulateMedia({ media: "print" });
+    await expect(page.locator(".review-report")).toHaveCount(0);
+    await expect(page.getByText("525 ms")).toHaveCount(0);
+    await page.emulateMedia({ media: "screen" });
+    await page.getByLabel("CLI history JSON").setInputFiles({
+      name: "restored.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(raw),
+    });
+    await expect(page.getByText("525 ms")).toBeVisible();
+    const replace = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Choose another report" }).click();
+    await (
+      await replace
+    ).setFiles({ name: "bad.json", mimeType: "application/json", buffer: Buffer.from("{}") });
+    await expect(page.getByRole("alert")).toContainText("Cannot read this history");
+    await expect(page.getByRole("region", { name: "History comparison" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Back to comparison" }).click();
+    await expect(page.getByLabel("Minimum (%)", { exact: true })).toHaveValue("92");
+    expect(
+      await page.evaluate(() => [JSON.stringify(localStorage), JSON.stringify(sessionStorage)]),
+    ).toEqual(before);
+    expect(errors).toEqual([]);
+    expect(network).toEqual([]);
+  });
+}

@@ -17,14 +17,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { defaults } from "./pages/runs/telemetry";
+import { decodeHistory } from "./pages/runs/reviewFile";
 
 const dir = mkdtempSync(join(tmpdir(), "diagnosis-trust-"));
 const cli = join(dir, "diagnose.mjs");
 const read = (file: string) => readFileSync(join(dir, file));
 const write = (file: string, value: string | Buffer) => writeFileSync(join(dir, file), value);
 const hash = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
-const run = (...args: string[]) =>
-  spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
+const run = (...args: string[]) => {
+  const result = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
+  // Every emitted history, including partial and held ones, must round-trip through the viewer.
+  if (args[0].startsWith("--compare-reviews") && result.stdout) {
+    expect(decodeHistory(new TextEncoder().encode(result.stdout))).toEqual(JSON.parse(result.stdout));
+  }
+  return result;
+};
 const collector = generateKeyPairSync("ed25519");
 const historian = generateKeyPairSync("ed25519");
 const spki = (key: KeyObject) => key.export({ format: "der", type: "spki" }).toString("base64");

@@ -4,7 +4,7 @@ import type { Metric } from "./projectSummary";
 type Report = ReturnType<typeof diagnose>;
 type Review = Report["trials"][number];
 type T = (en: string, ko: string) => string;
-const names: Record<Metric, [string, string]> = {
+export const names: Record<Metric, [string, string]> = {
   match: ["PCAP match", "PCAP 일치율"],
   detection: ["First detection offset", "첫 탐지 시차"],
   availability: ["Probe success", "점검 성공률"],
@@ -12,7 +12,7 @@ const names: Record<Metric, [string, string]> = {
   cpu: ["Peak CPU", "CPU 최대"],
   memory: ["Peak memory", "메모리 최대"],
 };
-const labels: Record<string, [string, string]> = {
+export const labels: Record<string, [string, string]> = {
   REPEATED_RETURN: ["Back in range twice", "두 차례 기준 복귀"],
   RECURRENCE: ["Breach recurred", "재이탈"],
   STABLE: ["No breach or worsening", "기준 유지 · 악화 없음"],
@@ -54,7 +54,7 @@ const labels: Record<string, [string, string]> = {
     "같은 구간에 차단 이벤트와 서비스 이상이 있습니다. 오탐으로 단정하지 말고 영향받은 요청부터 대조하세요.",
   ],
 };
-function goal(f: Pick<Review["findings"][number], "metric" | "target">) {
+export function goal(f: Pick<Review["findings"][number], "metric" | "target">) {
   const { min, max, unit } = f.target;
   if (unit === "ms") return `≤ ${max} ms`;
   if (f.metric === "match") return `${min / 100}–${max / 100}%`;

@@ -1,0 +1,203 @@
+/* Keep the current comparison and project mounted, but never mix them with this report. */
+.capture-trial[data-history] > :not(.review-history, .page-header) {
+  display: none;
+}
+.review-history,
+.review-report,
+.review-case,
+.review-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.review-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.review-tools .button,
+.review-history time {
+  white-space: normal;
+}
+.review-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+.review-line,
+.review-change h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+.review-report .badge {
+  font-size: 12px;
+}
+.review-report .review-line h2 {
+  font-size: 21px;
+}
+.review-report .review-line h3 {
+  font-size: 18px;
+}
+.review-summary,
+.review-measures,
+.review-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.review-summary > div,
+.review-reasons,
+.review-change {
+  border-radius: 8px;
+  background: var(--panel-raised);
+  padding: 14px;
+}
+.review-summary dd {
+  font-size: 24px;
+  margin-top: 4px;
+}
+.review-summary > div:nth-child(2) dd {
+  color: var(--danger);
+}
+.review-summary > div:nth-child(3) dd {
+  color: var(--warning);
+}
+.review-reasons {
+  border-left: 3px solid var(--warning);
+}
+.review-reasons[data-alert="true"] {
+  border-color: var(--danger);
+}
+.review-reasons p {
+  margin-top: 4px;
+}
+.review-reasons code {
+  color: var(--muted);
+}
+.review-case {
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+  gap: 10px;
+}
+.review-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+}
+.review-change {
+  border-top: 3px solid var(--danger);
+  gap: 12px;
+  grid-template-rows: auto auto 1fr auto;
+}
+.review-change[data-result="BACK_IN_RANGE"] {
+  border-color: var(--accent);
+}
+.review-change[data-result="WORSENED"] {
+  border-color: var(--warning);
+}
+.review-change h4 {
+  font-size: 16px;
+  justify-content: space-between;
+}
+.review-measures {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.review-measures dd {
+  font-size: 18px;
+  margin-top: 4px;
+}
+.review-measures small {
+  display: block;
+  color: var(--muted);
+}
+.review-digests dl {
+  display: grid;
+  gap: 6px;
+}
+.review-digests dd {
+  word-break: break-all;
+}
+.review-filtered,
+.review-print {
+  display: none;
+}
+@media (max-width: 640px) {
+  .review-tools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .review-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .review-summary > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 10px;
+  }
+  .review-summary dd {
+    margin: 0;
+    font-size: 20px;
+  }
+  .review-measures {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .review-measures div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .review-measures dd {
+    text-align: right;
+    margin: 0;
+  }
+}
+@media print {
+  .review-print {
+    display: block;
+    word-break: break-all;
+  }
+  .capture-trial[data-history] > .review-history,
+  .review-history
+    :is(.review-report, .review-filtered, .review-case, .review-metrics, .review-change) {
+    display: block;
+    padding: 0;
+    border: none;
+  }
+  .capture-trial[data-history] > :not(.review-history),
+  .review-history :is(.review-tools, .review-screen, .review-digests) {
+    display: none;
+  }
+  .capture-trial[data-history] .review-history,
+  .capture-trial[data-history] .review-history * {
+    background: white;
+    color: #111;
+  }
+  .review-case {
+    margin-top: 14px;
+  }
+  .review-report :is(.review-line, h4) {
+    break-after: avoid;
+  }
+  .review-report :is(.review-change, .review-summary, .review-reasons p) {
+    break-inside: avoid;
+  }
+  .review-report .review-change {
+    margin-block: 10px;
+    border-top: 1px solid #777;
+    padding-top: 6px;
+  }
+  .review-summary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .review-measures {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
