@@ -264,6 +264,67 @@ for (const portable of [false, true]) {
     await page.getByRole("button", { name: "Clear receipt" }).click();
     await expect(page.getByText("Receipt not compared")).toBeVisible();
     await expect(page.getByText("File SHA-256 matches")).toBeVisible();
+    // Independent display control: three cases, two phases, different review numbers.
+    const grouped = JSON.parse(raw);
+    const held = grouped.cases[1];
+    grouped.cases = [1, 2, 3].map((current) => ({
+      ...held,
+      current,
+      previous: 4 - current,
+      change_sha256: hash(`record-${current}`),
+      current_report_sha256: hash(`current-${current}`),
+      previous_report_sha256: hash(`previous-${current}`),
+      review: current === 2 ? "UPDATED" : "PENDING",
+      current_blockers: [
+        "after:events:LOSS",
+        "after:events:EXCLUDED",
+        ...(current < 3 ? ["before:service:MISSING"] : []),
+      ],
+    }));
+    Object.assign(grouped, {
+      attention: [3, 1, 2],
+      pending: [1, 3],
+      status: "INCONCLUSIVE",
+      removed: [],
+      removed_alerts: [],
+      removed_escalations: [],
+    });
+    await page.getByLabel("CLI history JSON").setInputFiles({
+      name: "gaps.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(grouped)),
+    });
+    await expect(page.getByText("File SHA-256 mismatch")).toBeVisible();
+    const gaps = page.getByRole("region", { name: "Shared evidence gaps" });
+    await expect(gaps).toHaveCount(0);
+    await page.getByRole("button", { name: "Clear fingerprint" }).click();
+    await expect(gaps.getByRole("heading", { level: 4 })).toHaveCount(2);
+    await expect(gaps.getByRole("heading", { name: "Baseline · Service 2 cases" })).toBeVisible();
+    await expect(
+      gaps.getByRole("heading", { name: "After change · Events 3 cases" }),
+    ).toBeVisible();
+    await page.getByLabel("Show cases").selectOption("pending");
+    await expect(gaps.getByRole("heading", { level: 4 })).toHaveCount(1);
+    await expect(gaps.getByRole("heading", { level: 4 })).toHaveAccessibleName(
+      "After change · Events 2 cases",
+    );
+    await expect(gaps.getByRole("button")).toHaveText(["#3", "#1"]);
+    await gaps.getByRole("button").first().click();
+    await expect(page.getByRole("article", { name: "Current case #3" })).toBeFocused();
+    await page.getByRole("button", { name: "한국어" }).click();
+    const korean = page.getByRole("region", { name: "공통 자료 보완" });
+    await expect(korean).toContainText("조치 직후 · 장비 이벤트");
+    await page.getByLabel("사례 필터").selectOption("alert");
+    await expect(korean).toHaveCount(0);
+    await page.emulateMedia({ media: "print" });
+    await expect(korean.getByRole("heading", { level: 4 })).toHaveCount(2);
+    await expect(
+      korean.getByRole("heading", { name: "조치 직후 · 장비 이벤트 3개 사례" }),
+    ).toBeVisible();
+    await expect(korean.getByRole("heading", { name: "최초 · 서비스 2개 사례" })).toBeVisible();
+    await expect(korean.getByRole("button")).toHaveCount(0);
+    await page.emulateMedia({ media: "screen" });
+    await page.getByRole("button", { name: "English" }).click();
     const replace = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Choose another report" }).click();
     await (
