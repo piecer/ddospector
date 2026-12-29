@@ -278,7 +278,7 @@ node "$work/diagnose.mjs" --project < ddospector-project.json
 전용 디렉터리 아래 `previous/`와 `current/`에 [담당자 검토](#review-record)용 사본을 하나씩 둔다.
 각각 `review.json`, `signoff.json`, `decisions.json`, `decisions.sig`와 `case-001`부터 최대 16건의
 원본·증빙이 필요하다. 완료된 읽기 전용 사본만 사용한다. 두 폴더·사례 폴더와 입력 파일은 링크가 아니어야 한다.
-프로그램은 저장된 결과 JSON을 입력으로 쓰지 않고 **두 묶음을 각각 처음부터 재검증**한다.
+프로그램은 저장된 결과 JSON을 판정 근거로 쓰지 않고 **두 묶음을 각각 처음부터 재검증**한다.
 
 ```sh
 # 각 사본의 review.json과 signoff.json 지문을 이 순서로 별도 신뢰 경로에서 받는다.
@@ -334,6 +334,34 @@ node "$work/diagnose.mjs" --project < ddospector-project.json
 경고와 미확인이 섞이면 종료 1이면서 `incomplete: true`다. 두 사본 사이의 미제출 이력이나 외부 메모 내용은
 판정하지 않는다. `defense_verdict`는 항상 `null`이다.
 
+<a id="verify-history"></a>
+### 전달받은 이력 보고서를 원본에서 다시 확인하기
+
+`--verify-history`는 [두 이력 비교](#review-history)와 같은 네 지문을 받는다. 신뢰할 수 있는 전용 폴더의
+`previous/`, `current/` 옆에 받은 파일을 `history.json`으로 둔다. 링크가 아닌 일반 파일이어야 한다
+(1바이트 이상 512 KiB 이하). 원본을 편집하지 말고 모든 복사가 끝난 뒤 읽기 전용으로 실행한다.
+네 지문은 보고서가 아닌 별도 신뢰 경로에서 확인한다. `CLI`는 보고서 생성에 쓴 버전의 절대 경로다.
+
+```sh
+# 순서: 이전 review.json, 이전 signoff.json, 현재 review.json, 현재 signoff.json의 SHA-256.
+(cd "${HISTORY_DIR:?}" && node "${CLI:?}" --verify-history \
+  "${OLD_LIST:?}" "${OLD_SIGNOFF:?}" "${NEW_LIST:?}" "${NEW_SIGNOFF:?}")
+```
+
+합성 묶음 두 개는 `--verify-history-synthetic`을 사용한다. 기존 `--compare-reviews` 계열은 폴더에
+`history.json`이 있어도 읽지 않는다. 새 명령은 양쪽의 서명·원본·검토 기록을 확인해 비교 결과를 다시 만들고
+받은 파일과 **UTF-8 출력 전체를 바이트 단위로** 대조한다. 받은 파일은 파싱하지 않는다. 키 순서, 공백,
+BOM, 마지막 LF 하나까지 일치해야 한다. 출력 대상을 입력 파일로 지정하면 셸이 먼저 파일을 비울 수 있다.
+
+- 일치하면 전체 사례 대신 `offline_review_history_check_v1` JSON 한 건을 출력한다. `byte_match: true`,
+  `history_sha256`과 `history_bytes`는 전달받은 파일에 해당한다. `previous_sha256`·`current_sha256`은
+  각각 재생성한 담당자 검토 결과의 지문이다. `scope`, `status`, `incomplete`, `defense_verdict: null`도 유지한다.
+- 종료 0은 `NO_NEW_ALERTS`, 1은 `ALERT`, 3은 `INCONCLUSIVE`다. **경고나 판단 보류가 있어도 일치할 수 있다.**
+  합성 결과는 실측으로 취급하지 않는다. 이 확인 결과 자체는 서명된 증빙이나 방어 성공 판정이 아니다.
+- 불일치(`HISTORY_MISMATCH`), 입력 누락, 원본·서명 검증 실패는 종료 2이며 확인 결과를 출력하지 않는다.
+  불일치는 변조를 단정하는 근거가 아니다. 버전, 전송 중 개행 변경, 두 사본과 지문 순서를 먼저 확인한다.
+  출력 실패도 종료 2이며 일부라도 기록된 출력은 폐기한다.
+
 <a id="history-viewer"></a>
 ### 브라우저에서 이력 결과 읽기
 
@@ -364,7 +392,8 @@ JSON 안의 `previous_sha256`, `current_sha256`이나 개별 조치의 지문을
 
 파일과 입력값은 현재 탭에서만 사용하고 전송하거나 프로젝트에 저장하지 않는다. 브라우저는 CLI 출력 자체의 진위나 원본 서명을
 확인하지 않는다. 파일 지문은 같은 바이트인지 대조하는 용도다. 신뢰할 수 있는 입력과 별도로 확인한 지문으로
-CLI를 다시 실행해야 원본을 검증할 수 있다. 합성 자료는 실측이 아니며 검토 완료도 방어 성공 판정이 아니다.
+[CLI 원본 재검증](#verify-history)을 실행한다. 화면에는 확인 결과가 아니라 이력 보고서 `history.json`을 연다.
+합성 자료는 실측이 아니며 검토 완료도 방어 성공 판정이 아니다.
 
 ## 진단 정확도 대조
 

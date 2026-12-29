@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { defaults } from "./pages/runs/telemetry";
-import { decodeHistory } from "./pages/runs/reviewFile";
+import { decodeHistory, historyLimit } from "./pages/runs/reviewFile";
 
 const dir = mkdtempSync(join(tmpdir(), "diagnosis-trust-"));
 const cli = join(dir, "diagnose.mjs");
@@ -28,7 +28,9 @@ const run = (...args: string[]) => {
   const result = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8" });
   // Every emitted history, including partial and held ones, must round-trip through the viewer.
   if (args[0].startsWith("--compare-reviews") && result.stdout) {
-    expect(decodeHistory(new TextEncoder().encode(result.stdout))).toEqual(JSON.parse(result.stdout));
+    expect(decodeHistory(new TextEncoder().encode(result.stdout))).toEqual(
+      JSON.parse(result.stdout),
+    );
   }
   return result;
 };
@@ -1512,6 +1514,158 @@ it("flags a cross-review worsening even when a prior breach was still out of ban
       current_fraction: { numerator: 7, denominator: 10 },
     },
   ]);
+});
+
+const verifyHistory = "--verify-history";
+
+// The delivered file is never evidence. Build both snapshots independently before delivery.
+function deliverHistory(variant: "quiet" | "alert" | "held" | "synthetic" = "quiet") {
+  const synthetic = variant === "synthetic";
+  const before = fixture();
+  if (synthetic) before.trust.dataset = before.collection.dataset = "SYNTHETIC";
+  const old = archiveReview("previous", [before.stage("case-001")], undefined, synthetic);
+  const later = variant === "alert" ? laterTrial(525, 94) : before;
+  const now = archiveReview(
+    "current",
+    [later.stage("case-001")],
+    variant === "held" || variant === "alert" ? (q) => q.entries.pop() : undefined,
+    synthetic,
+  );
+  const args = [...old.args, ...now.args];
+  const original = run(synthetic ? "--compare-reviews-synthetic" : historyMode, ...args);
+  expect(original.stderr).toBe("");
+  expect(original.stdout.endsWith("\n")).toBe(true);
+  write("history.json", original.stdout);
+  return {
+    old,
+    now,
+    args,
+    original,
+    mode: synthetic ? "--verify-history-synthetic" : verifyHistory,
+  };
+}
+
+it.each([
+  ["quiet", 0, "NO_NEW_ALERTS", false],
+  ["alert", 1, "ALERT", true],
+  ["held", 3, "INCONCLUSIVE", true],
+  ["synthetic", 3, "INCONCLUSIVE", true],
+] as const)(
+  "verifies delivered history without changing the %s result",
+  (variant, code, status, incomplete) => {
+    const { old, now, args, original, mode } = deliverHistory(variant);
+    expect(original.status).toBe(code);
+    const result = run(mode, ...args);
+    expect(result.status, result.stderr).toBe(code);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({
+      kind: "offline_review_history_check_v1",
+      scope: variant === "synthetic" ? "SYNTHETIC_REGRESSION_ONLY" : "OBSERVATIONS_ONLY",
+      byte_match: true,
+      history_sha256: hash(original.stdout),
+      history_bytes: Buffer.byteLength(original.stdout),
+      previous_sha256: old.sha,
+      current_sha256: now.sha,
+      status,
+      incomplete,
+      defense_verdict: null,
+    });
+    expect(result.stdout.endsWith("\n")).toBe(true);
+    expect(run(mode, ...args).stdout).toBe(result.stdout);
+    expect(read("history.json")).toEqual(Buffer.from(original.stdout));
+  },
+);
+
+function rejectDelivery(args: string[], reason?: string) {
+  const result = run(...args);
+  expect(result).toMatchObject({ status: 2, stdout: "" });
+  expect(result.stderr).not.toContain(dir);
+  expect(result.stderr).not.toContain("private-field");
+  if (reason) expect(result.stderr).toBe(`Provenance rejected: ${reason}.\n`);
+  else expect(result.stderr).toBe("Invalid or missing diagnostic review input.\n");
+}
+
+it("compares delivered history bytes without parsing or normalizing them", () => {
+  const { args, mode, original } = deliverHistory("alert");
+  const raw = original.stdout;
+  const variants = [
+    raw.slice(0, -1),
+    raw.slice(0, -1) + "\r\n",
+    "\ufeff" + raw,
+    JSON.stringify(JSON.parse(raw), null, 2) + "\n",
+    raw.replace('"ALERT"', '"NO_NEW_ALERTS"'),
+    raw + "private-field",
+    Buffer.concat([Buffer.from(raw), Buffer.from([0xff])]),
+    Buffer.alloc(historyLimit),
+  ];
+  for (const value of variants) {
+    write("history.json", value);
+    rejectDelivery([mode, ...args], "HISTORY_MISMATCH");
+  }
+  // The existing command never consults a stale verification target.
+  expect(run(historyMode, ...args).stdout).toBe(raw);
+});
+
+it("only accepts a bounded regular history.json at the bundle root", () => {
+  const { args, mode } = deliverHistory();
+  const file = join(dir, "history.json");
+  renameSync(file, join(dir, "delivered.json"));
+  rejectDelivery([mode, ...args]);
+  symlinkSync("delivered.json", file);
+  try {
+    rejectDelivery([mode, ...args]);
+  } finally {
+    unlinkSync(file);
+  }
+  write("history.json", Buffer.alloc(historyLimit + 1));
+  rejectDelivery([mode, ...args]);
+  write("history.json", "");
+  rejectDelivery([mode, ...args]);
+});
+
+it("rechecks both signers and the archived sources even when the delivered history is unchanged", () => {
+  const { args, mode } = deliverHistory("alert");
+  for (const side of ["previous", "current"]) {
+    for (const file of ["decisions.sig", "case-001/collection.sig", "case-001/ledger.sig"]) {
+      const path = `${side}/${file}`;
+      const valid = read(path);
+      write(path, Buffer.alloc(64));
+      rejectDelivery([mode, ...args], "SIGNATURE");
+      write(path, valid);
+    }
+    const path = `${side}/case-001/followup.service.csv`;
+    const valid = read(path);
+    write(path, valid.toString().replace(/,\d+$/, ",360"));
+    rejectDelivery([mode, ...args], "SOURCE_DIGEST");
+    write(path, valid);
+  }
+  expect(run(mode, ...args).status).toBe(1);
+});
+
+it("requires all four external pins and a matching dataset for history verification", () => {
+  const { args, mode } = deliverHistory();
+  rejectDelivery([mode, ...args.slice(1)]);
+  rejectDelivery([mode, ...args, "private-field"]);
+  for (let i = 0; i < args.length; i++) {
+    const pins = args.map((v, j) => (i === j ? hash("other") : v));
+    rejectDelivery([mode, ...pins], i % 2 === 0 ? "BATCH_PIN" : "SIGNOFF_PIN");
+  }
+  rejectDelivery(["--verify-history-synthetic", ...args], "DATASET");
+  rejectDelivery([mode, ...deliverHistory("synthetic").args], "DATASET");
+});
+
+it("does not accept another valid history just because its status matches", () => {
+  const { old, original, mode } = deliverHistory();
+  const next = archiveReview("current", [fixture().stage("case-001")], (q) => {
+    q.entries[0].reference_sha256 = hash("replacement-note");
+  });
+  const pins = [...old.args, ...next.args];
+  const newer = run(historyMode, ...pins);
+  expect(newer.status).toBe(0);
+  expect(newer.stdout).not.toBe(original.stdout);
+  rejectDelivery([mode, ...pins], "HISTORY_MISMATCH");
+  write("history.json", newer.stdout);
+  expect(run(mode, ...pins).status).toBe(0);
 });
 
 // Labels are explicit test expectations, not an oracle derived from the diagnostic output.

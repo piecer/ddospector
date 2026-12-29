@@ -12,10 +12,19 @@ import {
   type Scenario,
 } from "./pages/runs/project";
 import { diagnose } from "./pages/runs/diagnosis";
+import { historyLimit } from "./pages/runs/reviewFile";
 import { changeLimit, changeRecord, changeTime, verifyChange } from "./pages/runs/changeRecord";
 import { canonical, parseJSON } from "./pages/scenarios/json";
 import { sha256 } from "./lib/sha256";
-import { openTrust, TrustError, type Cohort, type Read, type ReviewGroup } from "./diagnosisTrust";
+import {
+  digest,
+  openTrust,
+  requireMatch,
+  TrustError,
+  type Cohort,
+  type Read,
+  type ReviewGroup,
+} from "./diagnosisTrust";
 import { score } from "./diagnosisAccuracy";
 import { reviewBatch } from "./diagnosisBatch";
 import { checkReview } from "./diagnosisReview";
@@ -189,17 +198,45 @@ function caseReader(prefix = "") {
   };
 }
 const signedCase = caseReader();
+const renderReport = (report: unknown) => canonical(report) + "\n";
+
+// Never parse the delivered report as input to a decision. Only the signed snapshots
+// select the cases and establish their findings, even when the file already looks valid.
+function checkDelivery(result: ReturnType<typeof compareReviews>) {
+  const delivered = input("history.json", historyLimit);
+  if (!delivered?.byteLength) throw Error();
+  const { report, exit } = result;
+  requireMatch(Buffer.from(renderReport(report)).equals(delivered), "HISTORY_MISMATCH");
+  return {
+    report: {
+      kind: "offline_review_history_check_v1",
+      scope: report.scope,
+      byte_match: true,
+      history_bytes: delivered.byteLength,
+      history_sha256: digest(delivered),
+      previous_sha256: report.previous_sha256,
+      current_sha256: report.current_sha256,
+      status: report.status,
+      incomplete: report.incomplete,
+      defense_verdict: null,
+    },
+    exit,
+  };
+}
+
 async function evaluate(args: string[]) {
   const [mode, reference, when, metric] = args;
-  if (mode === "--compare-reviews" || mode === "--compare-reviews-synthetic") {
+  const verifyHistory = mode === "--verify-history" || mode === "--verify-history-synthetic";
+  if (verifyHistory || mode === "--compare-reviews" || mode === "--compare-reviews-synthetic") {
     if (args.length !== 5) throw Error();
-    const dataset = mode === "--compare-reviews" ? "OBSERVATION" : "SYNTHETIC";
+    const dataset = mode.endsWith("-synthetic") ? "SYNTHETIC" : "OBSERVATION";
     const snapshot = async (side: "previous" | "current", offset: number) => {
       if (!lstatSync(side).isDirectory()) throw Error();
       const read: Read = (name, limit, optional) => input(`${side}/${name}`, limit, optional);
       return historySnapshot(read, args[offset], args[offset + 1], dataset, caseReader(side + "/"));
     };
-    return compareReviews(await snapshot("previous", 1), await snapshot("current", 3));
+    const result = compareReviews(await snapshot("previous", 1), await snapshot("current", 3));
+    return verifyHistory ? checkDelivery(result) : result;
   }
   if (mode === "--check-review" || mode === "--check-review-synthetic") {
     if (args.length !== 3) throw Error();
@@ -258,7 +295,9 @@ async function evaluate(args: string[]) {
   return { report, exit };
 }
 const checking =
-  process.argv[2]?.startsWith("--check-review") || process.argv[2]?.startsWith("--compare-reviews");
+  process.argv[2]?.startsWith("--check-review") ||
+  process.argv[2]?.startsWith("--compare-reviews") ||
+  process.argv[2]?.startsWith("--verify-history");
 let failure =
   process.argv[2]?.startsWith("--review-") || checking
     ? "Invalid or missing diagnostic review input."
@@ -269,7 +308,7 @@ let failure =
         : "Invalid input or change binding: --project, --pair, --confirm, --record-change REF EPOCH_MS METRIC, or --verify-change.";
 try {
   const { report, exit } = await evaluate(process.argv.slice(2));
-  const output = canonical(report) + "\n";
+  const output = renderReport(report);
   failure = "Cannot write diagnostic report. Discard any partial output.";
   await writeReport(output);
   process.exitCode = exit;
