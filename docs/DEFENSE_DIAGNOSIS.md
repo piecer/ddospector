@@ -267,6 +267,71 @@ node "$work/diagnose.mjs" --project < ddospector-project.json
 - 종료 3: 위에 해당하지 않지만 미검토 또는 판단 보류가 있다. 합성 모드는 결코 0이 아니다.
 - 종료 0: 모든 사례를 검토했고 모두 반복 복귀했으며 상위 검토 요청이 없다. 운영 승인이나 인과관계의 증명이 아니다.
 
+<a id="review-history"></a>
+## 두 검토 이력 비교
+
+`--compare-reviews`는 **같은 조치**를 다시 검토할 때 사용한다. 예를 들어 지연 기준이 500ms이고
+최초 650ms, 조치 직후 300ms였다고 하자. 이전 후속 관측이 290ms, 새 후속 관측이 525ms라면
+지연은 재발이다. 그동안 기준 안에 있던 CPU가 새로 상한을 넘었다면 같은 사례의 새 이탈로 따로 기록한다.
+두 보고서가 각각 반복 복귀여도 후속 CPU가 20%에서 38%로 늘었다면 악화로 알린다.
+
+전용 디렉터리 아래 `previous/`와 `current/`에 [담당자 검토](#review-record)용 사본을 하나씩 둔다.
+각각 `review.json`, `signoff.json`, `decisions.json`, `decisions.sig`와 `case-001`부터 최대 16건의
+원본·증빙이 필요하다. 완료된 읽기 전용 사본만 사용한다. 두 폴더·사례 폴더와 입력 파일은 링크가 아니어야 한다.
+프로그램은 저장된 결과 JSON을 입력으로 쓰지 않고 **두 묶음을 각각 처음부터 재검증**한다.
+
+```sh
+# 각 사본의 review.json과 signoff.json 지문을 이 순서로 별도 신뢰 경로에서 받는다.
+(cd "${HISTORY_DIR:?}" && node "${CLI:?}" --compare-reviews \
+  "${OLD_LIST:?}" "${OLD_SIGNOFF:?}" "${NEW_LIST:?}" "${NEW_SIGNOFF:?}")
+```
+
+합성 사본 두 개는 같은 인자 순서로 `--compare-reviews-synthetic`을 쓴다. 관측과 합성을 섞거나
+합성 자료로 실제 회복을 인정하지 않는다. `previous_sha256`, `current_sha256`은 각각 같은 버전의 CLI로
+`--check-review` 또는 `--check-review-synthetic`을 실행한 결과 전체의 지문이다(끝 LF 포함).
+
+### 같은 관측의 재검토와 새 관측 구별
+
+- 사례 번호나 조치 번호가 아니라 `change.json` 원문 지문으로 연결한다. 재정렬은 허용한다.
+  현재에만 있는 건은 `ADDED`, 이전에만 있는 건은 `removed`다. 어느 쪽도 회복이나 재발로 세지 않는다.
+- 단건 보고서 지문이 같으면 `UNCHANGED`다. 검토 내용만 달라져도 새 측정으로 세지 않는다.
+- 달라졌다면 두 단건 진단이 모두 비교 가능해야 한다. 장비·경로·수집 지점·분석 정책 원문·수집자 및
+  원장 키·기준 시계와 오차 한도·변경 전후 설정, 서명된 최초 및 직후 관측 내용, 후속 스냅샷 참조가
+  같아야 한다. 공통 최초·직후 원본에 대한 각 단건의 유입 프로필과 표본 일정 검사를 모두 적용한다.
+- 새 후속 관측은 시계 오차를 감안해도 이전 검토 기준 시각보다 늦게 시작해야 한다. 이전 묶음의
+  Run·증거 묶음 참조나 관측 원본을 새 후속 근거로 다시 쓸 수 없다. 두 후속 탐지 시차의 오차 범위가
+  겹치거나 닿아 방향을 구별할 수 없는 경우도 보류한다. 오차 없는 같은 값은 유지로 본다.
+- 조건이 맞는 `LATER_FOLLOWUP`에서만 `changes`를 계산한다. 앞서 이탈했다가 기준 안에 든 지표가
+  다시 이탈하면 `RECURRENCE`, 처음 이탈하면 `NEW_BREACH`, 기준 복귀는 `BACK_IN_RANGE`다.
+  기준 안팎 상태가 같아도 악화되면 `WORSENED`다. PCAP 일치율은 목표 범위를 벗어난 거리로 비교한다.
+  비율은 분자·분모도 출력한다. `from`과 `to`는 두 후속 값이며 `target`에 기준과 단위가 있다.
+  `previous_sources`와 `current_sources`는 대응하는 양쪽 원본 지문이다.
+- 조건이 다르면 `INCOMPARABLE`과 `blockers`를 남기고 `changes`를 비운다. 양쪽 단건 판정 및 보류 사유는
+  `previous_status`, `current_status`, `previous_blockers`, `current_blockers`에 남는다. 비교 보류가
+  현재의 독립적인 경고를 지우지 않는다. `current_action`은 현재 단건 권고, `next_action`은 이력 대조 권고다.
+
+### 검토자와 미처리 경고
+
+`current`의 기준 시각은 `previous`보다 늦어야 한다. 새 메모는 이전 기준 시각 뒤에 작성해야 한다.
+같은 메모 지문은 동일 조치·검토자 키·단건 보고서·검토 시각·조치 의견을 그대로 이월하는 경우만 허용한다.
+어느 사본의 입력이나 검토 결과도 다른 쪽의 검토 메모로 사용하지 않는다. `reviewer_changed`는 키 변경 여부다.
+미검토는 `PENDING`, 앞서 있던 검토가 없어진 건은 `REVIEW_MISSING`, 첫 확인은 `NEWLY_REVIEWED`,
+다시 확인한 건은 `UPDATED`, 그대로 이월한 건은 `UNCHANGED`다.
+
+`offline_review_history_v1`의 `attention`은 현재 검토 순서에서 확인이 필요한 사례 번호다.
+`added`, `pending`, `escalated`는 현재 번호, `removed`, `removed_alerts`, `removed_escalations`는 이전 번호다.
+상위 요청이 현재 사본에 없으면 `NOT_CARRIED`로 표시한다. 누락은 처리 완료를 뜻하지 않는다.
+
+| 종료 | 해석 |
+|---|---|
+| 2 | 지문·서명·순서·메모 결합·입출력 오류. 보고서를 사용하지 않는다. |
+| 1 | `ALERT`: 현재 경고, 이력에서 찾은 악화·재발·새 이탈, 상위 요청 또는 사라진 경고가 있다. |
+| 3 | `INCONCLUSIVE`: 경고는 없지만 추가·누락·미검토·판단 보류·비교 불가가 있다. |
+| 0 | `NO_NEW_ALERTS`: 위 조건이 없다. 원본이 같을 수도 있으므로 새 측정이나 방어 성공의 증명은 아니다. |
+
+경고와 미확인이 섞이면 종료 1이면서 `incomplete: true`다. 두 사본 사이의 미제출 이력이나 외부 메모 내용은
+판정하지 않는다. `defense_verdict`는 항상 `null`이다.
+
 ## 진단 정확도 대조
 
 `--score-diagnostics`는 별도 평가자가 서명한 정답을 기준으로 원본을 재분석한다. 정책·지표별 오탐과 미탐,

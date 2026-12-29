@@ -19,6 +19,7 @@ import { openTrust, TrustError, type Cohort, type Read, type ReviewGroup } from 
 import { score } from "./diagnosisAccuracy";
 import { reviewBatch } from "./diagnosisBatch";
 import { checkReview } from "./diagnosisReview";
+import { compareReviews, historySnapshot } from "./diagnosisHistory";
 
 // Only fixed leaf names under the caller's trusted, quiescent working directory.
 function input(name: string, limit: number, optional: boolean = false) {
@@ -177,16 +178,29 @@ function writeReport(text: string) {
   });
 }
 // Only the manifest index selects a directory. Never follow a caller-supplied case path.
-async function signedCase(number: number, pin: string, group: Cohort | ReviewGroup, root: Read) {
-  const folder = "case-" + String(number).padStart(3, "0");
-  if (!lstatSync(folder).isDirectory()) throw Error();
-  const read: Read = (leaf, limit, optional) => root(`${folder}/${leaf}`, limit, optional);
-  const result = await rawReview(true, openTrust(pin, read, group), read);
-  if (!("provenance" in result) || !result.provenance || !result.change) throw Error();
-  return { ...result, provenance: result.provenance, change: result.change };
+function caseReader(prefix = "") {
+  return async (number: number, pin: string, group: Cohort | ReviewGroup, root: Read) => {
+    const folder = "case-" + String(number).padStart(3, "0");
+    if (!lstatSync(prefix + folder).isDirectory()) throw Error();
+    const read: Read = (leaf, limit, optional) => root(`${folder}/${leaf}`, limit, optional);
+    const result = await rawReview(true, openTrust(pin, read, group), read);
+    if (!("provenance" in result) || !result.provenance || !result.change) throw Error();
+    return { ...result, provenance: result.provenance, change: result.change };
+  };
 }
+const signedCase = caseReader();
 async function evaluate(args: string[]) {
   const [mode, reference, when, metric] = args;
+  if (mode === "--compare-reviews" || mode === "--compare-reviews-synthetic") {
+    if (args.length !== 5) throw Error();
+    const dataset = mode === "--compare-reviews" ? "OBSERVATION" : "SYNTHETIC";
+    const snapshot = async (side: "previous" | "current", offset: number) => {
+      if (!lstatSync(side).isDirectory()) throw Error();
+      const read: Read = (name, limit, optional) => input(`${side}/${name}`, limit, optional);
+      return historySnapshot(read, args[offset], args[offset + 1], dataset, caseReader(side + "/"));
+    };
+    return compareReviews(await snapshot("previous", 1), await snapshot("current", 3));
+  }
   if (mode === "--check-review" || mode === "--check-review-synthetic") {
     if (args.length !== 3) throw Error();
     const dataset = mode === "--check-review" ? "OBSERVATION" : "SYNTHETIC";
@@ -243,7 +257,8 @@ async function evaluate(args: string[]) {
         : 1;
   return { report, exit };
 }
-const checking = process.argv[2]?.startsWith("--check-review");
+const checking =
+  process.argv[2]?.startsWith("--check-review") || process.argv[2]?.startsWith("--compare-reviews");
 let failure =
   process.argv[2]?.startsWith("--review-") || checking
     ? "Invalid or missing diagnostic review input."
