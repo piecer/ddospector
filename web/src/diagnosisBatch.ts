@@ -10,6 +10,7 @@ import {
   fields,
   hash,
   requireMatch,
+  type Cohort,
   type openTrust,
   type Read,
   type ReviewGroup,
@@ -20,7 +21,12 @@ type Signed = ReturnType<typeof diagnose> & {
   change: Awaited<ReturnType<typeof verifyChange>>;
   provenance: ReturnType<ReturnType<typeof openTrust>>;
 };
-type Replay = (number: number, pin: string, group: ReviewGroup) => Promise<Signed>;
+export type Replay = (
+  number: number,
+  pin: string,
+  group: Cohort | ReviewGroup,
+  read: Read,
+) => Promise<Signed>;
 const phases = ["before", "after", "followup"];
 const order = ["RECURRENCE", "REVIEW", "INCONCLUSIVE", "REPEATED_RETURN"];
 
@@ -104,7 +110,7 @@ export async function reviewBatch(
   const cases: ReturnType<typeof summarize>[] = [];
   // Replay one case at a time. Release the raw data before reading the next one.
   for (const [index, trust] of pins.entries()) {
-    const report = await replay(index + 1, trust, group);
+    const report = await replay(index + 1, trust, group, read);
     // Within one case the original judge already withholds comparisons on reuse.
     const files = report.trials.flatMap((row) => Object.values(row.evidence));
     for (const file of files)

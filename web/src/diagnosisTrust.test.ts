@@ -791,6 +791,268 @@ it("withholds a changed sample cadence despite complete attestations", () => {
   });
 });
 
+// The reviewer signs an acknowledgement, never a replacement diagnosis.
+const reviewer = generateKeyPairSync("ed25519");
+const checkReview = "--check-review";
+function reviewedQueue(pins: string[], synthetic = false) {
+  const dataset = synthetic ? "SYNTHETIC" : "OBSERVATION";
+  const list = manifest(pins, dataset);
+  const original = run(synthetic ? "--review-synthetic" : batch, list);
+  const queue = JSON.parse(original.stdout);
+  const entries = pins.map((_, i) => ({
+    number: i + 1,
+    report_sha256: queue.cases[i].report_sha256 as string,
+    action: queue.cases[i].next_action as string,
+    reference_sha256: hash(`independent-review-note-${i}`),
+    reviewed_at_ms: 160000 + i,
+  }));
+  const decisions = {
+    kind: "offline_review_decisions_v1",
+    dataset,
+    queue_sha256: hash(original.stdout),
+    entries,
+  };
+  function seal(key = reviewer, asOf = 170000) {
+    const decisions_sha256 = receipt("decisions", decisions, key.privateKey);
+    const raw = JSON.stringify({
+      kind: "offline_review_signoff_v1",
+      dataset,
+      reviewer_spki: spki(key.publicKey),
+      as_of_ms: asOf,
+      decisions_sha256,
+    });
+    write("signoff.json", raw);
+    return hash(raw);
+  }
+  return { list, queue, decisions, entries, seal };
+}
+
+it("links a signed review to the re-evaluated queue and individual reports", () => {
+  const first = fixture().stage("case-001");
+  const second = fixture(1).stage("case-002");
+  const f = reviewedQueue([first, second]);
+  const pin = f.seal();
+  const result = run(checkReview, f.list, pin);
+  expect(result.status, result.stderr).toBe(0);
+  const review = JSON.parse(result.stdout);
+  expect(review).toMatchObject({
+    kind: "offline_review_record_v1",
+    signoff_sha256: pin,
+    decisions_sha256: hash(read("decisions.json")),
+    reviewer_sha256: hash(Buffer.from(spki(reviewer.publicKey), "base64")),
+    queue_sha256: f.decisions.queue_sha256,
+    reviewed: 2,
+    pending: [],
+    complete: true,
+    as_of_ms: 170000,
+    entries: f.entries,
+    defense_verdict: null,
+  });
+  expect(review.queue).toEqual(f.queue);
+  expect(result.stdout).not.toContain(spki(reviewer.publicKey));
+  expect(result.stdout).not.toContain("CHG-72");
+  expect(run(checkReview, f.list, pin).stdout).toBe(result.stdout);
+});
+
+it("keeps unreviewed cases in diagnostic order and refuses to close on an empty list", () => {
+  const f = reviewedQueue([fixture().stage("case-001"), fixture(1).stage("case-002")]);
+  f.entries.splice(0, 1);
+  const result = run(checkReview, f.list, f.seal());
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    reviewed: 1,
+    pending: [1],
+    complete: false,
+    entries: [{ number: 2 }],
+    queue: { status: "REPEATED_RETURN", incomplete: false },
+  });
+  f.entries.pop();
+  const empty = run(checkReview, f.list, f.seal());
+  expect(empty.status).toBe(3);
+  expect(JSON.parse(empty.stdout)).toMatchObject({ reviewed: 0, pending: [1, 2], complete: false });
+});
+
+it("keeps recurrence and uncertainty open despite signed acknowledgement", () => {
+  const good = fixture().stage("case-001");
+  const loss = fixture(1);
+  loss.trials[1].sources.service.missed = 1;
+  const held = loss.stage("case-002");
+  const again = fixture(2);
+  write("followup.service.csv", "timestamp_ms,ok,latency_ms\n142004,1,525");
+  again.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+  const f = reviewedQueue([good, held, again.stage("case-003")]);
+  const complete = run(checkReview, f.list, f.seal());
+  expect(complete.status).toBe(1);
+  expect(JSON.parse(complete.stdout)).toMatchObject({
+    complete: true,
+    reviewed: 3,
+    pending: [],
+    queue: { status: "RECURRENCE", incomplete: true, review_order: [3, 2, 1] },
+  });
+  f.entries.splice(1);
+  const partial = run(checkReview, f.list, f.seal());
+  expect(partial.status).toBe(1);
+  expect(JSON.parse(partial.stdout)).toMatchObject({ complete: false, pending: [3, 2] });
+  const h = reviewedQueue([good, held]);
+  const both = run(checkReview, h.list, h.seal());
+  expect(both.status).toBe(3);
+  expect(JSON.parse(both.stdout).queue.cases[1].change.result).toBeNull();
+});
+
+it("allows escalation but never a manual success, including after a measured recovery", () => {
+  const f = reviewedQueue([fixture().stage("case-001")]);
+  f.entries[0].action = "ESCALATE";
+  const result = run(checkReview, f.list, f.seal());
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    complete: true,
+    escalated: [1],
+    queue: { status: "REPEATED_RETURN", defense_verdict: null },
+    entries: [{ number: 1, action: "ESCALATE" }],
+  });
+  f.entries[0].action = "APPROVE";
+  expect(run(checkReview, f.list, f.seal())).toMatchObject({ status: 2, stdout: "" });
+});
+
+function rejectReview(list: string, pin: string, reason?: string) {
+  const result = run(checkReview, list, pin);
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).not.toContain(dir);
+  if (reason) expect(result.stderr).toBe(`Provenance rejected: ${reason}.\n`);
+}
+
+it("rejects decisions predating even the last case in the signed queue", () => {
+  const a = fixture().stage("case-001");
+  const b = fixture(2);
+  const last = b.ledger.coverage[1];
+  const f = reviewedQueue([a, b.stage("case-002")]);
+  f.entries.pop();
+  f.entries[0].reviewed_at_ms = last;
+  rejectReview(f.list, f.seal(), "REVIEW_TIME");
+  f.entries[0].reviewed_at_ms = last + 1;
+  expect(run(checkReview, f.list, f.seal(reviewer, last + 1)).status).toBe(3);
+  f.entries.pop();
+  rejectReview(f.list, f.seal(reviewer, last), "REVIEW_TIME");
+});
+
+it("checks review time against collection coverage with clock uncertainty", () => {
+  const a = fixture();
+  const last = a.trials[2];
+  last.clock_error_ms = 1;
+  last.clock_proof_sha256 = calibration("followup", last.run_sha256, 1);
+  last.sources.events.coverage[1] = 145000;
+  const f = reviewedQueue([a.stage("case-001")]);
+  f.entries[0].reviewed_at_ms = 145001;
+  rejectReview(f.list, f.seal(), "REVIEW_TIME");
+  f.entries[0].reviewed_at_ms++;
+  expect(run(checkReview, f.list, f.seal()).status).toBe(3);
+});
+
+it("checks decision signatures, queue bytes, signer separation and the actual raw files", () => {
+  const f = reviewedQueue([fixture().stage("case-001"), fixture(1).stage("case-002")]);
+  const pin = f.seal();
+  rejectReview(f.list, hash("wrong anchor"), "SIGNOFF_PIN");
+  rejectReview(hash("wrong list"), pin, "BATCH_PIN");
+  write("decisions.sig", Buffer.alloc(64));
+  rejectReview(f.list, pin, "SIGNATURE");
+  rejectReview(f.list, f.seal(collector), "ASSESSOR");
+  rejectReview(f.list, f.seal(historian), "ASSESSOR");
+  const queue = f.decisions.queue_sha256;
+  f.decisions.queue_sha256 = hash("different queue");
+  rejectReview(f.list, f.seal(), "QUEUE_PIN");
+  f.decisions.queue_sha256 = queue;
+  write("case-002/followup.resources.csv", "timestamp_ms,cpu_pct,memory_pct\n141005,91,50");
+  rejectReview(f.list, f.seal(), "SOURCE_DIGEST");
+});
+
+it("rejects duplicate cases and reused or self-referential review evidence", () => {
+  const f = reviewedQueue([fixture().stage("case-001"), fixture(1).stage("case-002")]);
+  const second = f.entries[1];
+  f.entries[1] = { ...f.entries[0] };
+  rejectReview(f.list, f.seal(), "DUPLICATE_CASE");
+  f.entries[1] = second;
+  for (const reference_sha256 of [
+    f.entries[0].reference_sha256,
+    f.entries[0].report_sha256,
+    f.list,
+    f.decisions.queue_sha256,
+    f.queue.cases[0].trust_sha256,
+    f.queue.cases[1].policy_sha256,
+    hash(read("case-001/after.service.csv")),
+  ]) {
+    second.reference_sha256 = reference_sha256;
+    rejectReview(f.list, f.seal(), "REVIEW_REFERENCE");
+  }
+});
+
+it("rejects a reassigned report, an incompatible action or a later-than-as-of decision", () => {
+  const f = reviewedQueue([fixture().stage("case-001"), fixture(1).stage("case-002")]);
+  const base = f.entries[1];
+  for (const [patch, reason] of [
+    [{ number: 0 }, "REVIEW_CASE"],
+    [{ number: true }, "REVIEW_CASE"],
+    [{ report_sha256: f.entries[0].report_sha256 }, "REVIEW_CASE"],
+    [{ action: "REVIEW_TREND" }, "REVIEW_ACTION"],
+    [{ reviewed_at_ms: 170001 }, "REVIEW_TIME"],
+    [{ status: "APPROVED" }, "SCHEMA"],
+  ] as const) {
+    Object.assign(f.entries, { 1: { ...base, ...patch } });
+    rejectReview(f.list, f.seal(), reason);
+  }
+});
+
+it("separates synthetic reviewer records and never upgrades a held diagnosis", () => {
+  const a = fixture();
+  a.trust.dataset = a.collection.dataset = "SYNTHETIC";
+  const f = reviewedQueue([a.stage("case-001")], true);
+  const pin = f.seal();
+  rejectReview(f.list, pin, "DATASET");
+  const result = run("--check-review-synthetic", f.list, pin);
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    complete: true,
+    queue: { scope: "SYNTHETIC_REGRESSION_ONLY", status: "INCONCLUSIVE" },
+    defense_verdict: null,
+  });
+  f.entries[0].action = "MONITOR";
+  expect(run("--check-review-synthetic", f.list, f.seal())).toMatchObject({
+    status: 2,
+    stdout: "",
+  });
+});
+
+it("refuses a clock proof or a signature recycled as an independent review note", () => {
+  const f = reviewedQueue([fixture().stage("case-001")]);
+  for (const name of ["before.clock.json", "ledger.clock.json", "ledger.sig", "collection.sig"]) {
+    f.entries[0].reference_sha256 = hash(read(`case-001/${name}`));
+    rejectReview(f.list, f.seal(), "REVIEW_REFERENCE");
+  }
+});
+
+it("rejects noncanonical review inputs without accepting a different or missing decision", () => {
+  const f = reviewedQueue([fixture().stage("case-001")]);
+  const pin = f.seal();
+  const signoff = read("signoff.json");
+  const duplicate = signoff.toString().replace("{", '{"dataset":"SYNTHETIC",');
+  write("signoff.json", duplicate);
+  rejectReview(f.list, hash(duplicate));
+  write("signoff.json", signoff);
+  const extra = Buffer.concat([read("decisions.json"), Buffer.from("\n")]);
+  write("decisions.json", extra);
+  write("decisions.sig", sign(null, extra, reviewer.privateKey));
+  rejectReview(f.list, pin, "RECEIPT_PIN");
+  const fresh = f.seal();
+  renameSync(join(dir, "decisions.json"), join(dir, "moved.json"));
+  symlinkSync("moved.json", join(dir, "decisions.json"));
+  try {
+    rejectReview(f.list, fresh);
+  } finally {
+    unlinkSync(join(dir, "decisions.json"));
+    renameSync(join(dir, "moved.json"), join(dir, "decisions.json"));
+  }
+});
+
 // Labels are explicit test expectations, not an oracle derived from the diagnostic output.
 const assessor = generateKeyPairSync("ed25519");
 const expected = {
