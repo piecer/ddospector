@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1051,6 +1052,459 @@ it("rejects noncanonical review inputs without accepting a different or missing 
     unlinkSync(join(dir, "decisions.json"));
     renameSync(join(dir, "moved.json"), join(dir, "decisions.json"));
   }
+});
+
+// Compare independent, immutable exports. Case numbers belong to one queue only.
+const historyMode = "--compare-reviews";
+function archiveReview(
+  side: "previous" | "current",
+  pins: string[],
+  edit?: (f: ReturnType<typeof reviewedQueue>) => void,
+  synthetic = false,
+) {
+  const f = reviewedQueue(pins, synthetic);
+  const at = side === "previous" ? 160000 : 180000;
+  for (const entry of f.entries) {
+    entry.reviewed_at_ms = at;
+    entry.reference_sha256 = hash(`${side}-note-${entry.number}`);
+  }
+  edit?.(f);
+  const pin = f.seal(reviewer, at);
+  const folder = join(dir, side);
+  mkdirSync(folder, { recursive: true });
+  for (const name of ["review.json", "signoff.json", "decisions.json", "decisions.sig"])
+    copyFileSync(join(dir, name), join(folder, name));
+  for (let i = 1; i <= pins.length; i++) {
+    const name = `case-${String(i).padStart(3, "0")}`;
+    cpSync(join(dir, name), join(folder, name), { recursive: true });
+  }
+  const replay = run(synthetic ? "--check-review-synthetic" : checkReview, f.list, pin);
+  expect(replay.status, replay.stderr).not.toBe(2);
+  return { args: [f.list, pin], sha: hash(replay.stdout), queue: f.queue };
+}
+
+it("matches review history by change rather than position and tracks pending acknowledgements", () => {
+  const a = fixture().stage("case-001");
+  const b = fixture(1).stage("case-002");
+  const old = archiveReview("previous", [a, b], (f) => f.entries.shift());
+  const now = archiveReview("current", [fixture(1).stage("case-001"), fixture().stage("case-002")]);
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    kind: "offline_review_history_v1",
+    scope: "OBSERVATIONS_ONLY",
+    previous_sha256: old.sha,
+    current_sha256: now.sha,
+    defense_verdict: null,
+    status: "NO_NEW_ALERTS",
+    cases: [
+      { previous: 2, current: 1, observation: "UNCHANGED", review: "UPDATED" },
+      { previous: 1, current: 2, observation: "UNCHANGED", review: "NEWLY_REVIEWED" },
+    ],
+    pending: [],
+    removed: [],
+  });
+  expect(run(historyMode, ...old.args, ...now.args).stdout).toBe(result.stdout);
+  expect(result.stdout).not.toContain("CHG-72");
+  expect(result.stdout).not.toContain(target.device_sha256);
+});
+
+// Keep the exact baseline and immediate reading, replace only the later observation.
+function laterTrial(latency = 525, cpu = 42, at = 165000) {
+  const f = fixture();
+  const last = f.trials[2];
+  const seconds = at / 1000;
+  for (const side of ["ingress", "egress"] as const) {
+    const file = read(`followup.${side}.pcap`);
+    for (let i = 24; i < file.length; i += 16 + file.readUInt32LE(i + 8))
+      file.writeUInt32LE(seconds, i);
+    write(`followup.${side}.pcap`, file);
+  }
+  write("followup.service.csv", `timestamp_ms,ok,latency_ms\n${at + 4},1,${latency}`);
+  write("followup.events.csv", `timestamp_ms,event\n${at + 3},DETECT`);
+  write("followup.resources.csv", `timestamp_ms,cpu_pct,memory_pct\n${at + 5},${cpu},52`);
+  for (const role of Object.keys(last.sources) as (keyof typeof points)[]) {
+    const suffix = ["ingress", "egress"].includes(role) ? "pcap" : "csv";
+    last.sources[role].sha256 = hash(read(`followup.${role}.${suffix}`));
+    last.sources[role].coverage = [at - 5, at + 14];
+  }
+  last.window = [at, at + 9];
+  last.run_sha256 = f.trust.runs[2].run_sha256 = hash("later-run");
+  last.evidence_sha256 = f.trust.runs[2].evidence_sha256 = hash("later-evidence");
+  last.clock_proof_sha256 = calibration("followup", last.run_sha256, 0, 200000);
+  f.ledger.coverage[1] = at + 100;
+  return f;
+}
+
+it("finds an independent recurrence and a new resource breach in a later review", () => {
+  const old = archiveReview("previous", [fixture().stage("case-001")]);
+  const later = laterTrial(525, 94);
+  const now = archiveReview("current", [later.stage("case-001")], (f) => f.entries.pop());
+  expect(now.queue.cases[0].status).toBe("RECURRENCE");
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status, result.stderr).toBe(1);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    status: "ALERT",
+    incomplete: true,
+    pending: [1],
+    cases: [
+      {
+        observation: "LATER_FOLLOWUP",
+        review: "REVIEW_MISSING",
+        previous_report_sha256: old.queue.cases[0].report_sha256,
+        current_report_sha256: now.queue.cases[0].report_sha256,
+        changes: [
+          {
+            metric: "latency",
+            result: "RECURRENCE",
+            from: 290,
+            to: 525,
+            target: { max: 500, unit: "ms" },
+            action: "TRACE_LATENCY",
+            previous_sources: { service: hash(read("previous/case-001/followup.service.csv")) },
+            current_sources: { service: later.trials[2].sources.service.sha256 },
+          },
+          {
+            metric: "cpu",
+            result: "NEW_BREACH",
+            from: 4200,
+            to: 9400,
+            target: { max: 8500, unit: "bp" },
+            action: "REVIEW_CPU",
+          },
+        ],
+      },
+    ],
+  });
+  expect(report.cases[0].changes).toHaveLength(2);
+  expect(result.stdout).not.toContain(target.path_sha256);
+});
+
+it.each(["device", "path", "point", "config", "clock", "policy", "before", "after", "snapshot"])(
+  "withholds review history on a different signed %s even when both records are valid",
+  (part) => {
+    const old = archiveReview("previous", [fixture().stage("case-001")]);
+    const f = laterTrial(280);
+    const other = hash(`different-${part}`);
+    if (part === "device" || part === "path") {
+      const field = part === "device" ? "device_sha256" : "path_sha256";
+      f.trust[field] = f.ledger[field] = other;
+      for (const t of f.trials) t[field] = other;
+    } else if (part === "point") {
+      f.trust.points.events = other;
+      for (const t of f.trials) t.sources.events.point_sha256 = other;
+    } else if (part === "config") {
+      f.ledger.applied_config_sha256 = other;
+      for (const t of f.trials.slice(1)) t.config_sha256 = other;
+    } else if (part === "clock") {
+      f.trust.max_clock_error_ms++;
+    } else if (part === "policy") {
+      write("policy.json", Buffer.concat([read("policy.json"), Buffer.from("\n")]));
+      f.trust.policy_sha256 = f.collection.policy_sha256 = hash(read("policy.json"));
+    } else if (part === "snapshot") {
+      f.trials[2].snapshot_sha256 = f.trust.runs[2].snapshot_sha256 = other;
+    } else {
+      const i = part === "before" ? 0 : 1;
+      f.trials[i].evidence_sha256 = f.trust.runs[i].evidence_sha256 = other;
+    }
+    const now = archiveReview("current", [f.stage("case-001")]);
+    expect(now.queue.status).toBe("REPEATED_RETURN");
+    const result = run(historyMode, ...old.args, ...now.args);
+    expect(result.status, result.stderr).toBe(3);
+    expect(JSON.parse(result.stdout).cases[0]).toMatchObject({
+      observation: "INCOMPARABLE",
+      blockers: ["BASIS_CHANGED"],
+      changes: [],
+    });
+  },
+);
+
+it.each(["run", "evidence", "prior-case", "time", "loss"])(
+  "withholds review history for %s without losing a current alert",
+  (part) => {
+    const base = fixture();
+    const old = archiveReview("previous", [base.stage("case-001"), fixture(1).stage("case-002")]);
+    const f = laterTrial(525, 42, part === "time" ? 140000 : 165000);
+    const last = f.trials[2];
+    if (part === "run" || part === "prior-case") {
+      const reused = part === "run" ? base.trials[2].run_sha256 : hash("run-5");
+      last.run_sha256 = f.trust.runs[2].run_sha256 = reused;
+      last.clock_proof_sha256 = calibration("followup", reused, 0, 200000);
+    }
+    if (part === "evidence")
+      last.evidence_sha256 = f.trust.runs[2].evidence_sha256 = base.trials[2].evidence_sha256;
+    if (part === "loss") last.sources.events.missed = 1;
+    const now = archiveReview("current", [f.stage("case-001")]);
+    const result = run(historyMode, ...old.args, ...now.args);
+    expect(result.status, result.stderr).toBe(part === "loss" ? 3 : 1);
+    const row = JSON.parse(result.stdout).cases[0];
+    expect(row.observation).toBe("INCOMPARABLE");
+    expect(row.changes).toEqual([]);
+    expect(row.blockers).toContain(
+      part === "time" ? "FOLLOWUP_TIME" : part === "loss" ? "CURRENT_HELD" : "REUSED_FOLLOWUP",
+    );
+    if (part !== "loss") expect(row.current_status).toBe("RECURRENCE");
+  },
+);
+
+it("flags a within-band history regression missed by two separate recovered series", () => {
+  const low = fixture();
+  write("followup.resources.csv", "timestamp_ms,cpu_pct,memory_pct\n140005,20,52");
+  low.trials[2].sources.resources.sha256 = hash(read("followup.resources.csv"));
+  const old = archiveReview("previous", [low.stage("case-001")]);
+  const now = archiveReview("current", [laterTrial(290, 38).stage("case-001")]);
+  expect(old.queue.status).toBe("REPEATED_RETURN");
+  expect(now.queue.status).toBe("REPEATED_RETURN");
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "ALERT",
+    attention: [1],
+    cases: [{ changes: [{ metric: "cpu", result: "WORSENED", from: 2000, to: 3800 }] }],
+  });
+});
+
+it("distinguishes a return from resolution when an earlier escalation disappears", () => {
+  const high = fixture();
+  write("followup.service.csv", "timestamp_ms,ok,latency_ms\n140004,1,570");
+  high.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+  const old = archiveReview("previous", [high.stage("case-001")], (f) => {
+    f.entries[0].action = "ESCALATE";
+  });
+  const now = archiveReview("current", [laterTrial(285).stage("case-001")]);
+  expect(now.queue.status).toBe("REPEATED_RETURN");
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "ALERT",
+    attention: [1],
+    cases: [
+      {
+        escalation: "NOT_CARRIED",
+        review: "UPDATED",
+        changes: [{ metric: "latency", result: "BACK_IN_RANGE", from: 570, to: 285 }],
+      },
+    ],
+  });
+});
+
+it("never infers a recovery from a removed case or counts a new one as a recurrence", () => {
+  const old = archiveReview("previous", [fixture().stage("case-001")], (f) => {
+    f.entries[0].action = "ESCALATE";
+  });
+  const now = archiveReview("current", [fixture(1).stage("case-001")]);
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    incomplete: true,
+    removed: [1],
+    removed_escalations: [1],
+    cases: [{ previous: null, observation: "ADDED", changes: [] }],
+  });
+});
+
+it("holds an added-only or replacement history, not an all-clear", () => {
+  const old = archiveReview("previous", [fixture().stage("case-001")]);
+  const now = archiveReview("current", [fixture().stage("case-001"), fixture(1).stage("case-002")]);
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "INCONCLUSIVE",
+    incomplete: true,
+    added: [2],
+    removed: [],
+    attention: [2],
+  });
+});
+
+it("rejects a backdated update and reuse of a note for a different report", () => {
+  const old = archiveReview("previous", [fixture().stage("case-001")]);
+  const first = archiveReview("current", [fixture().stage("case-001")], (f) => {
+    f.entries[0].reviewed_at_ms = 159999;
+  });
+  expect(run(historyMode, ...old.args, ...first.args)).toMatchObject({ status: 2, stdout: "" });
+  const second = archiveReview("current", [laterTrial(280).stage("case-001")], (f) => {
+    f.entries[0].reference_sha256 = hash("previous-note-1");
+  });
+  expect(run(historyMode, ...old.args, ...second.args)).toMatchObject({ status: 2, stdout: "" });
+});
+
+it("accepts only an exact carried note and rejects any mutation of its decision", () => {
+  const old = archiveReview("previous", [fixture().stage("case-001")]);
+  const current = (action: string) =>
+    archiveReview("current", [fixture().stage("case-001")], (f) => {
+      f.entries[0].reference_sha256 = hash("previous-note-1");
+      f.entries[0].reviewed_at_ms = 160000;
+      f.entries[0].action = action;
+    });
+  const exact = run(historyMode, ...old.args, ...current("MONITOR").args);
+  expect(exact.status).toBe(0);
+  expect(JSON.parse(exact.stdout).cases[0].review).toBe("UNCHANGED");
+  expect(run(historyMode, ...old.args, ...current("ESCALATE").args)).toMatchObject({
+    status: 2,
+    stdout: "",
+  });
+});
+
+it("replays both synthetic histories independently and does not turn a hold into success", () => {
+  const f = fixture();
+  f.trust.dataset = f.collection.dataset = "SYNTHETIC";
+  const stage = () => [f.stage("case-001")];
+  const old = archiveReview("previous", stage(), (q) => q.entries.pop(), true);
+  const now = archiveReview("current", stage(), undefined, true);
+  const args = [...old.args, ...now.args];
+  const mode = "--compare-reviews-synthetic";
+  const result = run(mode, ...args);
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "INCONCLUSIVE",
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    incomplete: true,
+    cases: [{ observation: "UNCHANGED", review: "NEWLY_REVIEWED", changes: [] }],
+  });
+  expect(run(historyMode, ...args)).toMatchObject({ status: 2, stdout: "" });
+  expect(run(mode, ...args, "extra")).toMatchObject({ status: 2, stdout: "" });
+});
+
+it("holds a replacement measured before the preceding review, even if both queues recover", () => {
+  const old = archiveReview("previous", [fixture().stage("case-001")]);
+  const now = archiveReview("current", [laterTrial(280, 42, 160000).stage("case-001")]);
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status).toBe(3);
+  expect(JSON.parse(result.stdout).cases[0].blockers).toContain("FOLLOWUP_TIME");
+});
+
+it("withholds touching detection ranges across otherwise comparable later readings", () => {
+  function bounded(f: Fixture, at: number, delay: number) {
+    // Both follow-ups are strictly faster than the shared immediate observation at 9ms.
+    const egress = read("followup.egress.pcap");
+    for (let i = 24; i < egress.length; i += 16 + egress.readUInt32LE(i + 8))
+      egress.writeUInt32LE(2000 + Math.floor(egress.readUInt32LE(i + 4) / 2), i + 4);
+    write("followup.egress.pcap", egress);
+    const last = f.trials[2];
+    last.sources.egress.sha256 = hash(egress);
+    last.clock_error_ms = 1;
+    last.clock_proof_sha256 = calibration("followup", last.run_sha256, 1, 200000);
+    for (const [i, stamp] of [
+      [1, 120009],
+      [2, at + delay],
+    ]) {
+      const name = `${f.trials[i].phase}.events.csv`;
+      write(name, `timestamp_ms,event\n${stamp},DETECT`);
+      f.trials[i].sources.events.sha256 = hash(read(name));
+    }
+    return f.stage("case-001");
+  }
+  const old = archiveReview("previous", [bounded(fixture(), 140000, 2)]);
+  const now = archiveReview("current", [bounded(laterTrial(280), 165000, 6)]);
+  expect(old.queue.cases[0].blockers).toEqual([]);
+  expect(now.queue.cases[0].blockers).toEqual([]);
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(JSON.parse(result.stdout).cases[0]).toMatchObject({
+    blockers: ["DETECTION_TREND"],
+    changes: [],
+    observation: "INCOMPARABLE",
+  });
+});
+
+it("blocks reusing the other snapshot's source as a new review note", () => {
+  const old = archiveReview("previous", [fixture().stage("case-001")]);
+  const now = archiveReview("current", [laterTrial(285).stage("case-001")], (f) => {
+    f.entries[0].reference_sha256 = hash(read("previous/case-001/followup.service.csv"));
+  });
+  expect(run(historyMode, ...old.args, ...now.args)).toMatchObject({ status: 2, stdout: "" });
+});
+
+it("applies both signatures and pins, rejecting time reversal, symlinks and a corrupt final case", () => {
+  const pins = [fixture().stage("case-001"), fixture(1).stage("case-002")];
+  const old = archiveReview("previous", pins);
+  const now = archiveReview("current", pins);
+  const args = [...old.args, ...now.args];
+  const reject = (params = args) => {
+    const result = run(historyMode, ...params);
+    expect(result).toMatchObject({ status: 2, stdout: "" });
+    expect(result.stderr).not.toContain(dir);
+  };
+  expect(run(historyMode, ...args).status).toBe(0);
+  for (let i = 0; i < args.length; i++) reject(args.map((v, n) => (n === i ? hash("wrong") : v)));
+  const previous = join(dir, "previous");
+  const current = join(dir, "current");
+  const saved = join(dir, "old-review");
+  renameSync(previous, saved);
+  renameSync(current, previous);
+  renameSync(saved, current);
+  reject([...now.args, ...old.args]);
+  renameSync(current, saved);
+  renameSync(previous, current);
+  renameSync(saved, previous);
+  for (const path of [previous, join(current, "case-002")]) {
+    renameSync(path, saved);
+    try {
+      symlinkSync(saved, path, "dir");
+      reject();
+    } finally {
+      unlinkSync(path);
+      renameSync(saved, path);
+    }
+  }
+  write("current/case-002/ledger.sig", Buffer.alloc(64));
+  reject();
+});
+
+it("keeps the cause of an earlier hold and signals a removed active diagnosis", () => {
+  const loss = fixture();
+  loss.trials[2].sources.events.missed = 5;
+  const a = loss.stage("case-001");
+  const breach = fixture(1);
+  write("followup.service.csv", "timestamp_ms,ok,latency_ms\n141004,1,550");
+  breach.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+  const old = archiveReview("previous", [a, breach.stage("case-002")]);
+  const now = archiveReview("current", [laterTrial(285).stage("case-001")]);
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "ALERT",
+    incomplete: true,
+    attention: [1],
+    removed: [2],
+    removed_alerts: [2],
+    cases: [
+      {
+        blockers: ["PREVIOUS_HELD"],
+        previous_blockers: ["PROVENANCE", "followup:events:LOSS"],
+        current_blockers: [],
+        changes: [],
+        next_action: "COLLECT_EVIDENCE",
+      },
+    ],
+  });
+});
+
+it("flags a cross-review worsening even when a prior breach was still out of band", () => {
+  const before = fixture();
+  const oldFile = read("followup.egress.pcap").subarray(0, 24 + 104 * 8);
+  write("followup.egress.pcap", oldFile);
+  before.trials[2].sources.egress.sha256 = hash(oldFile);
+  const old = archiveReview("previous", [before.stage("case-001")]);
+  const after = laterTrial(280);
+  const newFile = read("followup.egress.pcap").subarray(0, 24 + 104 * 7);
+  write("followup.egress.pcap", newFile);
+  after.trials[2].sources.egress.sha256 = hash(newFile);
+  const now = archiveReview("current", [after.stage("case-001")]);
+  const result = run(historyMode, ...old.args, ...now.args);
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout).cases[0].changes).toMatchObject([
+    {
+      metric: "match",
+      result: "WORSENED",
+      from: 8000,
+      to: 7000,
+      previous_fraction: { numerator: 8, denominator: 10 },
+      current_fraction: { numerator: 7, denominator: 10 },
+    },
+  ]);
 });
 
 // Labels are explicit test expectations, not an oracle derived from the diagnostic output.

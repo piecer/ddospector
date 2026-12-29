@@ -41,6 +41,7 @@ export async function checkReview(
   pin: string,
   dataset: "OBSERVATION" | "SYNTHETIC",
   replay: Replay,
+  onInputs?: (digests: ReadonlySet<string>) => void,
 ) {
   // Reserve the actual bytes consumed, including proofs and signatures, without reopening files.
   const reserved = new Set<string>();
@@ -93,6 +94,8 @@ export async function checkReview(
   requireMatch(digest(new TextEncoder().encode(canonical(queue) + "\n")) === queuePin, "QUEUE_PIN");
   requireMatch(asOf > latest, "REVIEW_TIME");
   for (const item of queue.cases) reserved.add(item.report_sha256);
+  // A history comparison also excludes the other snapshot's files as review notes.
+  if (onInputs) onInputs(new Set(reserved));
   const reviewed = new Set<number>();
   const raised = new Set<number>();
   const entries = items.map((raw) => {

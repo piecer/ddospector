@@ -1,7 +1,7 @@
 // Offline only. The expected digest is supplied by the reviewer, never by a signed input.
 import { createHash, createPublicKey, verify, type KeyObject } from "node:crypto";
 import { sampleCatalog } from "./pages/evidence/catalog";
-import { parseJSON } from "./pages/scenarios/json";
+import { canonical, parseJSON } from "./pages/scenarios/json";
 import type { diagnose } from "./pages/runs/diagnosis";
 import type { verifyChange } from "./pages/runs/changeRecord";
 
@@ -192,6 +192,12 @@ function checkWindow(
   };
 }
 
+// Ordering must be definite. Two identical, exact measurements are unambiguous.
+export function ambiguousDelay(a: number[] | null, b: number[] | null) {
+  if (!a || !b || a[1] < b[0] || b[1] < a[0]) return false;
+  return a[0] !== a[1] || b[0] !== b[1];
+}
+
 function checkHistory(
   ledger: Fields,
   change: Change,
@@ -208,8 +214,7 @@ function checkHistory(
   ]) {
     const a = earlier.detection_range_ms;
     const b = later.detection_range_ms;
-    if (!a || !b || a[1] < b[0] || b[1] < a[0]) continue;
-    if (a[0] !== a[1] || b[0] !== b[1]) blockers.add(`${later.phase}:DETECTION_TREND`);
+    if (ambiguousDelay(a, b)) blockers.add(`${later.phase}:DETECTION_TREND`);
   }
   const coverage = ledger.coverage === null ? null : interval(ledger.coverage);
   const [ledgerStart, ledgerEnd] = coverage ?? [before.start, last.end];
@@ -247,7 +252,14 @@ function checkHistory(
 
 // Authenticate both statements before opening any observation files. Each pin describes
 // one historical export, not a general-purpose key ring or evidence import permission.
-export type Cohort = { assessor: KeyObject; dataset: string; identities: Set<string> };
+// Keep cross-export matching material private; the existing signed outputs stay byte-stable.
+export type HistoryBasis = { anchor: string; identities: string[][] };
+export type Cohort = {
+  assessor: KeyObject;
+  dataset: string;
+  identities: Set<string>;
+  onVerified?: (basis: HistoryBasis) => void;
+};
 // Unlabelled reviews use the same dataset and identity fences, but have no truth signer.
 export type ReviewGroup = { assessor: null; dataset: string; identities: Set<string> };
 export function openTrust(pin: string, read: Read, cohort?: Cohort | ReviewGroup) {
@@ -373,6 +385,28 @@ export function openTrust(pin: string, read: Read, cohort?: Cohort | ReviewGroup
       return checkWindow(phase, trial, row, timing[i], points, deadline, clock, blockers);
     });
     const history = checkHistory(ledger, change, windows, clock, blockers);
+    if (cohort && cohort.assessor !== null && cohort.onVerified) {
+      // The two comparisons already require identical input profiles and sample schedules
+      // within their own series. Identical signed first and second trials bridge the series.
+      const anchor = [
+        trust.device_sha256,
+        trust.path_sha256,
+        points,
+        trust.policy_sha256,
+        trust.collector_spki,
+        trust.ledger_spki,
+        reference,
+        limit,
+        ledger.previous_config_sha256,
+        ledger.applied_config_sha256,
+        trials.slice(0, 2),
+        runs[2].snapshot_sha256,
+      ];
+      cohort.onVerified({
+        anchor: digest(new TextEncoder().encode(canonical(anchor))),
+        identities: runs.map((run) => [hash(run.run_sha256), hash(run.evidence_sha256)]),
+      });
+    }
     return {
       status: blockers.size ? "INSUFFICIENT" : "ATTESTATIONS_MATCHED",
       dataset,
