@@ -168,6 +168,7 @@ for (const portable of [false, true]) {
     await expect(page.getByText("재검증 결과 불일치")).toBeVisible();
     await expect(page.getByText("다른 항목: 이전 검토 지문, 미확인 여부")).toBeVisible();
     await expect(panel).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "확인 및 재측정" })).toHaveCount(0);
     await page.emulateMedia({ media: "print" });
     await expect(page.getByText("재검증 결과 불일치")).toBeVisible();
     await expect(page.getByText("525 ms")).toHaveCount(0);
@@ -191,6 +192,14 @@ for (const portable of [false, true]) {
     await pin.fill(hash(raw).toUpperCase());
     await expect(page.getByText("파일 지문 일치")).toBeVisible();
     await expect(panel).toContainText("이 브라우저에서 서명을 검증하지 않습니다");
+    const plan = panel.getByRole("region", { name: "확인 및 재측정" });
+    await expect(plan.getByRole("listitem")).toHaveCount(2);
+    await expect(plan).toContainText("재이탈 · 성공 응답 p95 ≤ 500 ms");
+    await expect(plan).toContainText("악화 · CPU 최대 ≤ 85%");
+    await expect(plan).toContainText("현재 · 조치 직후 · 장비 이벤트");
+    await expect(plan).toContainText("첫 탐지 시차");
+    await plan.getByRole("button", { name: "사례 #2 보기" }).click();
+    await expect(panel.getByRole("article", { name: "현재 사례 #2" })).toBeFocused();
     for (const [width, height] of [
       [1280, 820],
       [780, 380],
@@ -205,10 +214,14 @@ for (const portable of [false, true]) {
     const upload = page.getByRole("button", { name: "다른 보고서 선택" });
     await expect(upload).toBeVisible();
     await filter.selectOption("pending");
+    await expect(plan.getByRole("listitem")).toHaveCount(1);
+    await expect(plan.getByRole("button", { name: "사례 #2 보기" })).toBeVisible();
     await expect(panel.getByText("525 ms")).toBeHidden();
     await expect(panel.getByText("사례 #2", { exact: true })).toBeVisible();
     await page.emulateMedia({ media: "print" });
     await expect(panel.getByText("525 ms")).toBeVisible();
+    await expect(plan.getByRole("listitem")).toHaveCount(2);
+    await expect(plan.getByRole("button")).toHaveCount(0);
     await expect(panel.getByText(`JSON SHA-256: ${hash(raw)}`, { exact: true })).toBeVisible();
     await expect(page.getByText("재검증 결과와 일치")).toBeVisible();
     await expect(page.getByRole("button", { name: "재검증 결과 지우기" })).toBeHidden();
@@ -222,6 +235,9 @@ for (const portable of [false, true]) {
     await expect(page.getByText("Receipt fields match")).toBeVisible();
     await expect(page.getByText("File SHA-256 matches")).toBeVisible();
     await expect(page.getByLabel("Show cases")).toHaveValue("pending");
+    await expect(page.getByRole("region", { name: "Checks and retests" })).toContainText(
+      "Current · After change · Events",
+    );
     await expect(page.getByText("Case #2", { exact: true })).toBeVisible();
     // A contradictory case hidden by the filter must invalidate the whole export, even for print.
     const inconsistent = JSON.parse(raw);

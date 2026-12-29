@@ -121,6 +121,52 @@
   padding-top: 18px;
   border-top: 1px solid var(--border);
   gap: 10px;
+  scroll-margin-top: 24px;
+}
+.review-case:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.review-triage ol {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.review-triage ol > li {
+  display: grid;
+  align-items: start;
+  font-size: 14px;
+  line-height: 1.55;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--panel-raised);
+}
+.review-triage li > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.review-triage strong {
+  color: var(--text);
+}
+.review-triage [data-result="RECURRENCE"],
+.review-triage [data-result="NEW_BREACH"] {
+  color: var(--danger);
+}
+.review-triage [data-result="WORSENED"] {
+  color: var(--warning);
+}
+.review-triage .button {
+  align-self: center;
+}
+@media screen and (max-width: 760px) {
+  .review-triage ol > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .review-metrics {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
@@ -158,7 +204,7 @@
 .review-digests dd {
   word-break: break-all;
 }
-.review-filtered,
+.review-history .review-filtered,
 .review-print {
   display: none;
 }
@@ -199,6 +245,19 @@
   }
 }
 @media print {
+  .review-triage ol {
+    display: block;
+  }
+  .review-triage ol > li,
+  .review-triage ol > li.review-filtered {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.4fr;
+    break-inside: avoid;
+    border-top: 1px solid #777;
+  }
+  .review-case:focus {
+    outline: none;
+  }
   .review-print {
     display: block;
     word-break: break-all;

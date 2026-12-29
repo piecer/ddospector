@@ -375,6 +375,140 @@ it("blocks printing during a receipt read and ignores superseded and cleared rea
   expect(screen.queryByText("525 ms")).toBeNull();
 });
 
+it("puts actionable changes ahead of case details and keeps the CLI attention order", async () => {
+  const input = openViewer();
+  const r = report();
+  const first = r.cases[0];
+  const second = {
+    ...first,
+    current: 2,
+    previous: 2,
+    previous_report_sha256: "6".repeat(64),
+    current_report_sha256: "7".repeat(64),
+    change_sha256: "8".repeat(64),
+    review: "UPDATED",
+  };
+  const cpu = {
+    ...first.changes[0],
+    metric: "cpu",
+    action: "REVIEW_CPU",
+    result: "WORSENED",
+    from: 2000,
+    to: 3800,
+    target: { min: 0, max: 8500, unit: "bp" },
+    previous_sources: { resources: "c".repeat(64) },
+    current_sources: { resources: "d".repeat(64) },
+  };
+  choose(
+    input,
+    JSON.stringify({
+      ...r,
+      attention: [2, 1],
+      cases: [first, { ...second, changes: [cpu, ...second.changes] }],
+    }),
+  );
+  const plan = await screen.findByRole("region", { name: "Checks and retests" });
+  const rows = within(plan).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent("#2");
+  expect(rows[0]).toHaveTextContent("Breach recurred · Successful p95 ≤ 500 ms");
+  expect(rows[0]).toHaveTextContent("Worsened · Peak CPU ≤ 85%");
+  expect(rows[0]).toHaveTextContent("Service · Resources");
+  expect(rows[0].textContent!.indexOf("Successful p95")).toBeLessThan(
+    rows[0].textContent!.indexOf("Peak CPU"),
+  );
+  expect(rows[1]).toHaveTextContent("Prior review missing");
+  expect(plan).not.toHaveTextContent("a".repeat(64));
+  fireEvent.click(within(rows[0]).getByRole("button", { name: "View case #2" }));
+  expect(screen.getByRole("article", { name: "Current case #2" })).toHaveFocus();
+  fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "pending" } });
+  expect(rows[0]).toHaveClass("review-filtered");
+  expect(rows[1]).not.toHaveClass("review-filtered");
+});
+
+it("keeps a current recurrence visible when an earlier evidence gap prevents comparison", async () => {
+  const input = openViewer();
+  const r = report();
+  Object.assign(r.cases[0], {
+    observation: "INCOMPARABLE",
+    previous_status: "INCONCLUSIVE",
+    previous_blockers: ["PROVENANCE", "after:events:LOSS", "after:events:EXCLUDED"],
+    blockers: ["PREVIOUS_HELD"],
+    next_action: "COLLECT_EVIDENCE",
+    changes: [],
+  });
+  choose(input, JSON.stringify(r));
+  const plan = await screen.findByRole("region", { name: "Checks and retests" });
+  expect(plan).toHaveTextContent("Breach recurred");
+  expect(plan).toHaveTextContent("Evidence gap");
+  expect(plan).toHaveTextContent("Previous · After change · Events");
+  expect(plan).toHaveTextContent("First detection offset");
+  expect(plan).not.toHaveTextContent("Successful p95");
+  expect(plan).not.toHaveTextContent("500 ms");
+  expect(plan).not.toHaveTextContent("Re-measured");
+});
+
+it.each([
+  ["after:service:MISSING", "After change · Service", "Probe success · Successful p95"],
+  ["followup:resources:COVERAGE", "Follow-up · Resources", "Peak CPU · Peak memory"],
+  ["before:egress:EMPTY", "Baseline · Egress", "PCAP match"],
+  [
+    "followup:DETECTION_UNCERTAIN",
+    "Follow-up · Uncertain detection offset",
+    "First detection offset",
+  ],
+  ["ledger:NO_CLOCK_PROOF", "Ledger · Missing clock proof", "Confirm clock alignment"],
+  ["CHANGE_COUNT", "Change count uncertain", "Check the change ledger"],
+  ["INGRESS_PROFILE", "Different ingress profiles", "PCAP match"],
+] as const)(
+  "uses the specific gap %s without fabricating a measured failure",
+  async (reason, source, next) => {
+    const input = openViewer();
+    const r = report();
+    Object.assign(r, { status: "INCONCLUSIVE" });
+    Object.assign(r.cases[0], {
+      observation: "INCOMPARABLE",
+      current_status: "INCONCLUSIVE",
+      current_blockers: ["PROVENANCE", reason],
+      blockers: ["CURRENT_HELD"],
+      current_action: "COLLECT_EVIDENCE",
+      next_action: "COLLECT_EVIDENCE",
+      changes: [],
+    });
+    choose(input, JSON.stringify(r));
+    const plan = await screen.findByRole("region", { name: "Checks and retests" });
+    expect(plan).toHaveTextContent(source);
+    expect(plan).toHaveTextContent(next);
+    expect(plan).not.toHaveTextContent("Breach recurred");
+    expect(plan).not.toHaveTextContent("≤");
+  },
+);
+
+it("separates a new breach from a return and a missing prior escalation", async () => {
+  const input = openViewer();
+  const r = report();
+  const row = r.cases[0];
+  Object.assign(row, {
+    current_status: "REVIEW",
+    previous_status: "REVIEW",
+    current_action: "REVIEW_TREND",
+    next_action: "REVIEW_TREND",
+    escalation: "NOT_CARRIED",
+  });
+  row.changes[0].result = "NEW_BREACH";
+  choose(input, JSON.stringify(r));
+  const plan = await screen.findByRole("region", { name: "Checks and retests" });
+  expect(plan).toHaveTextContent("New breach · Successful p95 ≤ 500 ms");
+  expect(plan).toHaveTextContent("Escalation not carried forward");
+  Object.assign(row.changes[0], { result: "BACK_IN_RANGE", from: 525, to: 290 });
+  choose(input, JSON.stringify(r));
+  const restored = await screen.findByRole("region", { name: "Checks and retests" });
+  expect(restored).not.toHaveTextContent("New breach");
+  expect(restored).not.toHaveTextContent("Worsened");
+  expect(restored).toHaveTextContent("Back in range · Successful p95 ≤ 500 ms");
+  expect(restored).toHaveTextContent("Escalation not carried forward");
+});
+
 function decode(data: unknown) {
   return decodeHistory(new TextEncoder().encode(JSON.stringify(data)));
 }
@@ -666,6 +800,11 @@ it("separates an escalation that vanished from a removed case and explains signe
   choose(input, JSON.stringify(r));
   const panel = await screen.findByRole("region", { name: "History comparison" });
   expect(panel).toHaveTextContent("Synthetic only");
+  const plan = within(panel).getByRole("region", { name: "Checks and retests" });
+  expect(plan).toHaveTextContent("Synthetic only");
+  expect(plan).toHaveTextContent("Not a new measurement");
+  expect(within(plan).getAllByRole("listitem")).toHaveLength(1);
+  expect(plan).not.toHaveTextContent("#2");
   expect(panel).toHaveTextContent("Previous and current · Evidence gaps");
   expect(within(panel).getAllByText("after:events:LOSS")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Choose another report" })).toBeVisible();
@@ -746,6 +885,7 @@ it("never presents a file without listed changes as a new successful measurement
   choose(input, JSON.stringify(r));
   const panel = await screen.findByRole("region", { name: "History comparison" });
   expect(panel).toHaveTextContent("No new alerts");
+  expect(screen.queryByRole("region", { name: "Checks and retests" })).toBeNull();
   expect(panel).toHaveTextContent("Not a new measurement");
   expect(panel).toHaveTextContent("Not a defense verdict");
   choose(input, "{}");
