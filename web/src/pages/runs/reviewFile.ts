@@ -348,9 +348,59 @@ export function decodeHistory(bytes: Uint8Array<ArrayBuffer>) {
   return report;
 }
 
-export async function openHistory(file: File) {
-  check(file.size > 0 && file.size <= historyLimit);
+async function readBytes(file: File, limit: number) {
+  check(file.size > 0 && file.size <= limit);
   const bytes = new Uint8Array(await file.arrayBuffer());
   check(bytes.byteLength === file.size);
-  return { report: decodeHistory(bytes), digest: await sha256(bytes) };
+  return bytes;
+}
+
+export async function openHistory(file: File) {
+  const bytes = await readBytes(file, historyLimit);
+  return { report: decodeHistory(bytes), digest: await sha256(bytes), size: bytes.byteLength };
+}
+
+const comparisonFields = [
+  "history_bytes",
+  "history_sha256",
+  "previous_sha256",
+  "current_sha256",
+  "scope",
+  "status",
+  "incomplete",
+] as const;
+export type ReceiptField = (typeof comparisonFields)[number];
+type Receipt = Pick<
+  HistoryReport,
+  "previous_sha256" | "current_sha256" | "scope" | "status" | "incomplete"
+> & {
+  history_bytes: number;
+  history_sha256: string;
+  kind: "offline_review_history_check_v1";
+  byte_match: true;
+  defense_verdict: null;
+};
+
+// The CLI receipt is not signed. Treat it as a separate claim, never as a replacement report.
+export async function openReceipt(file: File) {
+  const bytes = await readBytes(file, 4096);
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const receipt = parseJSON(text) as Receipt;
+  exact(receipt, ["kind", "byte_match", "defense_verdict", ...comparisonFields]);
+  check(receipt.kind === "offline_review_history_check_v1");
+  check(receipt.byte_match === true && receipt.defense_verdict === null);
+  integer(receipt.history_bytes, historyLimit, 1);
+  hash(receipt.history_sha256);
+  hash(receipt.previous_sha256);
+  hash(receipt.current_sha256);
+  check(receipt.previous_sha256 !== receipt.current_sha256);
+  check(receipt.scope === "OBSERVATIONS_ONLY" || receipt.scope === "SYNTHETIC_REGRESSION_ONLY");
+  check(["ALERT", "NO_NEW_ALERTS", "INCONCLUSIVE"].includes(receipt.status));
+  check(typeof receipt.incomplete === "boolean");
+  return receipt;
+}
+
+export function receiptDifferences(doc: Awaited<ReturnType<typeof openHistory>>, receipt: Receipt) {
+  const actual = { ...doc.report, history_bytes: doc.size, history_sha256: doc.digest };
+  return comparisonFields.filter((key) => actual[key] !== receipt[key]);
 }

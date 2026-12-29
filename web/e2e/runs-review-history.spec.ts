@@ -142,6 +142,39 @@ for (const portable of [false, true]) {
     await expect(panel).toContainText("38.00%");
     await expect(panel).toContainText(hash(raw));
     await expect(page.getByRole("button", { name: "비교 실행" })).toHaveCount(0);
+    const check = {
+      kind: "offline_review_history_check_v1",
+      scope: "OBSERVATIONS_ONLY",
+      byte_match: true,
+      history_sha256: hash(raw),
+      history_bytes: Buffer.byteLength(raw),
+      previous_sha256: hash("a1"),
+      current_sha256: hash("b1"),
+      status: "ALERT",
+      incomplete: true,
+      defense_verdict: null,
+    };
+    const receipt = (override = {}) => ({
+      name: "not-for-print.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ ...check, ...override })),
+    });
+    await expect(page.getByText("재검증 결과 미대조")).toBeVisible();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "CLI 재검증 결과 열기" }).click();
+    await (
+      await chooser
+    ).setFiles(receipt({ previous_sha256: hash("another"), incomplete: false }));
+    await expect(page.getByText("재검증 결과 불일치")).toBeVisible();
+    await expect(page.getByText("다른 항목: 이전 검토 지문, 미확인 여부")).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await page.emulateMedia({ media: "print" });
+    await expect(page.getByText("재검증 결과 불일치")).toBeVisible();
+    await expect(page.getByText("525 ms")).toHaveCount(0);
+    await page.emulateMedia({ media: "screen" });
+    await page.getByLabel("CLI 재검증 결과 JSON").setInputFiles(receipt());
+    await expect(page.getByText("재검증 결과와 일치")).toBeVisible();
+    await expect(panel).toContainText("미확인 항목 있음");
     const pin = page.getByRole("textbox", { name: "별도로 받은 파일 SHA-256 (선택)" });
     await expect(page.getByText("파일 지문 미대조")).toBeVisible();
     await pin.fill(hash(raw + "\n"));
@@ -177,6 +210,8 @@ for (const portable of [false, true]) {
     await page.emulateMedia({ media: "print" });
     await expect(panel.getByText("525 ms")).toBeVisible();
     await expect(panel.getByText(`JSON SHA-256: ${hash(raw)}`, { exact: true })).toBeVisible();
+    await expect(page.getByText("재검증 결과와 일치")).toBeVisible();
+    await expect(page.getByRole("button", { name: "재검증 결과 지우기" })).toBeHidden();
     await expect(pin).toBeHidden();
     await expect(page.getByText("파일 지문 일치")).toBeVisible();
     await expect(panel.getByText("사례 #2", { exact: true })).toBeVisible();
@@ -184,6 +219,7 @@ for (const portable of [false, true]) {
     await expect(filter).toBeHidden();
     await page.emulateMedia({ media: "screen" });
     await page.getByRole("button", { name: "English" }).click();
+    await expect(page.getByText("Receipt fields match")).toBeVisible();
     await expect(page.getByText("File SHA-256 matches")).toBeVisible();
     await expect(page.getByLabel("Show cases")).toHaveValue("pending");
     await expect(page.getByText("Case #2", { exact: true })).toBeVisible();
@@ -197,6 +233,7 @@ for (const portable of [false, true]) {
     });
     await expect(page.getByRole("alert")).toContainText("Cannot read this history");
     await expect(page.getByText("File SHA-256 matches")).toHaveCount(0);
+    await expect(page.getByText("Receipt fields match")).toHaveCount(0);
     await page.emulateMedia({ media: "print" });
     await expect(page.locator(".review-report")).toHaveCount(0);
     await expect(page.getByText("525 ms")).toHaveCount(0);
@@ -207,6 +244,10 @@ for (const portable of [false, true]) {
       buffer: Buffer.from(raw),
     });
     await expect(page.getByText("525 ms")).toBeVisible();
+    await expect(page.getByText("Receipt fields match")).toBeVisible();
+    await page.getByRole("button", { name: "Clear receipt" }).click();
+    await expect(page.getByText("Receipt not compared")).toBeVisible();
+    await expect(page.getByText("File SHA-256 matches")).toBeVisible();
     const replace = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Choose another report" }).click();
     await (

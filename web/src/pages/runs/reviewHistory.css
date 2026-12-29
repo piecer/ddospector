@@ -24,6 +24,19 @@
 .review-history time {
   white-space: normal;
 }
+.review-files {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+  align-items: stretch;
+}
+.review-receipt {
+  color: var(--muted);
+  font-size: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.review-receipt[data-blocked="true"] strong {
+  color: var(--danger);
+}
 .review-pin {
   align-items: center;
 }

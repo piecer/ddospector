@@ -17,7 +17,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { defaults } from "./pages/runs/telemetry";
-import { decodeHistory, historyLimit } from "./pages/runs/reviewFile";
+import {
+  decodeHistory,
+  historyLimit,
+  openHistory,
+  openReceipt,
+  receiptDifferences,
+} from "./pages/runs/reviewFile";
 
 const dir = mkdtempSync(join(tmpdir(), "diagnosis-trust-"));
 const cli = join(dir, "diagnose.mjs");
@@ -1519,8 +1525,10 @@ it("flags a cross-review worsening even when a prior breach was still out of ban
 const verifyHistory = "--verify-history";
 
 // The delivered file is never evidence. Build both snapshots independently before delivery.
-function deliverHistory(variant: "quiet" | "alert" | "held" | "synthetic" = "quiet") {
-  const synthetic = variant === "synthetic";
+function deliverHistory(
+  variant: "quiet" | "alert" | "held" | "synthetic" | "synthetic alert" = "quiet",
+) {
+  const synthetic = variant.startsWith("synthetic");
   const before = fixture();
   if (synthetic) before.trust.dataset = before.collection.dataset = "SYNTHETIC";
   const old = archiveReview("previous", [before.stage("case-001")], undefined, synthetic);
@@ -1528,7 +1536,10 @@ function deliverHistory(variant: "quiet" | "alert" | "held" | "synthetic" = "qui
   const now = archiveReview(
     "current",
     [later.stage("case-001")],
-    variant === "held" || variant === "alert" ? (q) => q.entries.pop() : undefined,
+    (q) => {
+      if (variant === "held" || variant === "alert") q.entries.pop();
+      if (variant === "synthetic alert") q.entries[0].action = "ESCALATE";
+    },
     synthetic,
   );
   const args = [...old.args, ...now.args];
@@ -1550,9 +1561,10 @@ it.each([
   ["alert", 1, "ALERT", true],
   ["held", 3, "INCONCLUSIVE", true],
   ["synthetic", 3, "INCONCLUSIVE", true],
+  ["synthetic alert", 1, "ALERT", true],
 ] as const)(
   "verifies delivered history without changing the %s result",
-  (variant, code, status, incomplete) => {
+  async (variant, code, status, incomplete) => {
     const { old, now, args, original, mode } = deliverHistory(variant);
     expect(original.status).toBe(code);
     const result = run(mode, ...args);
@@ -1560,7 +1572,7 @@ it.each([
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual({
       kind: "offline_review_history_check_v1",
-      scope: variant === "synthetic" ? "SYNTHETIC_REGRESSION_ONLY" : "OBSERVATIONS_ONLY",
+      scope: variant.startsWith("synthetic") ? "SYNTHETIC_REGRESSION_ONLY" : "OBSERVATIONS_ONLY",
       byte_match: true,
       history_sha256: hash(original.stdout),
       history_bytes: Buffer.byteLength(original.stdout),
@@ -1571,6 +1583,10 @@ it.each([
       defense_verdict: null,
     });
     expect(result.stdout.endsWith("\n")).toBe(true);
+    // Both browser readers must accept the exact bytes emitted by the bundled commands.
+    const doc = await openHistory(new File([original.stdout], "history.json"));
+    const receipt = await openReceipt(new File([result.stdout], "check.json"));
+    expect(receiptDifferences(doc, receipt)).toEqual([]);
     expect(run(mode, ...args).stdout).toBe(result.stdout);
     expect(read("history.json")).toEqual(Buffer.from(original.stdout));
   },

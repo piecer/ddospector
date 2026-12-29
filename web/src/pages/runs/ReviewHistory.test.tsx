@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { CaptureTrial } from "./CaptureTrial";
 import { guidance } from "./diagnosis";
-import { decodeHistory, historyLimit, openHistory } from "./reviewFile";
+import { decodeHistory, historyLimit, openHistory, openReceipt } from "./reviewFile";
 
 // Local UI controls. The CLI suite also feeds real signed replays to the decoder.
 function report() {
@@ -197,6 +197,182 @@ it("checks a delayed file against the latest entry rather than the value at sele
   fireEvent.click(screen.getByRole("button", { name: "Back to comparison" }));
   fireEvent.click(screen.getByRole("button", { name: "Review history" }));
   expect(screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" })).toHaveValue("");
+});
+
+// Independently assemble the expected CLI fields from the delivered bytes, including the LF.
+function receiptFor(raw: string) {
+  const { scope, status, incomplete, previous_sha256, current_sha256 } = JSON.parse(raw);
+  return {
+    kind: "offline_review_history_check_v1",
+    history_bytes: Buffer.byteLength(raw),
+    history_sha256: createHash("sha256").update(raw).digest("hex"),
+    previous_sha256,
+    current_sha256,
+    scope,
+    status,
+    incomplete,
+    byte_match: true,
+    defense_verdict: null,
+  };
+}
+
+it("compares a separate CLI receipt without clearing the alert or asserting signature verification", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report()) + "\n";
+  const receipt = screen.getByLabelText("CLI receipt JSON");
+  choose(receipt, JSON.stringify(receiptFor(raw)));
+  expect(await screen.findByText("Receipt loaded · select a report")).toBeVisible();
+  choose(input, raw);
+  expect(await screen.findByText("Receipt fields match")).toBeVisible();
+  expect(screen.getByText("File fingerprint not compared")).toBeVisible();
+  const panel = screen.getByRole("region", { name: "History comparison" });
+  expect(panel).toHaveTextContent("Needs attention");
+  expect(panel).toHaveTextContent("Incomplete");
+  expect(panel).toHaveTextContent("Signatures not checked in this browser");
+  fireEvent.click(screen.getByRole("button", { name: "한국어" }));
+  expect(screen.getByText("재검증 결과와 일치")).toBeVisible();
+  expect(panel).toHaveTextContent("방어 성공 판정이 아닙니다");
+  choose(input, raw.trim());
+  expect(screen.queryByText("재검증 결과와 일치")).toBeNull();
+  expect(await screen.findByText("재검증 결과 불일치")).toBeVisible();
+  expect(screen.queryByText("525 ms")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "재검증 결과 지우기" }));
+  expect(screen.getByText("재검증 결과 미대조")).toBeVisible();
+  expect(screen.getByText("525 ms")).toBeVisible();
+});
+
+it.each([
+  ["history_bytes", 1, "File size"],
+  ["history_sha256", "0".repeat(64), "File SHA-256"],
+  ["previous_sha256", "c".repeat(64), "Previous review"],
+  ["current_sha256", "d".repeat(64), "Current review"],
+  ["status", "INCONCLUSIVE", "Status"],
+  ["scope", "SYNTHETIC_REGRESSION_ONLY", "Scope"],
+  ["incomplete", false, "Completeness"],
+] as const)(
+  "rejects a receipt with a conflicting %s even when the manual fingerprint matches",
+  async (key, value, label) => {
+    const input = openViewer();
+    const raw = JSON.stringify(report());
+    const receipt = receiptFor(raw);
+    choose(input, raw);
+    const panel = await screen.findByRole("region", { name: "History comparison" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" }), {
+      target: { value: receipt.history_sha256 },
+    });
+    choose(screen.getByLabelText("CLI receipt JSON"), JSON.stringify({ ...receipt, [key]: value }));
+    expect(await screen.findByText("Receipt mismatch")).toBeVisible();
+    expect(screen.getByText(`Differences: ${label}`)).toBeVisible();
+    expect(panel).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Print history / Save PDF" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear fingerprint" }));
+    expect(screen.queryByText("525 ms")).toBeNull();
+  },
+);
+
+it("blocks malformed receipts without displaying supplied text or an earlier result", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report());
+  const receipt = receiptFor(raw);
+  const checkFile = screen.getByLabelText("CLI receipt JSON");
+  choose(input, raw);
+  choose(checkFile, JSON.stringify(receipt));
+  expect(await screen.findByText("Receipt fields match")).toBeVisible();
+  for (const change of [
+    { byte_match: false },
+    { defense_verdict: "SUCCESS" },
+    { kind: "private-field" },
+    { previous_sha256: undefined },
+    { current_sha256: receipt.previous_sha256 },
+    { history_bytes: "1024" },
+    { history_bytes: historyLimit + 1 },
+    { history_bytes: 0 },
+    { history_sha256: "a" },
+    { status: "SUCCESS" },
+    { scope: "private-field" },
+    { incomplete: 1 },
+    { extra: "private-field" },
+  ]) {
+    choose(checkFile, JSON.stringify({ ...receipt, ...change }));
+    expect(await screen.findByText("Cannot read CLI receipt")).toBeVisible();
+    expect(screen.queryByText("Receipt fields match")).toBeNull();
+    expect(screen.queryByText("525 ms")).toBeNull();
+    expect(document.body).not.toHaveTextContent("private-field");
+  }
+  const data = JSON.stringify(receipt);
+  choose(checkFile, data.replace("{", '{"\\u006bind":"private-field",'));
+  expect(await screen.findByText("Cannot read CLI receipt")).toBeVisible();
+  const oversized = vi.fn();
+  fireEvent.change(checkFile, { target: { files: [{ size: 4097, arrayBuffer: oversized }] } });
+  expect(await screen.findByText("Cannot read CLI receipt")).toBeVisible();
+  expect(oversized).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Clear receipt" }));
+  expect(screen.getByText("525 ms")).toBeVisible();
+});
+
+it("rejects invalid UTF-8, a BOM and truncated reads before comparing the receipt", async () => {
+  const text = JSON.stringify(receiptFor(JSON.stringify(report())));
+  const file = (data: Uint8Array<ArrayBuffer>, size = data.length) =>
+    ({ size, arrayBuffer: async () => data.buffer }) as File;
+  const raw = new TextEncoder().encode(text);
+  await expect(openReceipt(file(raw, raw.length + 1))).rejects.toThrow();
+  await expect(openReceipt(file(new TextEncoder().encode("\ufeff" + text)))).rejects.toThrow();
+  await expect(openReceipt(file(new Uint8Array([...raw, 0xff])))).rejects.toThrow();
+  await expect(openReceipt(file(new TextEncoder().encode(text.padEnd(4096))))).resolves.toEqual(
+    JSON.parse(text),
+  );
+});
+
+it("does not let a receipt unblock a conflicting manual fingerprint, even when cleared", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report());
+  const receipt = screen.getByLabelText("CLI receipt JSON");
+  const field = screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" });
+  fireEvent.change(field, { target: { value: "8".repeat(64) } });
+  choose(input, raw);
+  choose(receipt, JSON.stringify(receiptFor(raw)));
+  await screen.findByText("Receipt fields match");
+  expect(screen.getByText("File SHA-256 mismatch")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Clear receipt" }));
+  expect(field).toHaveValue("8".repeat(64));
+  expect(screen.queryByText("525 ms")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Clear fingerprint" }));
+  expect(screen.getByText("525 ms")).toBeVisible();
+});
+
+it("blocks printing during a receipt read and ignores superseded and cleared reads", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report());
+  const checkFile = screen.getByLabelText("CLI receipt JSON");
+  const data = JSON.stringify(receiptFor(raw));
+  const bytes = new TextEncoder().encode(data);
+  let resolve!: (value: ArrayBuffer) => void;
+  const file = {
+    size: bytes.length,
+    arrayBuffer: () =>
+      new Promise<ArrayBuffer>((done) => {
+        resolve = done;
+      }),
+  };
+  const delay = () => fireEvent.change(checkFile, { target: { files: [file] } });
+  choose(input, raw);
+  await screen.findByText("525 ms");
+  delay();
+  expect(screen.getByText("Reading CLI receipt…")).toBeVisible();
+  expect(screen.queryByText("525 ms")).toBeNull();
+  choose(checkFile, "{}");
+  await act(async () => resolve(bytes.buffer));
+  expect(screen.getByText("Cannot read CLI receipt")).toBeVisible();
+  delay();
+  fireEvent.click(screen.getByRole("button", { name: "Clear report" }));
+  await act(async () => resolve(bytes.buffer));
+  expect(screen.getByText("Receipt not compared")).toBeVisible();
+  expect(screen.queryByText("525 ms")).toBeNull();
+  delay();
+  choose(input, raw + "\n");
+  await act(async () => resolve(bytes.buffer));
+  expect(await screen.findByText("Receipt mismatch")).toBeVisible();
+  expect(screen.queryByText("525 ms")).toBeNull();
 });
 
 function decode(data: unknown) {
