@@ -73,14 +73,14 @@ export function publicKey(value: unknown) {
 }
 export function signed(
   read: Read,
-  name: "collection" | "ledger" | "truth",
+  name: "collection" | "ledger" | "truth" | "decisions",
   key: KeyObject,
   expected: unknown,
 ) {
   const raw = bytes(
     read,
     name + ".json",
-    name === "truth" ? 65536 : name === "collection" ? 16384 : 4096,
+    name === "truth" ? 65536 : name === "ledger" ? 4096 : 16384,
   );
   const signature = bytes(read, name + ".sig", 64);
   requireMatch(signature.length === 64 && verify(null, raw, key, signature), "SIGNATURE");
@@ -211,8 +211,8 @@ function checkHistory(
     if (!a || !b || a[1] < b[0] || b[1] < a[0]) continue;
     if (a[0] !== a[1] || b[0] !== b[1]) blockers.add(`${later.phase}:DETECTION_TREND`);
   }
-  const [ledgerStart, ledgerEnd] =
-    ledger.coverage === null ? [before.start, last.end] : interval(ledger.coverage);
+  const coverage = ledger.coverage === null ? null : interval(ledger.coverage);
+  const [ledgerStart, ledgerEnd] = coverage ?? [before.start, last.end];
   const uncertainty = clock(ledger, "ledger", change.record_sha256, ledgerStart, ledgerEnd);
   if (ledger.transitions === null || uint(ledger.transitions) !== 1) blockers.add("CHANGE_COUNT");
   if (ledger.coverage === null) blockers.add("LEDGER_COVERAGE");
@@ -240,7 +240,7 @@ function checkHistory(
     blockers.add("FOLLOWUP_TIME");
   return {
     transitions: ledger.transitions,
-    coverage: ledger.coverage,
+    coverage,
     clock_error_ms: uncertainty,
   };
 }

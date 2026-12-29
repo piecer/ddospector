@@ -18,6 +18,7 @@ import { sha256 } from "./lib/sha256";
 import { openTrust, TrustError, type Cohort, type Read, type ReviewGroup } from "./diagnosisTrust";
 import { score } from "./diagnosisAccuracy";
 import { reviewBatch } from "./diagnosisBatch";
+import { checkReview } from "./diagnosisReview";
 
 // Only fixed leaf names under the caller's trusted, quiescent working directory.
 function input(name: string, limit: number, optional: boolean = false) {
@@ -176,16 +177,21 @@ function writeReport(text: string) {
   });
 }
 // Only the manifest index selects a directory. Never follow a caller-supplied case path.
-async function signedCase(number: number, pin: string, group: Cohort | ReviewGroup) {
+async function signedCase(number: number, pin: string, group: Cohort | ReviewGroup, root: Read) {
   const folder = "case-" + String(number).padStart(3, "0");
   if (!lstatSync(folder).isDirectory()) throw Error();
-  const read: Read = (leaf, limit, optional) => input(`${folder}/${leaf}`, limit, optional);
+  const read: Read = (leaf, limit, optional) => root(`${folder}/${leaf}`, limit, optional);
   const result = await rawReview(true, openTrust(pin, read, group), read);
   if (!("provenance" in result) || !result.provenance || !result.change) throw Error();
   return { ...result, provenance: result.provenance, change: result.change };
 }
 async function evaluate(args: string[]) {
   const [mode, reference, when, metric] = args;
+  if (mode === "--check-review" || mode === "--check-review-synthetic") {
+    if (args.length !== 3) throw Error();
+    const dataset = mode === "--check-review" ? "OBSERVATION" : "SYNTHETIC";
+    return checkReview(input, args[1], args[2], dataset, signedCase);
+  }
   if (mode === "--review-batch" || mode === "--review-synthetic") {
     if (args.length !== 2) throw Error();
     const dataset = mode === "--review-batch" ? "OBSERVATION" : "SYNTHETIC";
@@ -195,7 +201,7 @@ async function evaluate(args: string[]) {
     if (args.length !== 2) throw Error();
     const dataset = mode === "--score-synthetic" ? "SYNTHETIC" : "OBSERVATION";
     return score(input, args[1], dataset, async (number, pin, cohort) => {
-      const result = await signedCase(number, pin, cohort);
+      const result = await signedCase(number, pin, cohort, input);
       // Raw timing checks include every phase's timestamp order. A changed probe
       // cadence or ingress profile only affects comparisons, not a single reading.
       const blockers = [...result.provenance.blockers];
@@ -237,13 +243,15 @@ async function evaluate(args: string[]) {
         : 1;
   return { report, exit };
 }
-let failure = process.argv[2]?.startsWith("--review-")
-  ? "Invalid or missing diagnostic review input."
-  : process.argv[2]?.startsWith("--score-")
-    ? "Invalid or missing diagnostic benchmark input."
-    : process.argv[2] === "--verify-provenance"
-      ? "Invalid or missing provenance input."
-      : "Invalid input or change binding: --project, --pair, --confirm, --record-change REF EPOCH_MS METRIC, or --verify-change.";
+const checking = process.argv[2]?.startsWith("--check-review");
+let failure =
+  process.argv[2]?.startsWith("--review-") || checking
+    ? "Invalid or missing diagnostic review input."
+    : process.argv[2]?.startsWith("--score-")
+      ? "Invalid or missing diagnostic benchmark input."
+      : process.argv[2] === "--verify-provenance"
+        ? "Invalid or missing provenance input."
+        : "Invalid input or change binding: --project, --pair, --confirm, --record-change REF EPOCH_MS METRIC, or --verify-change.";
 try {
   const { report, exit } = await evaluate(process.argv.slice(2));
   const output = canonical(report) + "\n";
