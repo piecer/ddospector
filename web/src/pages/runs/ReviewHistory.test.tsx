@@ -99,6 +99,106 @@ it("shows a local history report with thresholds and evidence, never an authenti
   expect(panel).toHaveTextContent(guidance.TRACE_LATENCY[1]);
 });
 
+it("checks the exact report bytes, not a snapshot digest or a reserialized document", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report()) + "\n";
+  const digest = createHash("sha256").update(raw).digest("hex");
+  const view = () => screen.queryByRole("region", { name: "History comparison" });
+  choose(input, raw);
+  expect(await screen.findByRole("region", { name: "History comparison" })).toBeVisible();
+  const expected = screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" });
+  const compare = (value: string) => fireEvent.change(expected, { target: { value } });
+  expect(screen.getByText("File fingerprint not compared")).toBeVisible();
+  compare(digest.toUpperCase());
+  expect(screen.getByText("File SHA-256 matches")).toBeVisible();
+  expect(view()).toHaveTextContent("Signatures not checked in this browser");
+  expect(view()).toHaveTextContent("Breach recurred");
+  const withoutLF = createHash("sha256").update(raw.trim()).digest("hex");
+  for (const wrong of [report().current_sha256, withoutLF]) {
+    compare(wrong);
+    expect(screen.getByText("File SHA-256 mismatch")).toBeVisible();
+    expect(view()).toBeNull();
+    expect(screen.queryByText("525 ms")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Print history / Save PDF" })).toBeNull();
+  }
+  compare(digest);
+  expect(view()).toHaveTextContent("Not a defense verdict");
+});
+
+it("rejects malformed fingerprints instead of silently comparing a normalized prefix", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report());
+  const digest = createHash("sha256").update(raw).digest("hex");
+  choose(input, raw);
+  const panel = await screen.findByRole("region", { name: "History comparison" });
+  const field = screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" });
+  for (const value of [
+    " ",
+    digest.slice(1),
+    digest + "f",
+    digest + "\n",
+    " " + digest,
+    "ａ" + digest.slice(1),
+    "g" + digest.slice(1),
+    digest + "  review.json",
+  ]) {
+    fireEvent.change(field, { target: { value } });
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("Invalid SHA-256 format")).toBeVisible();
+    expect(panel).not.toBeInTheDocument();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Clear fingerprint" }));
+  expect(field).toHaveValue("");
+  expect(screen.getByText("File fingerprint not compared")).toBeVisible();
+  expect(screen.getByRole("region", { name: "History comparison" })).toHaveTextContent("525 ms");
+});
+
+it("keeps the expected digest across file replacements but drops it when the report closes", async () => {
+  const input = openViewer();
+  const field = screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" });
+  const raw = JSON.stringify(report());
+  const digest = createHash("sha256").update(raw).digest("hex");
+  fireEvent.change(field, { target: { value: digest } });
+  expect(screen.getByText("Waiting for a readable report")).toBeVisible();
+  choose(input, raw);
+  expect(await screen.findByText("File SHA-256 matches")).toBeVisible();
+  choose(input, raw + "\n");
+  expect(screen.queryByText("File SHA-256 matches")).toBeNull();
+  expect(await screen.findByText("File SHA-256 mismatch")).toBeVisible();
+  expect(field).toHaveValue(digest);
+  choose(input, "{}");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Cannot read this history");
+  expect(screen.queryByText("File SHA-256 mismatch")).toBeNull();
+  choose(input, raw);
+  expect(await screen.findByText("File SHA-256 matches")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Clear report" }));
+  expect(field).toHaveValue("");
+  expect(screen.queryByText("File SHA-256 matches")).toBeNull();
+});
+
+it("checks a delayed file against the latest entry rather than the value at selection", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(report());
+  const digest = createHash("sha256").update(raw).digest("hex");
+  const bytes = new TextEncoder().encode(raw);
+  const field = screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" });
+  fireEvent.change(field, { target: { value: digest } });
+  let finish!: (bytes: ArrayBuffer) => void;
+  const result = new Promise<ArrayBuffer>((resolve) => {
+    finish = resolve;
+  });
+  fireEvent.change(input, {
+    target: { files: [{ size: bytes.length, arrayBuffer: () => result }] },
+  });
+  fireEvent.change(field, { target: { value: report().current_sha256 } });
+  await act(async () => finish(bytes.buffer));
+  expect(await screen.findByText("File SHA-256 mismatch")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "History comparison" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to comparison" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review history" }));
+  expect(screen.getByRole("textbox", { name: "Expected file SHA-256 (optional)" })).toHaveValue("");
+});
+
 function decode(data: unknown) {
   return decodeHistory(new TextEncoder().encode(JSON.stringify(data)));
 }

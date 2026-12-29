@@ -142,6 +142,22 @@ for (const portable of [false, true]) {
     await expect(panel).toContainText("38.00%");
     await expect(panel).toContainText(hash(raw));
     await expect(page.getByRole("button", { name: "비교 실행" })).toHaveCount(0);
+    const pin = page.getByRole("textbox", { name: "별도로 받은 파일 SHA-256 (선택)" });
+    await expect(page.getByText("파일 지문 미대조")).toBeVisible();
+    await pin.fill(hash(raw + "\n"));
+    await expect(page.getByText("파일 지문 불일치")).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await page.emulateMedia({ media: "print" });
+    await expect(pin).toBeHidden();
+    await expect(page.getByText("파일 지문 불일치")).toBeVisible();
+    await expect(page.getByText("525 ms")).toHaveCount(0);
+    await page.emulateMedia({ media: "screen" });
+    await pin.fill(hash(raw) + "0");
+    await expect(page.getByText("SHA-256 형식 오류")).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await pin.fill(hash(raw).toUpperCase());
+    await expect(page.getByText("파일 지문 일치")).toBeVisible();
+    await expect(panel).toContainText("이 브라우저에서 서명을 검증하지 않습니다");
     for (const [width, height] of [
       [1280, 820],
       [780, 380],
@@ -161,11 +177,14 @@ for (const portable of [false, true]) {
     await page.emulateMedia({ media: "print" });
     await expect(panel.getByText("525 ms")).toBeVisible();
     await expect(panel.getByText(`JSON SHA-256: ${hash(raw)}`, { exact: true })).toBeVisible();
+    await expect(pin).toBeHidden();
+    await expect(page.getByText("파일 지문 일치")).toBeVisible();
     await expect(panel.getByText("사례 #2", { exact: true })).toBeVisible();
     await expect(upload).toBeHidden();
     await expect(filter).toBeHidden();
     await page.emulateMedia({ media: "screen" });
     await page.getByRole("button", { name: "English" }).click();
+    await expect(page.getByText("File SHA-256 matches")).toBeVisible();
     await expect(page.getByLabel("Show cases")).toHaveValue("pending");
     await expect(page.getByText("Case #2", { exact: true })).toBeVisible();
     // A contradictory case hidden by the filter must invalidate the whole export, even for print.
@@ -177,6 +196,7 @@ for (const portable of [false, true]) {
       buffer: Buffer.from(JSON.stringify(inconsistent)),
     });
     await expect(page.getByRole("alert")).toContainText("Cannot read this history");
+    await expect(page.getByText("File SHA-256 matches")).toHaveCount(0);
     await page.emulateMedia({ media: "print" });
     await expect(page.locator(".review-report")).toHaveCount(0);
     await expect(page.getByText("525 ms")).toHaveCount(0);
