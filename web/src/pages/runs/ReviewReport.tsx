@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Badge, Button, Field } from "../../components/ui";
 import { goal, names } from "./Diagnosis.tsx";
 import { guidance } from "./diagnosis";
 import { label, type Translate as T } from "./historyLabels";
+import { ReviewTriage } from "./ReviewTriage";
 import {
   alertCase,
   heldCase,
@@ -100,7 +101,7 @@ function Change({ item, t }: { item: Difference; t: T }) {
   );
 }
 
-function Case({ row, t }: { row: HistoryCase; t: T }) {
+function Case({ row, id, t }: { row: HistoryCase; id: string; t: T }) {
   const advisory = guidance[row.next_action];
   const unchanged = row.observation === "UNCHANGED";
   const groups: [string, string[]][] = unchanged
@@ -113,6 +114,8 @@ function Case({ row, t }: { row: HistoryCase; t: T }) {
   return (
     <article
       className="review-case"
+      id={id}
+      tabIndex={-1}
       aria-label={`${t("Current case", "현재 사례")} #${row.current}`}
     >
       <div className="review-line">
@@ -199,6 +202,7 @@ export function ReviewReport({
   t: T;
 }) {
   const [filter, setFilter] = useState("all");
+  const id = useId();
   const urgent = r.attention.map((n) => r.cases[n - 1]);
   const ordered = [...urgent, ...r.cases.filter((c) => !r.attention.includes(c.current))];
   const alerts = ordered.filter(alertCase),
@@ -317,9 +321,16 @@ export function ReviewReport({
           {t("No matching cases.", "해당하는 사례가 없습니다.")}
         </p>
       )}
+      <ReviewTriage
+        rows={urgent}
+        matches={matches}
+        id={id}
+        synthetic={r.scope === "SYNTHETIC_REGRESSION_ONLY"}
+        t={t}
+      />
       {ordered.map((row) => (
         <div key={row.current} className={matches(row) ? "" : "review-filtered"}>
-          <Case row={row} t={t} />
+          <Case row={row} id={`${id}-${row.current}`} t={t} />
         </div>
       ))}
     </section>
