@@ -618,9 +618,9 @@ function registry(size = 1, synthetic = false, prepare?: (f: Fixture) => void) {
       record: change as typeof change | null,
     })),
   };
-  function seal(a = assetOwner, b = changeOwner) {
+  function seal(a = assetOwner, b = changeOwner, approved = header) {
     const raw = JSON.stringify({
-      ...header,
+      ...approved,
       kind: "offline_binding_v1",
       asset_spki: spki(a.publicKey),
       change_spki: spki(b.publicKey),
@@ -935,6 +935,496 @@ function schedule(jobs: ReturnType<typeof slot>[], synthetic = false) {
   write("schedule.json", raw);
   return hash(raw);
 }
+
+const alertMode = "--run-alerts";
+function relapse(f: Fixture) {
+  const trial = f.trials[2];
+  write("followup.service.csv", `timestamp_ms,ok,latency_ms\n${trial.window[0] + 4},1,525`);
+  trial.sources.service.sha256 = hash(read("followup.service.csv"));
+}
+
+it("alerts deduplicate recurrence notifications after a verified schedule replay", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const pin = schedule([slot(1, registry(1, false, relapse))]);
+  const prior = run(scheduleMode, pin, output);
+  expect(prior.status, prior.stderr).toBe(1);
+  const publication = join(output, readdirSync(output)[0]);
+  const original = readFileSync(publication);
+  const source = JSON.parse(original.toString()).queue.cases[0];
+  expect(readdirSync(mailbox)).toEqual([]);
+  const first = run(alertMode, pin, output, mailbox);
+  expect(first.status, first.stderr).toBe(1);
+  const summary = JSON.parse(first.stdout);
+  expect(summary).toMatchObject({
+    kind: "offline_alert_run_v1",
+    jobs: [{ state: "REUSED", queue_status: "RECURRENCE", binding_status: "MATCH" }],
+    defense_verdict: null,
+  });
+  const [name] = readdirSync(mailbox);
+  const path = join(mailbox, name);
+  const body = readFileSync(path);
+  expect(name).toBe(hash(body) + ".json");
+  expect(JSON.parse(body.toString())).toEqual({
+    kind: "offline_alert_v1",
+    dataset: "OBSERVATION",
+    scope: "PINNED_RECORDS_ONLY",
+    report_sha256: source.report_sha256,
+    category: "RECURRENCE",
+    metrics: ["latency"],
+    reasons: [],
+    next_action: "REVIEW_RECURRENCE",
+    defense_verdict: null,
+  });
+  const row = { case_number: 1, alert_id: hash(body), category: "RECURRENCE", state: "PUBLISHED" };
+  expect(summary.jobs[0].alerts).toEqual([row]);
+  const stat = lstatSync(path);
+  expect(stat.mode & 0o777).toBe(0o600);
+  const again = run(alertMode, pin, output, mailbox);
+  expect(again.status, again.stderr).toBe(1);
+  expect(JSON.parse(again.stdout).jobs[0].alerts).toEqual([{ ...row, state: "REUSED" }]);
+  expect(readdirSync(mailbox)).toEqual([name]);
+  expect(lstatSync(path).ino).toBe(stat.ino);
+  expect(readFileSync(publication)).toEqual(original);
+});
+
+function cpuChange(f: Fixture, value = 94) {
+  const trial = f.trials[2];
+  write(
+    "followup.resources.csv",
+    `timestamp_ms,cpu_pct,memory_pct\n${trial.window[0] + 5},${value},52`,
+  );
+  trial.sources.resources.sha256 = hash(read("followup.resources.csv"));
+}
+function mail(mailbox: string) {
+  return readdirSync(mailbox)
+    .sort()
+    .map((name) => {
+      const body = readFileSync(join(mailbox, name));
+      expect(name).toBe(hash(body) + ".json");
+      return JSON.parse(body.toString());
+    });
+}
+
+it("alerts separate recurrence, additional review, missing evidence and a register mismatch", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const r = registry(1, false, (f) => {
+    relapse(f);
+    cpuChange(f);
+  });
+  r.assets.cases[0].record!.device_sha256 = wrongReference;
+  r.changes.cases[0].record = null;
+  const result = run(alertMode, schedule([slot(1, r)]), output, mailbox);
+  expect(result.status, result.stderr).toBe(1);
+  const summary = JSON.parse(result.stdout);
+  expect(summary.incomplete).toBe(true);
+  expect(summary.jobs[0].alerts.map((a: { category: string }) => a.category)).toEqual([
+    "RECURRENCE",
+    "REVIEW",
+    "REGISTER_MISMATCH",
+    "EVIDENCE_GAP",
+  ]);
+  const records = mail(mailbox);
+  expect(records).toHaveLength(4);
+  expect(records).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ category: "RECURRENCE", metrics: ["latency"], reasons: [] }),
+      expect.objectContaining({
+        category: "REVIEW",
+        metrics: ["cpu"],
+        next_action: "REVIEW_TREND",
+      }),
+      expect.objectContaining({
+        category: "REGISTER_MISMATCH",
+        reasons: ["ASSET_DEVICE"],
+        next_action: "CHECK_REGISTERS",
+      }),
+      expect.objectContaining({
+        category: "EVIDENCE_GAP",
+        reasons: ["CHANGE_RECORD"],
+        next_action: "COLLECT_EVIDENCE",
+      }),
+    ]),
+  );
+  for (const term of [
+    wrongReference,
+    "CHG-72",
+    "hidden-1",
+    output,
+    mailbox,
+    "collection.sig",
+    "device_sha256",
+  ]) {
+    expect(result.stdout).not.toContain(term);
+    expect(JSON.stringify(records)).not.toContain(term);
+  }
+});
+
+it("alerts include deterioration inside the allowed band but not a recovered metric", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const job = slot(
+    1,
+    registry(1, false, (f) => cpuChange(f, 60)),
+  );
+  const result = run(alertMode, schedule([job]), output, mailbox);
+  expect(result.status, result.stderr).toBe(1);
+  expect(mail(mailbox)).toMatchObject([
+    { category: "REVIEW", metrics: ["cpu"], next_action: "REVIEW_TREND" },
+  ]);
+});
+
+it("alerts preserve a hold without labelling the raw observations a recurrence", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const r = registry(1, false, (f) => {
+    relapse(f);
+    f.trials[2].sources.events.missed = 1;
+  });
+  const result = run(alertMode, schedule([slot(1, r)]), output, mailbox);
+  expect(result.status, result.stderr).toBe(3);
+  expect(mail(mailbox)).toMatchObject([
+    {
+      category: "EVIDENCE_GAP",
+      metrics: [],
+      reasons: expect.arrayContaining(["OBSERVATION_HELD", "followup:events:LOSS"]),
+    },
+  ]);
+  expect(JSON.parse(result.stdout).jobs[0]).toMatchObject({
+    queue_status: "INCONCLUSIVE",
+    incomplete: true,
+    exit: 3,
+  });
+});
+
+it("alerts skip clean repeated returns but report independent disagreements", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const r = registry();
+  const ok = run(alertMode, schedule([slot(1, r)]), output, mailbox);
+  expect(ok.status, ok.stderr).toBe(0);
+  expect(JSON.parse(ok.stdout).jobs[0].alerts).toEqual([]);
+  expect(readdirSync(mailbox)).toEqual([]);
+  r.changes.cases[0].record!.applied_at_ms++;
+  const result = run(alertMode, schedule([slot(1, r)]), output, mailbox);
+  expect(result.status, result.stderr).toBe(1);
+  expect(mail(mailbox)).toMatchObject([
+    { category: "REGISTER_MISMATCH", metrics: [], reasons: ["CHANGE_TIME"] },
+  ]);
+});
+
+it("alerts keep synthetic data separate and cannot elevate a held result", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const r = registry(1, true, relapse);
+  const pin = schedule([slot(1, r)], true);
+  expect(run(alertMode, pin, output, mailbox)).toMatchObject({ status: 2, stdout: "" });
+  const result = run("--run-alerts-synthetic", pin, output, mailbox, "1", "2");
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    incomplete: true,
+    checks: 1,
+  });
+  expect(mail(mailbox)).toMatchObject([
+    {
+      dataset: "SYNTHETIC",
+      scope: "SYNTHETIC_REGRESSION_ONLY",
+      category: "EVIDENCE_GAP",
+      defense_verdict: null,
+    },
+  ]);
+});
+
+it("alerts recover a missing notice without changing an existing event, result or conflict", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const r = registry(1, false, relapse);
+  r.assets.cases[0].record!.device_sha256 = wrongReference;
+  r.changes.cases[0].record = null;
+  const pin = schedule([slot(1, r)]);
+  const send = () => run(alertMode, pin, output, mailbox, "1", "2");
+  const initial = send();
+  expect(initial.status, initial.stderr).toBe(1);
+  const job = JSON.parse(initial.stdout).jobs[0];
+  const [recurrence, mismatch, missing] = job.alerts.map((a: { alert_id: string }) =>
+    join(mailbox, a.alert_id + ".json"),
+  );
+  const preserved = lstatSync(recurrence);
+  const resultPath = join(output, job.result_id + ".json");
+  const first = lstatSync(resultPath);
+  const original = readFileSync(mismatch);
+  writeFileSync(mismatch, Buffer.alloc(original.length, 32));
+  unlinkSync(missing);
+  const failed = send();
+  expect(failed.status).toBe(2);
+  expect(JSON.parse(failed.stdout)).toMatchObject({
+    incomplete: true,
+    checks: 1,
+    jobs: [
+      {
+        state: "ALERT_FAILED",
+        publication_state: "REUSED",
+        attempts: 1,
+        exit: 2,
+        diagnostic_exit: 1,
+        queue_status: "RECURRENCE",
+        binding_status: "MISMATCH",
+        result_id: job.result_id,
+        alerts: [
+          { state: "REUSED" },
+          { state: "FAILED", reason: "RESULT_CONFLICT" },
+          { state: "PUBLISHED" },
+        ],
+      },
+    ],
+  });
+  expect(readFileSync(mismatch)).toEqual(Buffer.alloc(original.length, 32));
+  expect(lstatSync(recurrence).ino).toBe(preserved.ino);
+  expect(lstatSync(resultPath).ino).toBe(first.ino);
+  writeFileSync(mismatch, original);
+  const again = send();
+  expect(again.status, again.stderr).toBe(1);
+  expect(
+    JSON.parse(again.stdout).jobs[0].alerts.every((a: { state: string }) => a.state === "REUSED"),
+  ).toBe(true);
+  expect(mail(mailbox)).toHaveLength(3);
+});
+
+it("alerts separate the two private output trees before writing anything", () => {
+  const output = publicationFolder(),
+    parent = publicationFolder();
+  const nested = mkdtempSync(join(parent, "child-"));
+  const pin = schedule([slot(1, registry(1, false, relapse))]);
+  for (const [results, alerts] of [
+    [output, output],
+    [parent, nested],
+    [nested, parent],
+    [output, dir],
+    [output, join(dir, "slot-001")],
+    [output, ""],
+  ]) {
+    const rejected = run(alertMode, pin, results, alerts);
+    expect(rejected.status).toBe(2);
+    expect(rejected.stdout).toBe("");
+  }
+  expect(readdirSync(output)).toEqual([]);
+  expect(readdirSync(nested)).toEqual([]);
+  expect(readdirSync(parent)).toHaveLength(1);
+});
+
+it("alerts skip invalid and future slots without suppressing an unrelated warning", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const first = slot(1, registry(2, false, relapse));
+  const pending = slot(2, registry(1, false, relapse), 4_000_000_000_000);
+  const last = slot(
+    3,
+    registry(1, false, (f) => cpuChange(f)),
+  );
+  write("slot-001/inbox/hidden-1/ledger.sig", Buffer.alloc(64));
+  const pin = schedule([first, pending, last]);
+  const result = run(alertMode, pin, output, mailbox);
+  expect(result.status).toBe(2);
+  const rows = JSON.parse(result.stdout).jobs;
+  expect(rows).toMatchObject([
+    { state: "FAILED", reason: "SIGNATURE" },
+    { state: "PENDING" },
+    { state: "PUBLISHED", alerts: [{ category: "REVIEW" }] },
+  ]);
+  expect(rows[0].alerts).toBeUndefined();
+  expect(rows[1].alerts).toBeUndefined();
+  expect(mail(mailbox)).toMatchObject([{ category: "REVIEW" }]);
+});
+
+it("alerts reject a changed schedule pin, output collision or forged result before notifying", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const pin = schedule([slot(1, registry(1, false, relapse))]);
+  expect(run(alertMode, wrongReference, output, mailbox)).toMatchObject({ status: 2, stdout: "" });
+  expect(readdirSync(output)).toHaveLength(0);
+  expect(run(scheduleMode, pin, output).status).toBe(1);
+  const path = join(output, readdirSync(output)[0]);
+  writeFileSync(path, "corrupt");
+  const blocked = run(alertMode, pin, output, mailbox);
+  expect(blocked.status).toBe(2);
+  expect(JSON.parse(blocked.stdout).jobs[0]).toMatchObject({
+    state: "FAILED",
+    reason: "RESULT_CONFLICT",
+  });
+  expect(readdirSync(mailbox)).toEqual([]);
+  expect(readFileSync(path, "utf8")).toBe("corrupt");
+});
+
+it("alerts count distinct events across reordered cases and keep current case numbers", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const r = registry(2, false, (f) => {
+    if (f.trials[2].window[0] === 140000) relapse(f);
+    else cpuChange(f);
+  });
+  const job1 = slot(1, r);
+  const batch_sha256 = manifest(r.assets.cases.map((x) => x.trust_sha256).reverse());
+  r.assets.batch_sha256 = r.changes.batch_sha256 = batch_sha256;
+  const job2 = slot(2, {
+    ...r,
+    batch_sha256,
+    seal: () => r.seal(assetOwner, changeOwner, { dataset: "OBSERVATION", batch_sha256 }),
+  });
+  const pin = schedule([job1, job2]);
+  const first = run(alertMode, pin, output, mailbox);
+  expect(first.status, first.stderr).toBe(1);
+  const report = JSON.parse(first.stdout);
+  const [original, reordered] = report.jobs;
+  expect(original.result_id).not.toBe(reordered.result_id);
+  expect(original.alerts).toMatchObject([
+    { category: "RECURRENCE", case_number: 1, state: "PUBLISHED" },
+    { category: "REVIEW", case_number: 2, state: "PUBLISHED" },
+  ]);
+  expect(reordered.alerts).toEqual(
+    original.alerts.map((a: { case_number: number }) => ({
+      ...a,
+      case_number: 3 - a.case_number,
+      state: "REUSED",
+    })),
+  );
+  expect(readdirSync(mailbox)).toHaveLength(2);
+  expect(report.alert_counts).toEqual({ distinct: 2, published: 2, reused: 0, failed: 0 });
+  const replay = run(alertMode, pin, output, mailbox);
+  expect(JSON.parse(replay.stdout).alert_counts).toEqual({
+    distinct: 2,
+    published: 0,
+    reused: 2,
+    failed: 0,
+  });
+});
+
+it("alerts keep the same incident when a register changes but emit a newly found conflict", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const r = registry(1, false, relapse);
+  const old = slot(1, r);
+  r.assets.cases[0].record!.path_sha256 = wrongReference;
+  const pin = schedule([old, slot(2, r)]);
+  const result = run(alertMode, pin, output, mailbox);
+  expect(result.status, result.stderr).toBe(1);
+  const [first, second] = JSON.parse(result.stdout).jobs;
+  expect(second.alerts).toMatchObject([
+    { category: "RECURRENCE", alert_id: first.alerts[0].alert_id, state: "REUSED" },
+    { category: "REGISTER_MISMATCH", state: "PUBLISHED" },
+  ]);
+  expect(readdirSync(mailbox)).toHaveLength(2);
+});
+
+it("alerts isolate a changed follow-up for the same original change", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const first = slot(1, registry(1, false, relapse));
+  const other = slot(
+    2,
+    registry(1, false, (f) => {
+      write("followup.service.csv", "timestamp_ms,ok,latency_ms\n140004,1,535");
+      f.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+    }),
+  );
+  const result = run(alertMode, schedule([first, other]), output, mailbox);
+  expect(result.status, result.stderr).toBe(1);
+  const records = mail(mailbox);
+  expect(records).toHaveLength(2);
+  expect(records[0].report_sha256).not.toBe(records[1].report_sha256);
+  expect(records.map((r) => r.category)).toEqual(["RECURRENCE", "RECURRENCE"]);
+});
+
+it("alerts concurrent writers publish each notice just once", async () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const pin = schedule([slot(1, registry(1, false, relapse))]);
+  const once = () =>
+    new Promise<{ state: string; alert_id: string }>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [cli, alertMode, pin, output, mailbox],
+        { cwd: dir, encoding: "utf8", timeout: 10000 },
+        (error, stdout) => {
+          if (error?.code !== 1) return reject(error ?? Error("recurrence should be retained"));
+          try {
+            resolve(JSON.parse(stdout).jobs[0].alerts[0]);
+          } catch (e) {
+            reject(e);
+          }
+        },
+      );
+    });
+  const results = await Promise.all([once(), once()]);
+  expect(results.map((row) => row.state).sort()).toEqual(["PUBLISHED", "REUSED"]);
+  expect(results[0].alert_id).toBe(results[1].alert_id);
+  expect(readdirSync(mailbox)).toEqual([results[0].alert_id + ".json"]);
+  expect(readdirSync(output)).toHaveLength(1);
+}, 15000);
+
+it("alerts never overwrite or follow a linked message, including on retry", () => {
+  const output = publicationFolder(),
+    mailbox = publicationFolder();
+  const pin = schedule([slot(1, registry(1, false, relapse))]);
+  const initial = run(alertMode, pin, output, mailbox);
+  expect(initial.status, initial.stderr).toBe(1);
+  const path = join(mailbox, readdirSync(mailbox)[0]);
+  const preserved = join(scheduleOutput, "kept-notice");
+  renameSync(path, preserved);
+  symlinkSync(preserved, path);
+  const before = readFileSync(preserved);
+  const result = run(alertMode, pin, output, mailbox, "1", "2");
+  expect(result.status).toBe(2);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    checks: 1,
+    incomplete: true,
+    alert_counts: { distinct: 1, published: 0, reused: 0, failed: 1 },
+  });
+  expect(lstatSync(path).isSymbolicLink()).toBe(true);
+  expect(readFileSync(preserved)).toEqual(before);
+});
+
+it("alerts reject public, linked, or omitted mailboxes even with a future slot", () => {
+  const output = publicationFolder();
+  const mailbox = publicationFolder();
+  const pin = schedule([slot(1, registry(), 4_000_000_000_000)]);
+  const alias = join(scheduleOutput, "aliased-mailbox");
+  symlinkSync(mailbox, alias);
+  expect(run(alertMode, pin, output)).toMatchObject({ status: 2, stdout: "" });
+  expect(run(alertMode, pin, output, alias)).toMatchObject({ status: 2, stdout: "" });
+  chmodSync(mailbox, 0o755);
+  expect(run(alertMode, pin, output, mailbox)).toMatchObject({ status: 2, stdout: "" });
+  chmodSync(mailbox, 0o700);
+  const pending = run(alertMode, pin, output, mailbox);
+  expect(pending.status, pending.stderr).toBe(3);
+  expect(JSON.parse(pending.stdout)).toMatchObject({
+    alert_counts: { distinct: 0, published: 0, reused: 0, failed: 0 },
+    jobs: [{ state: "PENDING", attempts: 0 }],
+  });
+  expect(readdirSync(mailbox)).toEqual([]);
+  expect(readdirSync(output)).toEqual([]);
+});
+
+it("alerts retain a changed gap reason without repeating the earlier register mismatch", () => {
+  const output = publicationFolder();
+  const mailbox = publicationFolder();
+  const r = registry(1, false, (f) => {
+    f.trials[2].sources.events.missed = 1;
+  });
+  r.assets.cases[0].record!.path_sha256 = wrongReference;
+  const first = slot(1, r);
+  r.changes.cases[0].record = null;
+  const result = run(alertMode, schedule([first, slot(2, r)]), output, mailbox);
+  expect(result.status, result.stderr).toBe(1);
+  const report = JSON.parse(result.stdout);
+  expect(report.alert_counts).toEqual({ distinct: 3, published: 3, reused: 0, failed: 0 });
+  expect(report.jobs[1].alerts).toMatchObject([
+    { category: "REGISTER_MISMATCH", state: "REUSED" },
+    { category: "EVIDENCE_GAP", state: "PUBLISHED" },
+  ]);
+  expect(report.jobs[1].alerts[1].alert_id).not.toBe(report.jobs[0].alerts[1].alert_id);
+});
 
 it("schedule can resume without duplicate publication and preserves both verified results", () => {
   const output = publicationFolder();

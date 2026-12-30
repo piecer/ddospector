@@ -283,7 +283,12 @@ async function evaluate(args: string[]) {
     const dataset = mode === "--check-review" ? "OBSERVATION" : "SYNTHETIC";
     return checkReview(input, args[1], args[2], dataset, signedCase);
   }
-  if (mode === "--run-schedule" || mode === "--run-schedule-synthetic") {
+  if (
+    mode === "--run-schedule" ||
+    mode === "--run-schedule-synthetic" ||
+    mode === "--run-alerts" ||
+    mode === "--run-alerts-synthetic"
+  ) {
     return runSchedule(args, input, ingest);
   }
   const binding = mode === "--check-binding" || mode === "--check-binding-synthetic";
@@ -345,6 +350,7 @@ async function evaluate(args: string[]) {
   return { report, exit };
 }
 const checking =
+  process.argv[2]?.startsWith("--run-alerts") ||
   process.argv[2]?.startsWith("--run-schedule") ||
   process.argv[2]?.startsWith("--check-binding") ||
   process.argv[2]?.startsWith("--ingest") ||

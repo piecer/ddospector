@@ -1,6 +1,7 @@
 // Offline only. The approved schedule supplies times and pins, never paths or commands.
 import { setTimeout as delay } from "node:timers/promises";
 import { lstatSync } from "node:fs";
+import { sep } from "node:path";
 import { canonical } from "./pages/scenarios/json";
 import type { reviewBatch } from "./diagnosisBatch";
 import type { openBinding } from "./diagnosisBinding";
@@ -16,6 +17,7 @@ import {
   type Read,
 } from "./diagnosisTrust";
 import { publish, checkOutput } from "./diagnosisPublication";
+import { countAlerts, publishAlerts } from "./diagnosisAlerts";
 
 type Ingest = (
   batch: string,
@@ -56,6 +58,7 @@ async function processJob(
   dataset: Parameters<typeof reviewBatch>[2],
   ingest: Ingest,
   output: string,
+  mailbox?: string,
 ) {
   const { number, id } = job;
   const folder = `slot-${String(number).padStart(3, "0")}`;
@@ -74,7 +77,7 @@ async function processJob(
     }) + "\n",
   );
   const state = publish(output, id, body);
-  return {
+  const publication = {
     state,
     result_id: id,
     result_sha256: digest(body),
@@ -84,6 +87,20 @@ async function processJob(
     incomplete: binding.report.incomplete,
     exit: binding.exit,
   };
+  if (mailbox === undefined) return publication;
+  const alerts = publishAlerts(mailbox, queue.report, binding.report);
+  if (alerts.some((alert) => alert.state === "FAILED")) {
+    return {
+      ...publication,
+      state: "ALERT_FAILED",
+      publication_state: state,
+      diagnostic_exit: binding.exit,
+      incomplete: true,
+      exit: 2,
+      alerts,
+    };
+  }
+  return { ...publication, alerts };
 }
 
 type Outcome = { number: number; due_ms: number; attempts: number } & (
@@ -107,8 +124,12 @@ function jobError(error: unknown) {
 }
 
 export async function runSchedule(args: string[], read: Read, ingest: Ingest) {
-  requireMatch(args.length === 3 || args.length === 5, "SCHEDULE_ARGS");
-  const [mode, pin, output, interval = "1", limit = "1"] = args;
+  const [mode, pin, output] = args;
+  const withAlerts = mode === "--run-alerts" || mode === "--run-alerts-synthetic";
+  const required = withAlerts ? 4 : 3;
+  requireMatch(args.length === required || args.length === required + 2, "SCHEDULE_ARGS");
+  const mailbox = withAlerts ? args[3] : undefined;
+  const [interval = "1", limit = "1"] = args.slice(required);
   const seconds = positive(interval, 3600),
     maxChecks = positive(limit, 60);
   const dataset = mode.endsWith("-synthetic") ? "SYNTHETIC" : "OBSERVATION";
@@ -126,13 +147,20 @@ export async function runSchedule(args: string[], read: Read, ingest: Ingest) {
   while (checks < maxChecks && jobs.some(readyForCheck)) {
     if (checks > 0) await delay(seconds * 1000);
     checkOutput(output);
+    if (mailbox !== undefined) {
+      checkOutput(mailbox);
+      requireMatch(
+        !(mailbox + sep).startsWith(output + sep) && !(output + sep).startsWith(mailbox + sep),
+        "ALERT_DIR",
+      );
+    }
     if (checks > 0) now = Date.now();
     checks++;
     for (const [i, job] of plan.entries()) {
       if (!readyForCheck(jobs[i]) || job.due > now) continue;
       const base = { number: job.number, due_ms: job.due, attempts: jobs[i].attempts + 1 };
       try {
-        const result = await processJob(job, dataset, ingest, output);
+        const result = await processJob(job, dataset, ingest, output, mailbox);
         jobs[i] = { ...base, ...result };
       } catch (error) {
         jobs[i] = { ...base, state: "FAILED", reason: jobError(error), exit: 2 };
@@ -143,9 +171,12 @@ export async function runSchedule(args: string[], read: Read, ingest: Ingest) {
   const incomplete = jobs.some((row) => !("incomplete" in row) || row.incomplete);
   return {
     report: {
-      kind: "offline_schedule_run_v1",
+      kind: withAlerts ? "offline_alert_run_v1" : "offline_schedule_run_v1",
       dataset,
       scope: dataset === "SYNTHETIC" ? "SYNTHETIC_REGRESSION_ONLY" : "PINNED_RECORDS_ONLY",
+      ...(withAlerts
+        ? { alert_counts: countAlerts(jobs.flatMap((row) => ("alerts" in row ? row.alerts : []))) }
+        : {}),
       schedule_sha256: pin,
       started_at_ms: start,
       checked_at_ms: now,
