@@ -304,10 +304,18 @@ for (const portable of [false, true]) {
     await expect(page.getByText("File SHA-256 mismatch")).toBeVisible();
     const gaps = page.getByRole("region", { name: "Shared evidence gaps" });
     await expect(gaps).toHaveCount(0);
+    const ranks = page.getByRole("region", { name: "Recollection priorities" });
+    await expect(ranks).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Source gap changes" })).toHaveCount(0);
     await page.getByRole("button", { name: "Clear fingerprint" }).click();
     const transitions = page.getByRole("region", { name: "Source gap changes" });
     await expect(transitions).toHaveCount(2);
+    const eventsRank = ranks.getByRole("group", { name: "After change · Events" });
+    await expect(eventsRank).toContainText("2 cases");
+    await expect(eventsRank.getByRole("button")).toHaveText(["#3", "#2"]);
+    await expect(ranks).toContainText("Comparison withheld · not ranked: #1");
+    await eventsRank.getByRole("button").last().click();
+    await expect(page.getByRole("article", { name: "Current case #2" })).toBeFocused();
     const detail = page.getByRole("article", { name: "Current case #3" });
     await expect(detail).toContainText("Previous #1 → Current #3");
     await expect(detail).toContainText("Still reported · 1");
@@ -331,6 +339,9 @@ for (const portable of [false, true]) {
       "After change · Events 2 cases",
     );
     await expect(gaps.getByRole("button")).toHaveText(["#3", "#1"]);
+    await expect(ranks.getByRole("group")).toHaveCount(1);
+    await expect(eventsRank.getByRole("button")).toHaveText(["#3"]);
+    await expect(eventsRank).toContainText("Newly reported: 1");
     await gaps.getByRole("button").first().click();
     await expect(page.getByRole("article", { name: "Current case #3" })).toBeFocused();
     await page.getByRole("button", { name: "한국어" }).click();
@@ -339,6 +350,8 @@ for (const portable of [false, true]) {
     await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(1);
     await page.getByLabel("사례 필터").selectOption("alert");
     await expect(korean).toHaveCount(0);
+    const printRanks = page.getByRole("region", { name: "재수집 우선순위" });
+    await expect(printRanks).toHaveCount(0);
     await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(0);
     await page.emulateMedia({ media: "print" });
     await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(2);
@@ -351,6 +364,13 @@ for (const portable of [false, true]) {
     ).toBeVisible();
     await expect(korean.getByRole("heading", { name: "최초 · 서비스 2개 사례" })).toBeVisible();
     await expect(korean.getByRole("button")).toHaveCount(0);
+    await expect(printRanks.getByRole("button")).toHaveCount(0);
+    await expect(printRanks.getByRole("heading", { level: 4 })).toHaveText([
+      "1. 조치 직후 · 장비 이벤트",
+      "2. 최초 · 서비스",
+    ]);
+    await expect(printRanks).toContainText("계속 보고: 2", { useInnerText: true });
+    await expect(printRanks).toContainText("후속 · 자원: #3", { useInnerText: true });
     await page.emulateMedia({ media: "screen" });
     await page.getByRole("button", { name: "English" }).click();
     const replace = page.waitForEvent("filechooser");

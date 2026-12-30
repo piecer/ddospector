@@ -5,6 +5,7 @@ import { guidance } from "./diagnosis";
 import { label, type Translate as T } from "./historyLabels";
 import { ReviewTriage } from "./ReviewTriage";
 import { ReviewGaps } from "./ReviewGaps";
+import { ReviewPriorities } from "./ReviewPriorities";
 import { gapChanges, ReviewGapChanges } from "./ReviewGapChanges";
 import {
   alertCase,
@@ -340,6 +341,13 @@ export function ReviewReport({
           {t("No matching cases.", "해당하는 사례가 없습니다.")}
         </p>
       )}
+      <ReviewPriorities
+        changes={changes}
+        matches={matches}
+        synthetic={r.scope === "SYNTHETIC_REGRESSION_ONLY"}
+        id={id}
+        t={t}
+      />
       <ReviewGaps
         rows={urgent}
         matches={matches}
