@@ -533,6 +533,103 @@ function gapsReport() {
   return { ...base, cases, status: "INCONCLUSIVE", attention: [3, 1, 2], pending: [1, 3] };
 }
 
+it("ranks recollection targets by distinct current cases, then by recurring cases", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.cases[0].previous_blockers = ["after:events:LOSS", "followup:resources:LOSS"];
+  r.cases[0].current_blockers.push("followup:resources:LOSS", "before:service:EMPTY");
+  r.cases[1].previous_blockers = ["after:events:LOSS", "after:events:COVERAGE"];
+  r.cases[2].current_blockers.push("followup:resources:LOSS", "before:service:EMPTY");
+  choose(input, JSON.stringify(r));
+  await screen.findByRole("region", { name: "History comparison" });
+  const panel = screen.getByRole("region", { name: "Recollection priorities" });
+  const groups = within(panel).getAllByRole("group");
+  expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual([
+    "After change · Events",
+    "Follow-up · Resources",
+    "Baseline · Service",
+  ]);
+  expect(groups[0]).toHaveTextContent("3 cases");
+  expect(groups[0]).toHaveTextContent("Still reported: 2");
+  expect(groups[0]).toHaveTextContent("Newly reported: 2");
+  expect(
+    within(groups[0])
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["#3", "#1", "#2"]);
+  fireEvent.click(within(groups[0]).getAllByRole("button")[0]);
+  expect(screen.getByRole("article", { name: "Current case #3" })).toHaveFocus();
+});
+
+it("separates earlier-only reasons and withheld comparisons from current priorities", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.cases[0].previous_blockers = ["before:service:LOSS", "before:service:EXCLUDED"];
+  r.cases[0].current_blockers = ["FOLLOWUP_TIME", "after:service:LOSS", "followup:service:LOSS"];
+  r.cases[1].blockers.push("FOLLOWUP_TIME");
+  r.cases[2].blockers.push("BASIS_CHANGED");
+  choose(input, JSON.stringify(r));
+  const panel = await screen.findByRole("region", { name: "Recollection priorities" });
+  expect(
+    within(panel)
+      .getAllByRole("group")
+      .map((g) => g.getAttribute("aria-label")),
+  ).toEqual(["After change · Service", "Follow-up · Service"]);
+  expect(panel).toHaveTextContent("Previous only · not ranked");
+  expect(panel).toHaveTextContent("Baseline · Service: #1");
+  expect(panel).not.toHaveTextContent("#1, #1");
+  expect(panel).toHaveTextContent("Comparison withheld · not ranked: #3, #2");
+  expect(panel).not.toHaveTextContent("Events");
+});
+
+it("recalculates ranks after filtering, including ties in attention order", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.cases[0].previous_blockers = ["after:events:LOSS"];
+  r.cases[1].previous_blockers = ["after:events:LOSS"];
+  r.cases[2].previous_blockers = ["followup:events:LOSS"];
+  r.cases[2].current_blockers = ["followup:events:LOSS"];
+  choose(input, JSON.stringify(r));
+  const panel = await screen.findByRole("region", { name: "Recollection priorities" });
+  const groups = () => within(panel).getAllByRole("group");
+  expect(groups()[0]).toHaveTextContent("1. After change · Events");
+  fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "pending" } });
+  expect(groups()[0]).toHaveTextContent("1. Follow-up · Events");
+  expect(groups()[1]).toHaveTextContent("2. After change · Events");
+  expect(groups()[1]).toHaveTextContent("Still reported: 1");
+  expect(
+    within(panel)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["#3", "#1"]);
+  fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "gaps" } });
+  expect(groups()).toHaveLength(1);
+  expect(groups()[0]).toHaveTextContent("2 cases");
+});
+
+it("keeps exclusions visible without a ranked target and clears them on replacement", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.scope = "SYNTHETIC_REGRESSION_ONLY";
+  for (const row of r.cases) {
+    row.previous_blockers.push("SYNTHETIC");
+    row.current_blockers = ["SYNTHETIC"];
+  }
+  r.cases[0].blockers.push("REUSED_FOLLOWUP");
+  choose(input, JSON.stringify(r));
+  await screen.findByRole("region", { name: "History comparison" });
+  const panel = screen.getByRole("region", { name: "Recollection priorities" });
+  expect(within(panel).queryByRole("group")).toBeNull();
+  expect(panel).toHaveTextContent("Synthetic only");
+  expect(panel).toHaveTextContent("No current reasons to rank");
+  expect(panel).toHaveTextContent("After change · Events: #3, #2");
+  expect(panel).toHaveTextContent("Comparison withheld · not ranked: #1");
+  expect(panel).toHaveTextContent("does not prove resolution");
+  choose(input, JSON.stringify(report()));
+  await screen.findByText("525 ms");
+  expect(screen.queryByRole("region", { name: "Recollection priorities" })).toBeNull();
+});
+
 it("distinguishes continuing, newly listed and no longer listed source reasons per matched case", async () => {
   const input = openViewer();
   const r = gapsReport();
@@ -582,6 +679,7 @@ it("does not compare a removed case with a new case reusing its number, or count
   const r = gapsReport();
   const first = r.cases[0];
   Object.assign(first, {
+    previous: 1,
     observation: "UNCHANGED",
     blockers: [],
     previous_blockers: first.current_blockers,
@@ -595,9 +693,9 @@ it("does not compare a removed case with a new case reusing its number, or count
     previous_blockers: [],
     blockers: [],
   });
-  choose(input, JSON.stringify({ ...r, added: [3], removed: [1] }));
+  choose(input, JSON.stringify({ ...r, added: [3], removed: [3] }));
   const panel = await screen.findByRole("region", { name: "History comparison" });
-  expect(panel).toHaveTextContent("Missing from current report: #1");
+  expect(panel).toHaveTextContent("Missing from current report: #3");
   expect(panel).toHaveTextContent("Absence does not mean resolution");
   expect(within(panel).getAllByRole("region", { name: "Source gap changes" })).toHaveLength(1);
   const replay = within(panel).getByRole("article", { name: "Current case #1" });
@@ -607,6 +705,12 @@ it("does not compare a removed case with a new case reusing its number, or count
   const added = within(panel).getByRole("article", { name: "Current case #3" });
   expect(added).toHaveTextContent("New case · no baseline");
   expect(added).not.toHaveTextContent("Newly reported");
+  const priorities = within(panel).getByRole("region", { name: "Recollection priorities" });
+  expect(
+    within(priorities)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["#2"]);
 });
 
 it("compares exact phase and source codes, never a shortened preview or a generic hold", async () => {
