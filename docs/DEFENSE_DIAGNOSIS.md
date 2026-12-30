@@ -178,6 +178,9 @@ node "$work/diagnose.mjs" --project < ddospector-project.json
 완료본과 일치할 때만 재사용한다. 단회 명령을 외부 타이머에서 호출하거나 한정된 간격·횟수를 지정할 수 있다.
 일반 `--ingest`와 `--check-binding` 명령은 계속 원본을 읽고 표준 출력에만 결과를 쓴다.
 
+[로컬 알림함](OFFLINE_ALERTS.md)은 재이탈·추가 검토·원장 불일치·자료 부족을 구분한다. `--run-alerts`를
+사용하면 같은 진단과 같은 사유의 알림을 한 번만 게시한다. 알림이 기존 파일과 같더라도 진단 경고는 유지한다.
+
 <a id="offline-intake"></a>
 ## 기존 관측 묶음 자동 반입
 
