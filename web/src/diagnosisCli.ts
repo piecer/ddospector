@@ -21,6 +21,7 @@ import {
   openTrust,
   requireMatch,
   TrustError,
+  type BindingFacts,
   type Cohort,
   type Read,
   type ReviewGroup,
@@ -28,6 +29,7 @@ import {
 import { score } from "./diagnosisAccuracy";
 import { reviewBatch } from "./diagnosisBatch";
 import { discover } from "./diagnosisIntake";
+import { openBinding } from "./diagnosisBinding";
 import { checkReview } from "./diagnosisReview";
 import { compareReviews, historySnapshot } from "./diagnosisHistory";
 
@@ -187,8 +189,13 @@ function writeReport(text: string) {
     process.stdout.write(text, (error) => (error ? reject(error) : resolve()));
   });
 }
-async function signedReview(pin: string, group: Cohort | ReviewGroup, read: Read) {
-  const result = await rawReview(true, openTrust(pin, read, group), read);
+async function signedReview(
+  pin: string,
+  group: Cohort | ReviewGroup,
+  read: Read,
+  onBinding?: (facts: BindingFacts) => void,
+) {
+  const result = await rawReview(true, openTrust(pin, read, group, onBinding), read);
   if (!("provenance" in result) || !result.provenance || !result.change) throw Error();
   return { ...result, provenance: result.provenance, change: result.change };
 }
@@ -248,22 +255,27 @@ async function evaluate(args: string[]) {
     const dataset = mode === "--check-review" ? "OBSERVATION" : "SYNTHETIC";
     return checkReview(input, args[1], args[2], dataset, signedCase);
   }
-  if (mode === "--ingest" || mode === "--ingest-synthetic") {
-    if (args.length !== 2) throw Error();
+  const binding = mode === "--check-binding" || mode === "--check-binding-synthetic";
+  if (binding || mode === "--ingest" || mode === "--ingest-synthetic") {
+    if (args.length !== (binding ? 3 : 2)) throw Error();
     // reviewBatch authenticates the entire list before calling its first reader.
     let folders: ReturnType<typeof discover> | undefined;
-    const dataset = mode === "--ingest" ? "OBSERVATION" : "SYNTHETIC";
+    const dataset = mode.endsWith("-synthetic") ? "SYNTHETIC" : "OBSERVATION";
+    const registers = binding ? openBinding(input, reference, args[2], dataset) : undefined;
     const result = await reviewBatch(input, reference, dataset, async (_, pin, group, read) => {
       folders ??= discover(read);
       const path = folders.get(pin);
       requireMatch(path, "INBOX_MISSING");
       folders.delete(pin);
-      return signedReview(pin, group, (leaf, limit, optional) =>
-        read(`${path}/${leaf}`, limit, optional),
+      return signedReview(
+        pin,
+        group,
+        (leaf, limit, optional) => read(`${path}/${leaf}`, limit, optional),
+        registers?.check,
       );
     });
     requireMatch(folders?.size === 0, "INBOX_EXTRA");
-    return result;
+    return registers ? registers.finish(result) : result;
   }
   if (mode === "--review-batch" || mode === "--review-synthetic") {
     if (args.length !== 2) throw Error();
@@ -317,6 +329,7 @@ async function evaluate(args: string[]) {
   return { report, exit };
 }
 const checking =
+  process.argv[2]?.startsWith("--check-binding") ||
   process.argv[2]?.startsWith("--ingest") ||
   process.argv[2]?.startsWith("--check-review") ||
   process.argv[2]?.startsWith("--compare-reviews") ||

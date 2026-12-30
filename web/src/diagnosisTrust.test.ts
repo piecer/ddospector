@@ -556,6 +556,350 @@ function freshInbox() {
   mkdirSync(inbox);
 }
 
+const bindMode = "--check-binding";
+const assetOwner = generateKeyPairSync("ed25519");
+const changeOwner = generateKeyPairSync("ed25519");
+function registry(size = 1, synthetic = false, prepare?: (f: Fixture) => void) {
+  freshInbox();
+  const dataset = synthetic ? "SYNTHETIC" : "OBSERVATION";
+  const items = Array.from({ length: size }, (_, i) => {
+    const f = fixture(i);
+    f.collection.dataset = f.trust.dataset = dataset;
+    prepare?.(f);
+    const pin = f.stage(`inbox/hidden-${size - i}`);
+    return {
+      pin,
+      asset: {
+        ...target,
+        points: { ...points },
+        clock_source_sha256: hash("clock-reference"),
+        coverage: [99000, 150000] as number[] | null,
+        runs: f.trials.map((row) => ({
+          phase: row.phase,
+          run_sha256: row.run_sha256,
+          snapshot_sha256: row.snapshot_sha256,
+          evidence_sha256: row.evidence_sha256,
+          config_sha256: row.config_sha256,
+          window: [...row.window],
+        })),
+      },
+      change: {
+        ...target,
+        change_sha256: f.ledger.change_sha256,
+        applied_at_ms: applied,
+        previous_config_sha256: hash("old"),
+        applied_config_sha256: hash("new"),
+        coverage: [99000, 150000] as number[] | null,
+        transitions: 1 as number | null,
+      },
+    };
+  });
+  const batch_sha256 = manifest(
+    items.map((row) => row.pin),
+    dataset,
+  );
+  const header = { dataset, batch_sha256 };
+  const assets = {
+    ...header,
+    kind: "asset_register_v1",
+    cases: items.map(({ pin, asset }) => ({
+      trust_sha256: pin,
+      record: asset as typeof asset | null,
+    })),
+  };
+  const changes = {
+    ...header,
+    kind: "change_register_v1",
+    cases: items.map(({ pin, change }) => ({
+      trust_sha256: pin,
+      record: change as typeof change | null,
+    })),
+  };
+  function seal(a = assetOwner, b = changeOwner) {
+    const raw = JSON.stringify({
+      ...header,
+      kind: "offline_binding_v1",
+      asset_spki: spki(a.publicKey),
+      change_spki: spki(b.publicKey),
+      assets_sha256: receipt("assets", assets, a.privateKey),
+      changes_sha256: receipt("changes", changes, b.privateKey),
+    });
+    write("binding.json", raw);
+    return hash(raw);
+  }
+  const check = () => run(synthetic ? "--check-binding-synthetic" : bindMode, batch_sha256, seal());
+  return { batch_sha256, assets, changes, seal, check };
+}
+
+it("asset and ledger binding checks signed registers in manifest order against the actual queue", () => {
+  const r = registry(2);
+  r.assets.cases.reverse();
+  const expected = run(intake, r.batch_sha256);
+  expect(expected.status).toBe(0);
+  const pin = r.seal();
+  const result = run(bindMode, r.batch_sha256, pin);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({
+    kind: "offline_binding_check_v1",
+    scope: "PINNED_RECORDS_ONLY",
+    dataset: "OBSERVATION",
+    batch_sha256: r.batch_sha256,
+    binding_sha256: pin,
+    queue_sha256: hash(expected.stdout),
+    queue_status: "REPEATED_RETURN",
+    status: "MATCH",
+    incomplete: false,
+    defense_verdict: null,
+    counts: { total: 2, matched: 2, mismatch: 0, unconfirmed: 0 },
+    cases: [1, 2].map((number) => ({ number, status: "MATCH", mismatches: [], unknown: [] })),
+  });
+  expect(run(bindMode, r.batch_sha256, pin).stdout).toBe(result.stdout);
+});
+
+type Register = ReturnType<typeof registry>;
+type AssetRow = NonNullable<Register["assets"]["cases"][number]["record"]>;
+type ChangeRow = NonNullable<Register["changes"]["cases"][number]["record"]>;
+const wrongReference = hash("not the observed reference");
+const bindingMismatches: [string, (a: AssetRow, c: ChangeRow) => void][] = [
+  ["ASSET_DEVICE", (a) => (a.device_sha256 = wrongReference)],
+  ["ASSET_PATH", (a) => (a.path_sha256 = wrongReference)],
+  ["ASSET_CLOCK", (a) => (a.clock_source_sha256 = wrongReference)],
+  ["POINT:events", (a) => (a.points.events = wrongReference)],
+  ["POINT:egress", (a) => (a.points.egress = wrongReference)],
+  ["before:RUN", (a) => (a.runs[0].run_sha256 = wrongReference)],
+  ["followup:SNAPSHOT", (a) => (a.runs[2].snapshot_sha256 = wrongReference)],
+  ["after:EVIDENCE", (a) => (a.runs[1].evidence_sha256 = wrongReference)],
+  ["before:WINDOW", (a) => a.runs[0].window[1]++],
+  ["followup:WINDOW", (a) => a.runs[2].window[0]--],
+  ["before:CONFIG", (a) => (a.runs[0].config_sha256 = wrongReference)],
+  ["after:CONFIG", (a) => (a.runs[1].config_sha256 = wrongReference)],
+  ["followup:CONFIG", (a) => (a.runs[2].config_sha256 = wrongReference)],
+  ["CHANGE_DEVICE", (_, c) => (c.device_sha256 = wrongReference)],
+  ["CHANGE_PATH", (_, c) => (c.path_sha256 = wrongReference)],
+  ["CHANGE_RECORD", (_, c) => (c.change_sha256 = wrongReference)],
+  ["CHANGE_TIME", (_, c) => c.applied_at_ms++],
+  ["PREVIOUS_CONFIG", (_, c) => (c.previous_config_sha256 = wrongReference)],
+  ["APPLIED_CONFIG", (_, c) => (c.applied_config_sha256 = wrongReference)],
+];
+it.each(bindingMismatches)(
+  "binding mismatch identifies %s even with an intact observation",
+  (code, alter) => {
+    const r = registry();
+    alter(r.assets.cases[0].record!, r.changes.cases[0].record!);
+    const result = r.check();
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "MISMATCH",
+      queue_status: "REPEATED_RETURN",
+      defense_verdict: null,
+      counts: { mismatch: 1, matched: 0 },
+      cases: [{ number: 1, status: "MISMATCH", mismatches: [code], unknown: [] }],
+    });
+    expect(result.stdout).not.toContain(wrongReference);
+  },
+);
+
+it("binding mismatch keeps separate unknowns and does not credit an absent register entry", () => {
+  const r = registry(3);
+  r.assets.cases[0].record = null;
+  r.changes.cases[0].record!.path_sha256 = wrongReference;
+  r.changes.cases[1].record = null;
+  const result = r.check();
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "MISMATCH",
+    incomplete: true,
+    counts: { total: 3, mismatch: 1, unconfirmed: 1, matched: 1 },
+    cases: [
+      { number: 1, status: "MISMATCH", mismatches: ["CHANGE_PATH"], unknown: ["ASSET_RECORD"] },
+      { number: 2, status: "UNCONFIRMED", unknown: ["CHANGE_RECORD"] },
+      { number: 3, status: "MATCH" },
+    ],
+  });
+});
+
+it("binding holds two missing records without turning a clean queue into a match", () => {
+  const r = registry();
+  r.assets.cases[0].record = null;
+  r.changes.cases[0].record = null;
+  const result = r.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "UNCONFIRMED",
+    incomplete: true,
+    counts: { matched: 0, unconfirmed: 1 },
+    cases: [{ unknown: ["ASSET_RECORD", "CHANGE_RECORD"] }],
+  });
+});
+
+const partialRegisters: [string, (a: AssetRow, c: ChangeRow) => void][] = [
+  ["ASSET_COVERAGE", (a) => (a.coverage = null)],
+  ["ASSET_COVERAGE", (a) => (a.coverage = [100001, 150000])],
+  ["ASSET_COVERAGE", (a) => (a.coverage = [99000, 140008])],
+  ["CHANGE_COVERAGE", (_, c) => (c.coverage = null)],
+  ["CHANGE_COVERAGE", (_, c) => (c.coverage = [99000, 140008])],
+  ["CHANGE_COUNT", (_, c) => (c.transitions = null)],
+];
+it.each(partialRegisters)("binding holds incomplete %s at row %#", (code, alter) => {
+  const r = registry();
+  alter(r.assets.cases[0].record!, r.changes.cases[0].record!);
+  const result = r.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "UNCONFIRMED",
+    incomplete: true,
+    cases: [{ unknown: [code] }],
+  });
+});
+
+it("binding mismatch compares transition counts only for the same ledger interval", () => {
+  const r = registry();
+  const change = r.changes.cases[0].record!;
+  change.transitions = 2;
+  change.coverage = [99000, 141000];
+  const conflict = r.check();
+  expect(conflict.status, conflict.stderr).toBe(1);
+  expect(JSON.parse(conflict.stdout).cases[0].mismatches).toEqual(["CHANGE_COUNT"]);
+  change.coverage = [99000, 142000];
+  const held = r.check();
+  expect(held.status, held.stderr).toBe(3);
+  expect(JSON.parse(held.stdout).cases[0].unknown).toEqual(["CHANGE_COUNT"]);
+});
+
+it("binding uses all observation windows and their individual clock bounds for coverage", () => {
+  const r = registry(1, false, (f) => {
+    f.trials[1].clock_error_ms = 21000;
+    f.trials[1].clock_proof_sha256 = calibration("after", f.trials[1].run_sha256, 21000);
+  });
+  r.assets.cases[0].record!.coverage = [100000, 140009];
+  r.changes.cases[0].record!.coverage = [100000, 140009];
+  const result = r.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout).cases[0].unknown).toEqual([
+    "ASSET_COVERAGE",
+    "CHANGE_COVERAGE",
+    "OBSERVATION_HELD",
+  ]);
+});
+
+it("binding accepts exact closed coverage and cannot clear an existing observation hold", () => {
+  const r = registry(1, false, (f) => {
+    f.trials[1].sources.events.missed = 1;
+  });
+  r.assets.cases[0].record!.coverage = [100000, 140009];
+  r.changes.cases[0].record!.coverage = [100000, 140009];
+  const result = r.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "UNCONFIRMED",
+    queue_status: "INCONCLUSIVE",
+    incomplete: true,
+    cases: [{ unknown: ["OBSERVATION_HELD"] }],
+  });
+});
+
+it("binding does not hide a recurrence when the external records are missing", () => {
+  const r = registry(1, false, (f) => {
+    write("followup.service.csv", "timestamp_ms,ok,latency_ms\n140004,1,525");
+    f.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+  });
+  r.assets.cases[0].record = null;
+  const result = r.check();
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "UNCONFIRMED",
+    queue_status: "RECURRENCE",
+    incomplete: true,
+    defense_verdict: null,
+  });
+});
+
+function bindingError(batchPin: string, pin: string, code: string) {
+  const result = run(bindMode, batchPin, pin);
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe(`Provenance rejected: ${code}.\n`);
+}
+
+it("binding rejects wrong signer, pin, signature or scope before issuing any comparison", () => {
+  const r = registry();
+  bindingError(r.batch_sha256, wrongReference, "BINDING_PIN");
+  bindingError(wrongReference, r.seal(), "REGISTER_SCOPE");
+  bindingError(r.batch_sha256, r.seal(assetOwner, assetOwner), "REGISTER_SIGNER");
+  bindingError(r.batch_sha256, r.seal(collector), "REGISTER_SIGNER");
+  bindingError(r.batch_sha256, r.seal(assetOwner, historian), "REGISTER_SIGNER");
+  const pin = r.seal();
+  write("changes.sig", Buffer.alloc(64));
+  bindingError(r.batch_sha256, pin, "SIGNATURE");
+  r.changes.batch_sha256 = wrongReference;
+  bindingError(r.batch_sha256, r.seal(), "REGISTER_SCOPE");
+  r.changes.batch_sha256 = r.batch_sha256;
+  r.assets.dataset = "SYNTHETIC";
+  bindingError(r.batch_sha256, r.seal(), "REGISTER_SCOPE");
+});
+
+it("binding rejects duplicate, omitted or unlisted records instead of cross-matching by position", () => {
+  const r = registry(2);
+  r.changes.cases.pop();
+  bindingError(r.batch_sha256, r.seal(), "REGISTER_CASE");
+  r.changes.cases.push(r.changes.cases[0]);
+  bindingError(r.batch_sha256, r.seal(), "REGISTER_CASE");
+  r.changes.cases[1] = { trust_sha256: r.assets.cases[1].trust_sha256, record: null };
+  r.assets.cases.push({ trust_sha256: wrongReference, record: null });
+  bindingError(r.batch_sha256, r.seal(), "REGISTER_CASE");
+});
+
+it("binding rejects a last-case ledger failure even after an earlier register mismatch", () => {
+  const r = registry(2);
+  r.assets.cases[0].record!.path_sha256 = wrongReference;
+  write("inbox/hidden-1/ledger.sig", Buffer.alloc(64));
+  bindingError(r.batch_sha256, r.seal(), "SIGNATURE");
+});
+
+it("binding rejects a malformed final register and a linked input without exposing the path", () => {
+  const r = registry(2);
+  r.changes.cases[1].record!.coverage = [120000, 110000];
+  bindingError(r.batch_sha256, r.seal(), "SCHEMA");
+  r.changes.cases[1].record = null;
+  r.assets.cases[1].record!.runs.reverse();
+  bindingError(r.batch_sha256, r.seal(), "REGISTER_RUNS");
+  const pin = r.seal();
+  renameSync(join(dir, "assets.json"), join(dir, "hidden-data"));
+  symlinkSync(join(dir, "hidden-data"), join(dir, "assets.json"));
+  try {
+    expect(run(bindMode, r.batch_sha256, pin)).toMatchObject({
+      status: 2,
+      stdout: "",
+      stderr: "Invalid or missing diagnostic review input.\n",
+    });
+  } finally {
+    unlinkSync(join(dir, "assets.json"));
+  }
+});
+
+it("binding synthetic stays unconfirmed and cannot be relabelled by changing the mode", () => {
+  const synthetic = registry(1, true);
+  const first = synthetic.seal();
+  bindingError(synthetic.batch_sha256, first, "REGISTER_SCOPE");
+  const result = synthetic.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    status: "UNCONFIRMED",
+    incomplete: true,
+    defense_verdict: null,
+    cases: [{ status: "UNCONFIRMED", unknown: ["OBSERVATION_HELD"] }],
+  });
+  synthetic.changes.cases[0].record!.device_sha256 = wrongReference;
+  const mismatch = synthetic.check();
+  expect(mismatch.status, mismatch.stderr).toBe(1);
+  expect(JSON.parse(mismatch.stdout)).toMatchObject({ status: "MISMATCH", incomplete: true });
+  const observation = registry();
+  expect(
+    run("--check-binding-synthetic", observation.batch_sha256, observation.seal()),
+  ).toMatchObject({ status: 2, stdout: "" });
+});
+
 it("intake matches pinned order without renaming folders or reading numbered cases", () => {
   freshInbox();
   const first = fixture().stage("case-001");
