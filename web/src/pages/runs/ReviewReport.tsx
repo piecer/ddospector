@@ -5,6 +5,7 @@ import { guidance } from "./diagnosis";
 import { label, type Translate as T } from "./historyLabels";
 import { ReviewTriage } from "./ReviewTriage";
 import { ReviewGaps } from "./ReviewGaps";
+import { gapChanges, ReviewGapChanges } from "./ReviewGapChanges";
 import {
   alertCase,
   heldCase,
@@ -102,15 +103,26 @@ function Change({ item, t }: { item: Difference; t: T }) {
   );
 }
 
-function Case({ row, id, t }: { row: HistoryCase; id: string; t: T }) {
+function Case({
+  row,
+  id,
+  changes,
+  t,
+}: {
+  row: HistoryCase;
+  id: string;
+  changes: ReturnType<typeof gapChanges>;
+  t: T;
+}) {
   const advisory = guidance[row.next_action];
   const unchanged = row.observation === "UNCHANGED";
+  const split = changes && !changes.withheld ? changes : null;
   const groups: [string, string[]][] = unchanged
     ? [[t("Previous and current", "이전·현재 공통"), row.current_blockers]]
     : [
         [t("Comparison", "이력 비교"), row.blockers],
-        [t("Previous", "이전"), row.previous_blockers],
-        [t("Current", "현재"), row.current_blockers],
+        [t("Previous", "이전"), split?.previousOther ?? row.previous_blockers],
+        [t("Current", "현재"), split?.currentOther ?? row.current_blockers],
       ];
   return (
     <article
@@ -141,6 +153,7 @@ function Case({ row, id, t }: { row: HistoryCase; id: string; t: T }) {
         {!unchanged && row.previous_status && `${label(row.previous_status, t)} → `}
         <strong>{label(row.current_status, t)}</strong>
       </p>
+      {changes && <ReviewGapChanges row={row} changes={changes} t={t} />}
       {groups.map(
         ([where, reasons]) =>
           reasons.length > 0 && (
@@ -208,13 +221,17 @@ export function ReviewReport({
   const ordered = [...urgent, ...r.cases.filter((c) => !r.attention.includes(c.current))];
   const alerts = ordered.filter(alertCase),
     holds = ordered.filter(heldCase);
-  const matches = (row: HistoryCase) =>
-    filter === "all" ||
-    (filter === "alert"
-      ? alerts.includes(row)
-      : filter === "held"
-        ? holds.includes(row)
-        : r.pending.includes(row.current));
+  const changes = new Map(ordered.map((row) => [row, gapChanges(row)]));
+  const matches = (row: HistoryCase) => {
+    if (filter === "gaps") {
+      const delta = changes.get(row);
+      return !!delta && !delta.withheld && !!(delta.added.length || delta.absent.length);
+    }
+    if (filter === "alert") return alerts.includes(row);
+    if (filter === "held") return holds.includes(row);
+    if (filter === "pending") return r.pending.includes(row.current);
+    return filter === "all";
+  };
   return (
     <section className="review-report" aria-label={t("History comparison", "이력 비교")}>
       <div className="review-line">
@@ -305,6 +322,7 @@ export function ReviewReport({
             <option value="alert">{t("With alerts", "경고 있음")}</option>
             <option value="held">{t("On hold", "판단 보류")}</option>
             <option value="pending">{t("Awaiting review", "미검토")}</option>
+            <option value="gaps">{t("Source reasons changed", "자료 보완 사유 변경")}</option>
           </select>
         </Field>
         <Button onClick={() => window.print()}>
@@ -338,7 +356,7 @@ export function ReviewReport({
       />
       {ordered.map((row) => (
         <div key={row.current} className={matches(row) ? "" : "review-filtered"}>
-          <Case row={row} id={`${id}-${row.current}`} t={t} />
+          <Case row={row} id={`${id}-${row.current}`} changes={changes.get(row) ?? null} t={t} />
         </div>
       ))}
     </section>
