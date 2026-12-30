@@ -6,7 +6,7 @@ import type { diagnose } from "./pages/runs/diagnosis";
 import type { verifyChange } from "./pages/runs/changeRecord";
 
 const phases = ["before", "after", "followup"] as const;
-const roles = ["ingress", "egress", "events", "service", "resources"] as const;
+export const roles = ["ingress", "egress", "events", "service", "resources"] as const;
 const samples = new Set<string>(sampleCatalog.flatMap((s) => [s.ingress.sha256, s.egress.sha256]));
 const anchors = ["run_sha256", "snapshot_sha256", "evidence_sha256"] as const;
 const target = ["device_sha256", "path_sha256"] as const;
@@ -40,13 +40,13 @@ export function hash(value: unknown) {
   requireMatch(typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
   return value;
 }
-function uint(value: unknown, max = 4294967295999) {
+export function uint(value: unknown, max = 4294967295999) {
   requireMatch(
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max,
   );
   return value;
 }
-function interval(value: unknown) {
+export function interval(value: unknown) {
   requireMatch(Array.isArray(value) && value.length === 2);
   const first = uint(value[0]),
     last = uint(value[1]);
@@ -73,14 +73,14 @@ export function publicKey(value: unknown) {
 }
 export function signed(
   read: Read,
-  name: "collection" | "ledger" | "truth" | "decisions",
+  name: "collection" | "ledger" | "truth" | "decisions" | "assets" | "changes",
   key: KeyObject,
   expected: unknown,
 ) {
   const raw = bytes(
     read,
     name + ".json",
-    name === "truth" ? 65536 : name === "ledger" ? 4096 : 16384,
+    name === "truth" || name === "assets" ? 65536 : name === "ledger" ? 4096 : 16384,
   );
   const signature = bytes(read, name + ".sig", 64);
   requireMatch(signature.length === 64 && verify(null, raw, key, signature), "SIGNATURE");
@@ -262,7 +262,28 @@ export type Cohort = {
 };
 // Unlabelled reviews use the same dataset and identity fences, but have no truth signer.
 export type ReviewGroup = { assessor: null; dataset: string; identities: Set<string> };
-export function openTrust(pin: string, read: Read, cohort?: Cohort | ReviewGroup) {
+// A binding check consumes verified facts in memory, never the public summary or a second read.
+export type BindingFacts = {
+  pin: string;
+  collector: KeyObject;
+  historian: KeyObject;
+  device: string;
+  path: string;
+  clock: string;
+  points: Fields;
+  runs: Fields[];
+  windows: ReturnType<typeof checkWindow>[];
+  change: Change;
+  previous: string;
+  applied: string;
+  history: ReturnType<typeof checkHistory>;
+};
+export function openTrust(
+  pin: string,
+  read: Read,
+  cohort?: Cohort | ReviewGroup,
+  onBinding?: (facts: BindingFacts) => void,
+) {
   const raw = bytes(read, "trust.json", 8192);
   requireMatch(hash(pin) === digest(raw), "TRUST_PIN");
   const trust = fields(decode(raw), [
@@ -385,6 +406,21 @@ export function openTrust(pin: string, read: Read, cohort?: Cohort | ReviewGroup
       return checkWindow(phase, trial, row, timing[i], points, deadline, clock, blockers);
     });
     const history = checkHistory(ledger, change, windows, clock, blockers);
+    onBinding?.({
+      pin,
+      collector,
+      historian,
+      device: hash(trust.device_sha256),
+      path: hash(trust.path_sha256),
+      clock: reference,
+      points,
+      runs,
+      windows,
+      change,
+      history,
+      previous: hash(ledger.previous_config_sha256),
+      applied: hash(ledger.applied_config_sha256),
+    });
     if (cohort && cohort.assessor !== null && cohort.onVerified) {
       // The two comparisons already require identical input profiles and sample schedules
       // within their own series. Identical signed first and second trials bridge the series.

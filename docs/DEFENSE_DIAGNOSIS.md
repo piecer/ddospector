@@ -207,6 +207,10 @@ node "$work/diagnose.mjs" --project < ddospector-project.json
 
 기존 `--review-batch`는 번호가 붙은 폴더만 읽는다. 담당자 서명 대조와 이력 비교도 기존 번호 구조를 유지한다.
 
+[독립 자산·변경 원장 대조](OBSERVATION_BINDING.md)는 같은 반입 사본에 두 담당자의 별도 서명 기록을
+추가해 실행한다. `--check-binding`은 자료 자체가 잘못된 경우와 사본 간 불일치, 미확인을 구분한다.
+기존 반입 명령의 큐는 바뀌지 않는다. 대장 결과와 진단 상태를 함께 확인한다.
+
 <a id="batch-review"></a>
 ## 서명된 조치 여러 건을 한 번에 검토하기
 
