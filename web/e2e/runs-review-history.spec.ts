@@ -275,6 +275,13 @@ for (const portable of [false, true]) {
       current_report_sha256: hash(`current-${current}`),
       previous_report_sha256: hash(`previous-${current}`),
       review: current === 2 ? "UPDATED" : "PENDING",
+      previous_status: "INCONCLUSIVE",
+      previous_blockers: [
+        "PROVENANCE",
+        "after:events:LOSS",
+        ...(current === 3 ? ["followup:resources:LOSS"] : []),
+      ],
+      blockers: ["CURRENT_HELD", "PREVIOUS_HELD", ...(current === 1 ? ["BASIS_CHANGED"] : [])],
       current_blockers: [
         "after:events:LOSS",
         "after:events:EXCLUDED",
@@ -297,7 +304,22 @@ for (const portable of [false, true]) {
     await expect(page.getByText("File SHA-256 mismatch")).toBeVisible();
     const gaps = page.getByRole("region", { name: "Shared evidence gaps" });
     await expect(gaps).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Source gap changes" })).toHaveCount(0);
     await page.getByRole("button", { name: "Clear fingerprint" }).click();
+    const transitions = page.getByRole("region", { name: "Source gap changes" });
+    await expect(transitions).toHaveCount(2);
+    const detail = page.getByRole("article", { name: "Current case #3" });
+    await expect(detail).toContainText("Previous #1 → Current #3");
+    await expect(detail).toContainText("Still reported · 1");
+    await expect(detail).toContainText("Newly reported · 1");
+    await expect(detail).toContainText("No longer reported · 1");
+    await expect(page.getByRole("article", { name: "Current case #1" })).toContainText(
+      "Source comparison withheld",
+    );
+    await page.getByLabel("Show cases").selectOption("gaps");
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await expect(page.getByRole("article", { name: "Current case #1" })).toHaveCount(0);
+    await page.getByLabel("Show cases").selectOption("all");
     await expect(gaps.getByRole("heading", { level: 4 })).toHaveCount(2);
     await expect(gaps.getByRole("heading", { name: "Baseline · Service 2 cases" })).toBeVisible();
     await expect(
@@ -314,9 +336,15 @@ for (const portable of [false, true]) {
     await page.getByRole("button", { name: "한국어" }).click();
     const korean = page.getByRole("region", { name: "공통 자료 보완" });
     await expect(korean).toContainText("조치 직후 · 장비 이벤트");
+    await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(1);
     await page.getByLabel("사례 필터").selectOption("alert");
     await expect(korean).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(0);
     await page.emulateMedia({ media: "print" });
+    await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(2);
+    await expect(page.getByRole("article", { name: "현재 사례 #3" })).toContainText(
+      "현재 미보고는 해결을 뜻하지 않습니다",
+    );
     await expect(korean.getByRole("heading", { level: 4 })).toHaveCount(2);
     await expect(
       korean.getByRole("heading", { name: "조치 직후 · 장비 이벤트 3개 사례" }),

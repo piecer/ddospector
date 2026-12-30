@@ -533,6 +533,152 @@ function gapsReport() {
   return { ...base, cases, status: "INCONCLUSIVE", attention: [3, 1, 2], pending: [1, 3] };
 }
 
+it("distinguishes continuing, newly listed and no longer listed source reasons per matched case", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  const row = r.cases[0];
+  row.previous_blockers = ["PROVENANCE", "followup:events:LOSS", "followup:service:NO_COVERAGE"];
+  row.current_blockers = ["PROVENANCE", "followup:service:COVERAGE", "followup:events:LOSS"];
+  choose(input, JSON.stringify(r));
+  const detail = await screen.findByRole("article", { name: "Current case #1" });
+  const comparison = within(detail).getByRole("region", { name: "Source gap changes" });
+  expect(comparison).toHaveTextContent("Previous #3 → Current #1");
+  const sections = within(comparison).getAllByRole("group");
+  expect(sections).toHaveLength(3);
+  expect(sections[0]).toHaveTextContent("Still reported · 1");
+  expect(sections[0]).toHaveTextContent(
+    "Follow-up · Events · Missing samples or loss count unknown",
+  );
+  expect(sections[1]).toHaveTextContent("Newly reported · 1");
+  expect(sections[1]).toHaveTextContent("Follow-up · Service · Incomplete coverage");
+  expect(sections[2]).toHaveTextContent("No longer reported · 1");
+  expect(sections[2]).toHaveTextContent("Follow-up · Service · Coverage unknown");
+  expect(comparison).toHaveTextContent("does not prove resolution");
+  expect(within(detail).getAllByText("followup:events:LOSS")).toHaveLength(1);
+  expect(comparison).not.toHaveTextContent("PROVENANCE");
+  expect(detail).toHaveTextContent("Earlier result inconclusive");
+  expect(detail).toHaveTextContent("Insufficient provenance");
+});
+
+it.each(["BASIS_CHANGED", "FOLLOWUP_TIME", "REUSED_FOLLOWUP", "DETECTION_TREND"])(
+  "keeps both sets of evidence but withholds transitions on %s",
+  async (reason) => {
+    const input = openViewer();
+    const r = gapsReport();
+    r.cases[0].blockers.push(reason);
+    choose(input, JSON.stringify(r));
+    const detail = await screen.findByRole("article", { name: "Current case #1" });
+    expect(within(detail).queryByRole("region", { name: "Source gap changes" })).toBeNull();
+    expect(detail).toHaveTextContent("Source comparison withheld");
+    expect(detail).toHaveTextContent(reason);
+    expect(detail).toHaveTextContent("after:events:EXCLUDED");
+    expect(detail).toHaveTextContent("after:events:LOSS");
+    expect(detail).not.toHaveTextContent("No longer reported");
+  },
+);
+
+it("does not compare a removed case with a new case reusing its number, or count a replay", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  const first = r.cases[0];
+  Object.assign(first, {
+    observation: "UNCHANGED",
+    blockers: [],
+    previous_blockers: first.current_blockers,
+    previous_report_sha256: first.current_report_sha256,
+  });
+  Object.assign(r.cases[2], {
+    observation: "ADDED",
+    previous: null,
+    previous_report_sha256: null,
+    previous_status: null,
+    previous_blockers: [],
+    blockers: [],
+  });
+  choose(input, JSON.stringify({ ...r, added: [3], removed: [1] }));
+  const panel = await screen.findByRole("region", { name: "History comparison" });
+  expect(panel).toHaveTextContent("Missing from current report: #1");
+  expect(panel).toHaveTextContent("Absence does not mean resolution");
+  expect(within(panel).getAllByRole("region", { name: "Source gap changes" })).toHaveLength(1);
+  const replay = within(panel).getByRole("article", { name: "Current case #1" });
+  expect(replay).toHaveTextContent("Not a new measurement");
+  expect(within(replay).getAllByText("after:events:LOSS")).toHaveLength(1);
+  expect(replay).not.toHaveTextContent("Still reported");
+  const added = within(panel).getByRole("article", { name: "Current case #3" });
+  expect(added).toHaveTextContent("New case · no baseline");
+  expect(added).not.toHaveTextContent("Newly reported");
+});
+
+it("compares exact phase and source codes, never a shortened preview or a generic hold", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  const row = r.cases[0];
+  row.previous_blockers = [
+    "ledger:CLOCK_LIMIT",
+    "MISSING_METRIC",
+    "SAMPLE_TIMES",
+    "before:service:LOSS",
+    "after:events:LOSS",
+  ];
+  row.current_blockers = [
+    "ledger:CLOCK_LIMIT",
+    "MISSING_METRIC",
+    "SAMPLE_TIMES",
+    "after:service:LOSS",
+    "before:events:LOSS",
+  ];
+  r.cases[1].current_blockers = ["MISSING_METRIC"];
+  r.cases[1].previous_blockers = ["ledger:NO_CLOCK_PROOF"];
+  choose(input, JSON.stringify(r));
+  const detail = await screen.findByRole("article", { name: "Current case #1" });
+  const changes = within(detail).getByRole("region", { name: "Source gap changes" });
+  expect(changes).not.toHaveTextContent("Still reported");
+  expect(changes).not.toHaveTextContent("CLOCK_LIMIT");
+  expect(changes).toHaveTextContent("Newly reported · 2");
+  expect(changes).toHaveTextContent("No longer reported · 2");
+  expect(screen.getByRole("article", { name: "Current case #2" })).not.toHaveTextContent(
+    "Source gap changes",
+  );
+});
+
+it("keeps a current recurrence and an earlier-only gap separate, without claiming resolution", async () => {
+  const input = openViewer();
+  const r = report();
+  Object.assign(r.cases[0], {
+    observation: "INCOMPARABLE",
+    changes: [],
+    blockers: ["PREVIOUS_HELD"],
+    previous_status: "INCONCLUSIVE",
+    previous_blockers: ["followup:events:LOSS"],
+    next_action: "COLLECT_EVIDENCE",
+  });
+  choose(input, JSON.stringify(r));
+  const detail = await screen.findByRole("article", { name: "Current case #1" });
+  expect(detail).toHaveTextContent("Breach recurred");
+  expect(detail).toHaveTextContent("No longer reported · 1");
+  expect(detail).toHaveTextContent("Not comparable");
+  expect(detail).not.toHaveTextContent("Back in range");
+  expect(detail).toHaveTextContent("does not prove resolution");
+  fireEvent.click(screen.getByRole("button", { name: "한국어" }));
+  expect(detail).toHaveTextContent("현재 미보고 · 1");
+  expect(detail).toHaveTextContent("현재 미보고는 해결을 뜻하지 않습니다");
+});
+
+it("filters by source reason differences without counting identical sets or ineligible cases", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.cases[0].previous_blockers = [...r.cases[0].current_blockers].reverse();
+  r.cases[1].blockers.push("BASIS_CHANGED");
+  choose(input, JSON.stringify(r));
+  await screen.findByRole("region", { name: "History comparison" });
+  expect(screen.getByRole("option", { name: "Source reasons changed" })).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "gaps" } });
+  for (const i of [1, 2, 3]) {
+    const detail = screen.getByRole("article", { name: `Current case #${i}` });
+    expect(detail.parentElement?.classList.contains("review-filtered")).toBe(i !== 3);
+  }
+});
+
 it("groups shared source gaps by phase and role, preserving attention order and review sides", async () => {
   const input = openViewer();
   const r = gapsReport();
