@@ -549,6 +549,173 @@ function manifest(trust_sha256: string[], dataset = "OBSERVATION") {
   return hash(raw);
 }
 
+const intake = "--ingest";
+const inbox = join(dir, "inbox");
+function freshInbox() {
+  rmSync(inbox, { recursive: true, force: true });
+  mkdirSync(inbox);
+}
+
+it("intake matches pinned order without renaming folders or reading numbered cases", () => {
+  freshInbox();
+  const first = fixture().stage("case-001");
+  const second = fixture(1).stage("case-002");
+  const pin = manifest([first, second]);
+  const expected = run(batch, pin);
+  expect(expected.status, expected.stderr).toBe(0);
+  renameSync(join(dir, "case-002"), join(inbox, "A-비공개"));
+  renameSync(join(dir, "case-001"), join(inbox, "Z-비공개"));
+  const actual = run(intake, pin);
+  expect(actual.status, actual.stderr).toBe(0);
+  expect(actual.stdout).toBe(expected.stdout);
+  expect(actual.stdout).not.toContain("비공개");
+  expect(run(intake, pin).stdout).toBe(expected.stdout);
+  expect(hash(read("inbox/Z-비공개/trust.json"))).toBe(first);
+  expect(hash(read("inbox/A-비공개/trust.json"))).toBe(second);
+});
+
+function rejectsIntake(pin: string, reason: string) {
+  const result = run(intake, pin);
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe(`Provenance rejected: ${reason}.\n`);
+}
+
+it("intake rejects unlisted cases even when the numbered queue would succeed", () => {
+  freshInbox();
+  const pin = manifest([fixture().stage("inbox/approved")]);
+  fixture(1).stage("inbox/private-extra");
+  rejectsIntake(pin, "INBOX_EXTRA");
+});
+
+it("intake rejects duplicate exports instead of selecting the first or last", () => {
+  freshInbox();
+  const pin = manifest([fixture().stage("inbox/copy-a")]);
+  cpSync(join(inbox, "copy-a"), join(inbox, "copy-b"), { recursive: true });
+  rejectsIntake(pin, "INBOX_DUPLICATE");
+});
+
+it("intake rejects over sixteen folders before opening their payloads", () => {
+  freshInbox();
+  const pins: string[] = [];
+  for (let i = 0; i < 17; i++) {
+    mkdirSync(join(inbox, String(i)));
+    write(`inbox/${i}/trust.json`, String(i));
+    pins.push(hash(String(i)));
+  }
+  rejectsIntake(manifest(pins.slice(0, 16)), "INBOX_LIMIT");
+});
+
+it("intake rejects a directory name that cannot round-trip through UTF-8", () => {
+  freshInbox();
+  const pin = manifest([fixture().stage("inbox/invalid")]);
+  renameSync(join(inbox, "invalid"), Buffer.concat([Buffer.from(inbox + "/"), Buffer.from([255])]));
+  rejectsIntake(pin, "INBOX_ENTRY");
+});
+
+it("intake rejects missing exports without falling back to numbered folders", () => {
+  freshInbox();
+  const first = fixture().stage("case-001");
+  const pin = manifest([first]);
+  rejectsIntake(pin, "INBOX_MISSING");
+  cpSync(join(dir, "case-001"), join(inbox, "first"), { recursive: true });
+  rejectsIntake(manifest([first, fixture(1).stage("case-002")]), "INBOX_MISSING");
+});
+
+it("intake rejects a missing trust file as an incomplete delivery, not an empty inbox", () => {
+  freshInbox();
+  const pin = manifest([fixture().stage("inbox/private")]);
+  unlinkSync(join(inbox, "private/trust.json"));
+  rejectsIntake(pin, "INBOX_ENTRY");
+});
+
+it("intake rejects links at every boundary and checks the external pin before discovery", () => {
+  freshInbox();
+  const pin = manifest([fixture().stage("case-001")]);
+  symlinkSync(join(dir, "case-001"), join(inbox, "private"));
+  rejectsIntake(hash("not authorized"), "BATCH_PIN");
+  rejectsIntake(pin, "INBOX_ENTRY");
+  freshInbox();
+  mkdirSync(join(inbox, "private"));
+  symlinkSync(join(dir, "case-001/trust.json"), join(inbox, "private/trust.json"));
+  rejectsIntake(pin, "INBOX_ENTRY");
+  freshInbox();
+  cpSync(join(dir, "case-001"), join(inbox, "private"), { recursive: true });
+  unlinkSync(join(inbox, "private/change.json"));
+  symlinkSync(join(dir, "case-001/change.json"), join(inbox, "private/change.json"));
+  expect(run(intake, pin)).toMatchObject({
+    status: 2,
+    stdout: "",
+    stderr: "Invalid or missing diagnostic review input.\n",
+  });
+  rmSync(inbox, { recursive: true });
+  symlinkSync(dir, inbox, "dir");
+  try {
+    rejectsIntake(pin, "INBOX_ENTRY");
+  } finally {
+    unlinkSync(inbox);
+  }
+});
+
+it("intake rejects a late invalid signature, source replacement and reused run without partial output", () => {
+  freshInbox();
+  const a = fixture();
+  const first = a.stage("inbox/first");
+  const b = fixture(1);
+  const pin = manifest([first, b.stage("inbox/last")]);
+  write("inbox/last/collection.sig", Buffer.alloc(64));
+  rejectsIntake(pin, "SIGNATURE");
+  b.stage("inbox/last");
+  write("inbox/last/followup.service.csv", "timestamp_ms,ok,latency_ms\n141004,1,525");
+  rejectsIntake(pin, "SOURCE_DIGEST");
+  b.trials[1].run_sha256 = b.trust.runs[1].run_sha256 = a.trials[0].run_sha256;
+  b.trials[1].clock_proof_sha256 = calibration("after", b.trials[1].run_sha256, 0);
+  rejectsIntake(manifest([first, b.stage("inbox/last")]), "REUSED_RUN");
+});
+
+it("intake isolates synthetic deliveries and never grants them recovery credit", () => {
+  freshInbox();
+  const f = fixture();
+  f.collection.dataset = f.trust.dataset = "SYNTHETIC";
+  const first = f.stage("inbox/연습용");
+  const pin = manifest([first], "SYNTHETIC");
+  rejectsIntake(pin, "DATASET");
+  const result = run("--ingest-synthetic", pin);
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    status: "INCONCLUSIVE",
+    incomplete: true,
+    defense_verdict: null,
+    cases: [{ change: { result: null }, blockers: ["PROVENANCE", "SYNTHETIC"] }],
+  });
+  rejectsIntake(manifest([first]), "DATASET");
+  const mixed = manifest([first, fixture(1).stage("inbox/other")], "SYNTHETIC");
+  expect(run("--ingest-synthetic", mixed)).toMatchObject({ status: 2, stdout: "" });
+});
+
+it("intake retains held cases alongside recurrence without weakening the queue exit code", () => {
+  freshInbox();
+  const loss = fixture();
+  loss.trials[1].sources.events.missed = 1;
+  const held = loss.stage("inbox/hold");
+  const one = run(intake, manifest([held]));
+  expect(one.status, one.stderr).toBe(3);
+  expect(JSON.parse(one.stdout).cases[0].change.result).toBeNull();
+  const later = fixture(1);
+  write("followup.service.csv", "timestamp_ms,ok,latency_ms\n141004,1,525");
+  later.trials[2].sources.service.sha256 = hash(read("followup.service.csv"));
+  const result = run(intake, manifest([held, later.stage("inbox/new")]));
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "RECURRENCE",
+    counts: { total: 2, recurrence: 1, inconclusive: 1 },
+    incomplete: true,
+    review_order: [2, 1],
+    defense_verdict: null,
+  });
+});
+
 it("reviews signed changes without labels and binds the exact standalone report", () => {
   const f = fixture();
   const trust = f.stage("case-001");

@@ -27,6 +27,7 @@ import {
 } from "./diagnosisTrust";
 import { score } from "./diagnosisAccuracy";
 import { reviewBatch } from "./diagnosisBatch";
+import { discover } from "./diagnosisIntake";
 import { checkReview } from "./diagnosisReview";
 import { compareReviews, historySnapshot } from "./diagnosisHistory";
 
@@ -186,15 +187,19 @@ function writeReport(text: string) {
     process.stdout.write(text, (error) => (error ? reject(error) : resolve()));
   });
 }
-// Only the manifest index selects a directory. Never follow a caller-supplied case path.
+async function signedReview(pin: string, group: Cohort | ReviewGroup, read: Read) {
+  const result = await rawReview(true, openTrust(pin, read, group), read);
+  if (!("provenance" in result) || !result.provenance || !result.change) throw Error();
+  return { ...result, provenance: result.provenance, change: result.change };
+}
+// The numbered modes only open paths derived from the manifest index.
 function caseReader(prefix = "") {
   return async (number: number, pin: string, group: Cohort | ReviewGroup, root: Read) => {
     const folder = "case-" + String(number).padStart(3, "0");
     if (!lstatSync(prefix + folder).isDirectory()) throw Error();
-    const read: Read = (leaf, limit, optional) => root(`${folder}/${leaf}`, limit, optional);
-    const result = await rawReview(true, openTrust(pin, read, group), read);
-    if (!("provenance" in result) || !result.provenance || !result.change) throw Error();
-    return { ...result, provenance: result.provenance, change: result.change };
+    return signedReview(pin, group, (leaf, limit, optional) =>
+      root(`${folder}/${leaf}`, limit, optional),
+    );
   };
 }
 const signedCase = caseReader();
@@ -242,6 +247,23 @@ async function evaluate(args: string[]) {
     if (args.length !== 3) throw Error();
     const dataset = mode === "--check-review" ? "OBSERVATION" : "SYNTHETIC";
     return checkReview(input, args[1], args[2], dataset, signedCase);
+  }
+  if (mode === "--ingest" || mode === "--ingest-synthetic") {
+    if (args.length !== 2) throw Error();
+    // reviewBatch authenticates the entire list before calling its first reader.
+    let folders: ReturnType<typeof discover> | undefined;
+    const dataset = mode === "--ingest" ? "OBSERVATION" : "SYNTHETIC";
+    const result = await reviewBatch(input, reference, dataset, async (_, pin, group, read) => {
+      folders ??= discover(read);
+      const path = folders.get(pin);
+      requireMatch(path, "INBOX_MISSING");
+      folders.delete(pin);
+      return signedReview(pin, group, (leaf, limit, optional) =>
+        read(`${path}/${leaf}`, limit, optional),
+      );
+    });
+    requireMatch(folders?.size === 0, "INBOX_EXTRA");
+    return result;
   }
   if (mode === "--review-batch" || mode === "--review-synthetic") {
     if (args.length !== 2) throw Error();
@@ -295,6 +317,7 @@ async function evaluate(args: string[]) {
   return { report, exit };
 }
 const checking =
+  process.argv[2]?.startsWith("--ingest") ||
   process.argv[2]?.startsWith("--check-review") ||
   process.argv[2]?.startsWith("--compare-reviews") ||
   process.argv[2]?.startsWith("--verify-history");
