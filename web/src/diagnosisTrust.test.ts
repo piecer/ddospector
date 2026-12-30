@@ -1,9 +1,12 @@
 // Local protocol tests: all observations and authorities are synthetic and disposable.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
+  lstatSync,
+  readdirSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -898,6 +901,396 @@ it("binding synthetic stays unconfirmed and cannot be relabelled by changing the
   expect(
     run("--check-binding-synthetic", observation.batch_sha256, observation.seal()),
   ).toMatchObject({ status: 2, stdout: "" });
+});
+
+const scheduleMode = "--run-schedule";
+const scheduleOutput = mkdtempSync(join(tmpdir(), "offline-publications-"));
+afterAll(() => rmSync(scheduleOutput, { recursive: true, force: true }));
+function publicationFolder() {
+  return mkdtempSync(join(scheduleOutput, "run-"));
+}
+function slot(number: number, r: Register, due = 0) {
+  const binding_sha256 = r.seal();
+  const folder = join(dir, `slot-${String(number).padStart(3, "0")}`);
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder);
+  for (const name of [
+    "review.json",
+    "binding.json",
+    "assets.json",
+    "changes.json",
+    "assets.sig",
+    "changes.sig",
+    "inbox",
+  ])
+    cpSync(join(dir, name), join(folder, name), { recursive: true });
+  return { due_ms: due, batch_sha256: r.batch_sha256, binding_sha256 };
+}
+function schedule(jobs: ReturnType<typeof slot>[], synthetic = false) {
+  const raw = JSON.stringify({
+    kind: "offline_schedule_v1",
+    dataset: synthetic ? "SYNTHETIC" : "OBSERVATION",
+    jobs,
+  });
+  write("schedule.json", raw);
+  return hash(raw);
+}
+
+it("schedule can resume without duplicate publication and preserves both verified results", () => {
+  const output = publicationFolder();
+  const r = registry(2);
+  const job = slot(1, r);
+  const pin = schedule([job]);
+  const ingestion = run(intake, r.batch_sha256);
+  const binding = run(bindMode, r.batch_sha256, job.binding_sha256);
+  expect([ingestion.status, binding.status]).toEqual([0, 0]);
+  const first = run(scheduleMode, pin, output);
+  expect(first.status, first.stderr).toBe(0);
+  const summary = JSON.parse(first.stdout);
+  const [name] = readdirSync(output);
+  expect(name).toMatch(/^[0-9a-f]{64}\.json$/);
+  const path = join(output, name);
+  const stat = lstatSync(path);
+  expect(stat.mode & 0o777).toBe(0o600);
+  const body = readFileSync(path);
+  expect(JSON.parse(body.toString())).toEqual({
+    kind: "offline_publication_v1",
+    queue: JSON.parse(ingestion.stdout),
+    binding: JSON.parse(binding.stdout),
+    defense_verdict: null,
+  });
+  expect(summary).toMatchObject({
+    kind: "offline_schedule_run_v1",
+    dataset: "OBSERVATION",
+    schedule_sha256: pin,
+    jobs: [
+      {
+        number: 1,
+        state: "PUBLISHED",
+        result_id: name.slice(0, -5),
+        result_sha256: hash(body),
+        queue_sha256: hash(ingestion.stdout),
+        binding_status: "MATCH",
+        exit: 0,
+      },
+    ],
+    defense_verdict: null,
+  });
+  const replay = run(scheduleMode, pin, output);
+  expect(replay.status, replay.stderr).toBe(0);
+  expect(JSON.parse(replay.stdout).jobs[0]).toEqual({ ...summary.jobs[0], state: "REUSED" });
+  expect(readdirSync(output)).toEqual([name]);
+  expect(lstatSync(path).ino).toBe(stat.ino);
+  expect(readFileSync(path).equals(body)).toBe(true);
+});
+
+const scheduleDemo = "--run-schedule-synthetic";
+const future = 4_000_000_000_000;
+function scheduleError(pin: string, output: string, code: string, ...args: string[]) {
+  const result = run(scheduleMode, pin, output, ...args);
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe(`Provenance rejected: ${code}.\n`);
+}
+
+it("schedule enforces complete authorization before publishing even its first job", () => {
+  const output = publicationFolder();
+  const job = slot(1, registry());
+  const pin = schedule([job]);
+  scheduleError(hash("unapproved schedule"), output, "SCHEDULE_PIN");
+  expect(run(scheduleDemo, pin, output)).toMatchObject({ status: 2, stdout: "" });
+  scheduleError(schedule([]), output, "SCHEDULE_SIZE");
+  scheduleError(schedule(Array(17).fill(job)), output, "SCHEDULE_SIZE");
+  scheduleError(schedule([job, { ...job, due_ms: future }]), output, "SCHEDULE_DUPLICATE");
+  scheduleError(schedule([job, { ...job, due_ms: -1 }]), output, "SCHEMA");
+  const extra = { ...job, folder: "private" };
+  scheduleError(schedule([job, extra]), output, "SCHEMA");
+  expect(readdirSync(output)).toEqual([]);
+});
+
+it("schedule waits for future jobs without opening their inputs or pretending success", () => {
+  const output = publicationFolder();
+  const job = slot(1, registry(), future);
+  rmSync(join(dir, "slot-001"), { recursive: true });
+  const result = run(scheduleMode, schedule([job]), output);
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    incomplete: true,
+    jobs: [{ number: 1, state: "PENDING", due_ms: future, exit: 3 }],
+  });
+  expect(readdirSync(output)).toEqual([]);
+});
+
+it("schedule publishes a held synthetic result and retains a higher priority mismatch", () => {
+  const output = publicationFolder();
+  const a = slot(1, registry(1, true));
+  const b = registry(2, true);
+  b.assets.cases[0].record!.path_sha256 = wrongReference;
+  const pin = schedule([a, slot(2, b)], true);
+  scheduleError(pin, output, "SCHEDULE_SCOPE");
+  const result = run(scheduleDemo, pin, output);
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    incomplete: true,
+    jobs: [
+      { state: "PUBLISHED", binding_status: "UNCONFIRMED", exit: 3 },
+      { state: "PUBLISHED", binding_status: "MISMATCH", exit: 1 },
+    ],
+    defense_verdict: null,
+  });
+  expect(readdirSync(output)).toHaveLength(2);
+});
+
+it("schedule isolates a failed slot, rechecks source bytes, and recovers only the missing result", () => {
+  const output = publicationFolder();
+  const first = slot(1, registry());
+  const second = slot(2, registry(2));
+  const pin = schedule([first, second]);
+  const file = "slot-001/inbox/hidden-1/ledger.sig";
+  const original = read(file);
+  write(file, Buffer.alloc(64));
+  const failure = run(scheduleMode, pin, output);
+  expect(failure.status).toBe(2);
+  expect(JSON.parse(failure.stdout)).toMatchObject({
+    incomplete: true,
+    jobs: [
+      { state: "FAILED", reason: "SIGNATURE", exit: 2 },
+      { state: "PUBLISHED", exit: 0 },
+    ],
+  });
+  expect(readdirSync(output)).toHaveLength(1);
+  write(file, original);
+  const recovery = run(scheduleMode, pin, output);
+  expect(recovery.status, recovery.stderr).toBe(0);
+  expect(JSON.parse(recovery.stdout).jobs.map((j: { state: string }) => j.state)).toEqual([
+    "PUBLISHED",
+    "REUSED",
+  ]);
+  expect(readdirSync(output)).toHaveLength(2);
+  write(file, Buffer.alloc(64));
+  const corrupt = run(scheduleMode, pin, output);
+  expect(corrupt.status).toBe(2);
+  expect(JSON.parse(corrupt.stdout).jobs[0]).toEqual({
+    number: 1,
+    due_ms: 0,
+    attempts: 1,
+    state: "FAILED",
+    reason: "SIGNATURE",
+    exit: 2,
+  });
+  expect(readdirSync(output)).toHaveLength(2);
+});
+
+it("schedule refuses output aliases, public directories and symlinked slots", () => {
+  const output = publicationFolder();
+  const job = slot(1, registry());
+  const pin = schedule([job]);
+  scheduleError(pin, dir, "OUTPUT_DIR");
+  scheduleError(pin, join(dir, "slot-001"), "OUTPUT_DIR");
+  scheduleError(pin, "relative", "OUTPUT_DIR");
+  chmodSync(output, 0o755);
+  scheduleError(pin, output, "OUTPUT_DIR");
+  chmodSync(output, 0o700);
+  const link = join(scheduleOutput, "link");
+  symlinkSync(output, link);
+  scheduleError(pin, link, "OUTPUT_DIR");
+  const source = join(dir, "slot-001");
+  renameSync(source, join(dir, "untrusted-slot"));
+  symlinkSync(join(dir, "untrusted-slot"), source);
+  const result = run(scheduleMode, pin, output);
+  expect(result.status).toBe(2);
+  expect(JSON.parse(result.stdout).jobs[0]).toMatchObject({
+    state: "FAILED",
+    reason: "SCHEDULE_ENTRY",
+  });
+  expect(readdirSync(output)).toEqual([]);
+});
+
+it("schedule preserves conflicting or permissive files and refuses to follow result links", () => {
+  const output = publicationFolder();
+  const pin = schedule([slot(1, registry())]);
+  const initial = run(scheduleMode, pin, output);
+  expect(initial.status, initial.stderr).toBe(0);
+  const existing = join(output, readdirSync(output)[0]);
+  const reject = () => {
+    const result = run(scheduleMode, pin, output);
+    expect(result.status, result.stderr).toBe(2);
+    expect(JSON.parse(result.stdout).jobs[0]).toMatchObject({
+      state: "FAILED",
+      reason: "RESULT_CONFLICT",
+    });
+  };
+  chmodSync(existing, 0o644);
+  reject();
+  chmodSync(existing, 0o600);
+  writeFileSync(existing, "preserve this");
+  reject();
+  expect(readFileSync(existing, "utf8")).toBe("preserve this");
+  renameSync(existing, join(output, "other"));
+  symlinkSync(join(output, "other"), existing);
+  reject();
+  expect(lstatSync(existing).isSymbolicLink()).toBe(true);
+  expect(readdirSync(output)).toHaveLength(2);
+});
+
+it("schedule checks delayed slots at a bounded interval and reports the actual checks", () => {
+  const output = publicationFolder();
+  const first = slot(1, registry());
+  const second = slot(2, registry(2));
+  const cutoff = Date.now() + 800;
+  const pin = schedule([first, { ...second, due_ms: cutoff }]);
+  const result = run(scheduleMode, pin, output, "1", "2");
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout);
+  // A slow process start may make both jobs eligible on the first tick.
+  expect(report.checks).toBe(report.started_at_ms < cutoff ? 2 : 1);
+  expect(report.checked_at_ms).toBeGreaterThanOrEqual(report.started_at_ms);
+  expect(report.checked_at_ms).toBeGreaterThanOrEqual(cutoff);
+  expect(report.jobs.map((j: { state: string }) => j.state)).toEqual(["PUBLISHED", "PUBLISHED"]);
+  expect(readdirSync(output)).toHaveLength(2);
+}, 15000);
+
+it("schedule bounds polls, retries only pending work and leaves future data untouched", () => {
+  const output = publicationFolder();
+  const pin = schedule([slot(1, registry(), future)]);
+  for (const args of [
+    ["1"],
+    ["0", "1"],
+    ["2.5", "1"],
+    ["1", "0"],
+    ["1", "61"],
+    ["3601", "2"],
+    ["1", "1", "extra"],
+  ])
+    scheduleError(pin, output, "SCHEDULE_ARGS", ...args);
+  const result = run(scheduleMode, pin, output, "1", "2");
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    checks: 2,
+    jobs: [{ state: "PENDING", attempts: 0 }],
+  });
+  expect(readdirSync(output)).toHaveLength(0);
+}, 15000);
+
+it("schedule keeps a stable publication ID after a new due time and intervening orphan file", () => {
+  const output = publicationFolder();
+  const job = slot(1, registry());
+  const orphan = join(output, ".pending-aborted");
+  writeFileSync(orphan, "interrupted");
+  const a = run(scheduleMode, schedule([job]), output);
+  const b = run(scheduleMode, schedule([{ ...job, due_ms: 1 }]), output);
+  expect([a.status, b.status]).toEqual([0, 0]);
+  expect(JSON.parse(b.stdout).jobs[0]).toMatchObject({
+    result_id: JSON.parse(a.stdout).jobs[0].result_id,
+    state: "REUSED",
+    attempts: 1,
+  });
+  expect(readFileSync(orphan, "utf8")).toBe("interrupted");
+  expect(readdirSync(output)).toHaveLength(2);
+});
+
+it("schedule concurrent invocations publish a single complete file and one reuse", async () => {
+  const output = publicationFolder();
+  const pin = schedule([slot(1, registry())]);
+  const once = () =>
+    new Promise<{ state: string; result_sha256: string }>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [cli, scheduleMode, pin, output],
+        { cwd: dir, encoding: "utf8", timeout: 10000 },
+        (error, stdout) => {
+          if (error) return reject(error);
+          try {
+            resolve(JSON.parse(stdout).jobs[0]);
+          } catch (e) {
+            reject(e);
+          }
+        },
+      );
+    });
+  const results = await Promise.all([once(), once()]);
+  expect(results.map((row) => row.state).sort()).toEqual(["PUBLISHED", "REUSED"]);
+  const names = readdirSync(output);
+  expect(names).toHaveLength(1);
+  expect(
+    results.every((row) => row.result_sha256 === hash(readFileSync(join(output, names[0])))),
+  ).toBe(true);
+}, 15000);
+
+it("schedule retries an absent slot but never retries invalid signatures inside a run", () => {
+  const output = publicationFolder();
+  const first = slot(1, registry());
+  const second = slot(2, registry(2));
+  const pin = schedule([first, second]);
+  rmSync(join(dir, "slot-001"), { recursive: true });
+  write("slot-002/assets.sig", Buffer.alloc(64));
+  const result = run(scheduleMode, pin, output, "1", "2");
+  expect(result.status).toBe(2);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    checks: 2,
+    incomplete: true,
+    jobs: [
+      { state: "FAILED", attempts: 2, reason: "INPUT_UNAVAILABLE" },
+      { state: "FAILED", attempts: 1, reason: "SIGNATURE" },
+    ],
+  });
+  expect(readdirSync(output)).toHaveLength(0);
+}, 15000);
+
+it("schedule does not resubmit a completed warning while awaiting another slot", () => {
+  const output = publicationFolder();
+  const warning = registry();
+  warning.changes.cases[0].record!.device_sha256 = wrongReference;
+  const pin = schedule([slot(1, warning), slot(2, registry(2), future)]);
+  const result = run(scheduleMode, pin, output, "1", "2");
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    checks: 2,
+    incomplete: true,
+    jobs: [
+      { state: "PUBLISHED", attempts: 1, binding_status: "MISMATCH" },
+      { state: "PENDING", attempts: 0 },
+    ],
+  });
+  expect(result.stdout).not.toContain(output);
+  expect(result.stdout).not.toContain(wrongReference);
+  expect(readdirSync(output)).toHaveLength(1);
+}, 15000);
+
+it("schedule rejects an input/output tree overlap even when directories are private", () => {
+  const output = publicationFolder();
+  const pin = schedule([slot(1, registry())]);
+  const inside = mkdtempSync(join(dir, "local-output-"));
+  scheduleError(pin, inside, "OUTPUT_DIR");
+  scheduleError(pin, `${output}/../${output.split("/").at(-1)}`, "OUTPUT_DIR");
+  expect(readdirSync(inside)).toHaveLength(0);
+  expect(readdirSync(output)).toHaveLength(0);
+});
+
+it("schedule treats an incomplete delivered slot as invalid, not as a future arrival", () => {
+  const output = publicationFolder();
+  const pin = schedule([slot(1, registry())]);
+  unlinkSync(join(dir, "slot-001", "changes.sig"));
+  const result = run(scheduleMode, pin, output, "1", "2");
+  expect(result.status).toBe(2);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    checks: 1,
+    jobs: [{ state: "FAILED", attempts: 1, reason: "INVALID_INPUT" }],
+  });
+  expect(readdirSync(output)).toHaveLength(0);
+});
+
+it("schedule rejects a link replacing the input inbox in a nested slot", () => {
+  const output = publicationFolder();
+  const pin = schedule([slot(1, registry())]);
+  const path = join(dir, "slot-001", "inbox");
+  renameSync(path, path + "-moved");
+  symlinkSync(path + "-moved", path);
+  const result = run(scheduleMode, pin, output);
+  expect(result.status).toBe(2);
+  expect(JSON.parse(result.stdout).jobs[0]).toMatchObject({ state: "FAILED", reason: "INBOX_ENTRY" });
+  expect(readdirSync(output)).toHaveLength(0);
 });
 
 it("intake matches pinned order without renaming folders or reading numbered cases", () => {

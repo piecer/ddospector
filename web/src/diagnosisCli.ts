@@ -29,6 +29,7 @@ import {
 import { score } from "./diagnosisAccuracy";
 import { reviewBatch } from "./diagnosisBatch";
 import { discover } from "./diagnosisIntake";
+import { runSchedule } from "./diagnosisSchedule";
 import { openBinding } from "./diagnosisBinding";
 import { checkReview } from "./diagnosisReview";
 import { compareReviews, historySnapshot } from "./diagnosisHistory";
@@ -236,6 +237,33 @@ function checkDelivery(result: ReturnType<typeof compareReviews>) {
   };
 }
 
+// Direct and scheduled runs must use the same bytes, checks and case order.
+async function ingest(
+  reference: string,
+  dataset: Parameters<typeof reviewBatch>[2],
+  bindingPin?: string,
+  prefix = "",
+) {
+  const read: Read = (name, limit, optional) => input(prefix + name, limit, optional);
+  let folders: ReturnType<typeof discover> | undefined;
+  const registers =
+    bindingPin === undefined ? undefined : openBinding(read, reference, bindingPin, dataset);
+  const queue = await reviewBatch(read, reference, dataset, async (_, pin, group, source) => {
+    folders ??= discover(source, prefix);
+    const path = folders.get(pin);
+    requireMatch(path, "INBOX_MISSING");
+    folders.delete(pin);
+    return signedReview(
+      pin,
+      group,
+      (leaf, limit, optional) => source(`${path}/${leaf}`, limit, optional),
+      registers?.check,
+    );
+  });
+  requireMatch(folders?.size === 0, "INBOX_EXTRA");
+  return { queue, binding: registers?.finish(queue) };
+}
+
 async function evaluate(args: string[]) {
   const [mode, reference, when, metric] = args;
   const verifyHistory = mode === "--verify-history" || mode === "--verify-history-synthetic";
@@ -255,27 +283,15 @@ async function evaluate(args: string[]) {
     const dataset = mode === "--check-review" ? "OBSERVATION" : "SYNTHETIC";
     return checkReview(input, args[1], args[2], dataset, signedCase);
   }
+  if (mode === "--run-schedule" || mode === "--run-schedule-synthetic") {
+    return runSchedule(args, input, ingest);
+  }
   const binding = mode === "--check-binding" || mode === "--check-binding-synthetic";
   if (binding || mode === "--ingest" || mode === "--ingest-synthetic") {
     if (args.length !== (binding ? 3 : 2)) throw Error();
-    // reviewBatch authenticates the entire list before calling its first reader.
-    let folders: ReturnType<typeof discover> | undefined;
     const dataset = mode.endsWith("-synthetic") ? "SYNTHETIC" : "OBSERVATION";
-    const registers = binding ? openBinding(input, reference, args[2], dataset) : undefined;
-    const result = await reviewBatch(input, reference, dataset, async (_, pin, group, read) => {
-      folders ??= discover(read);
-      const path = folders.get(pin);
-      requireMatch(path, "INBOX_MISSING");
-      folders.delete(pin);
-      return signedReview(
-        pin,
-        group,
-        (leaf, limit, optional) => read(`${path}/${leaf}`, limit, optional),
-        registers?.check,
-      );
-    });
-    requireMatch(folders?.size === 0, "INBOX_EXTRA");
-    return registers ? registers.finish(result) : result;
+    const result = await ingest(reference, dataset, args[2]);
+    return result.binding ?? result.queue;
   }
   if (mode === "--review-batch" || mode === "--review-synthetic") {
     if (args.length !== 2) throw Error();
@@ -329,6 +345,7 @@ async function evaluate(args: string[]) {
   return { report, exit };
 }
 const checking =
+  process.argv[2]?.startsWith("--run-schedule") ||
   process.argv[2]?.startsWith("--check-binding") ||
   process.argv[2]?.startsWith("--ingest") ||
   process.argv[2]?.startsWith("--check-review") ||
