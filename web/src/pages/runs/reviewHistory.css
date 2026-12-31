@@ -144,6 +144,14 @@
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
+.recollection-save .review-tools {
+  margin-top: 12px;
+  align-items: center;
+}
+.recollection-save p {
+  color: var(--muted);
+  font-size: 14px;
+}
 .priority-target {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));

@@ -5,6 +5,7 @@ import { guidance } from "./diagnosis";
 import { label, type Translate as T } from "./historyLabels";
 import { ReviewTriage } from "./ReviewTriage";
 import { ReviewGaps } from "./ReviewGaps";
+import type { FileChecks } from "./recollection";
 import { ReviewPriorities } from "./ReviewPriorities";
 import { gapChanges, ReviewGapChanges } from "./ReviewGapChanges";
 import {
@@ -210,10 +211,12 @@ function Case({
 export function ReviewReport({
   report: r,
   digest,
+  checks,
   t,
 }: {
   report: HistoryReport;
   digest: string;
+  checks: FileChecks;
   t: T;
 }) {
   const [filter, setFilter] = useState("all");
@@ -344,7 +347,10 @@ export function ReviewReport({
       <ReviewPriorities
         changes={changes}
         matches={matches}
-        synthetic={r.scope === "SYNTHETIC_REGRESSION_ONLY"}
+        scope={r.scope}
+        digest={digest}
+        checks={checks}
+        filter={filter}
         id={id}
         t={t}
       />

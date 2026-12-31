@@ -34,6 +34,7 @@
 4. [확인 및 재측정](docs/DEFENSE_DIAGNOSIS.md#review-triage)에서 현재 경고와 자료 보완 항목을 구분한다.
    [공통 자료 보완](docs/DEFENSE_DIAGNOSIS.md#shared-gaps)과 [사유 변화](docs/DEFENSE_DIAGNOSIS.md#gap-changes)를 보고
    [재수집 우선순위](docs/DEFENSE_DIAGNOSIS.md#recollection-priorities)를 정한다. 현재 미보고나 사례 누락을 해결로 세지 않는다.
+   [재수집 목록 저장](docs/DEFENSE_DIAGNOSIS.md#recollection-export)으로 현재 필터의 우선순위와 제외 근거를 검토용 JSON으로 내보낸다.
 
 ### 운영 수용과 구분할 사항
 

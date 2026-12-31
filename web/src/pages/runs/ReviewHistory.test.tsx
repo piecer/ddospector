@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import * as files from "../evidence/export";
+import { canonical } from "../scenarios/json";
 import { CaptureTrial } from "./CaptureTrial";
 import { guidance } from "./diagnosis";
 import { decodeHistory, historyLimit, openHistory, openReceipt } from "./reviewFile";
@@ -533,6 +535,171 @@ function gapsReport() {
   return { ...base, cases, status: "INCONCLUSIVE", attention: [3, 1, 2], pending: [1, 3] };
 }
 
+it("exports the visible recollection list with its original history digest, not sensitive fields", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.cases[0].previous_blockers = ["after:events:LOSS", "before:service:EMPTY"];
+  r.cases[1].current_blockers = ["before:ingress:CATALOG_SAMPLE"];
+  r.cases[2].blockers.push("BASIS_CHANGED");
+  const raw = JSON.stringify(r) + "\n";
+  choose(input, raw);
+  await screen.findByRole("region", { name: "Recollection priorities" });
+  fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "pending" } });
+  const save = vi.spyOn(files, "download").mockReturnValue(() => {});
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Download recollection list (JSON)" }));
+    expect(save).toHaveBeenCalledOnce();
+    const [text, type, filename] = save.mock.calls[0];
+    expect([type, filename]).toEqual(["application/json", "ddospector-recollection.json"]);
+    expect(text).toBe(
+      canonical({
+        kind: "offline_recollection_v1",
+        scope: "OBSERVATIONS_ONLY",
+        purpose: "REVIEW_ONLY",
+        history_sha256: createHash("sha256").update(raw).digest("hex"),
+        filter: "pending",
+        file_fingerprint: "NOT_COMPARED",
+        receipt_fields: "NOT_COMPARED",
+        signatures_checked: false,
+        defense_verdict: null,
+        ranked: [{ rank: 1, source: "after:events", cases: [1], continuing: [1], added: [1] }],
+        previous_only: [{ source: "before:service", cases: [1] }],
+        withheld: [3],
+        details: [
+          {
+            current: 3,
+            previous: 1,
+            comparison_blockers: ["CURRENT_HELD", "PREVIOUS_HELD", "BASIS_CHANGED"],
+          },
+          {
+            current: 1,
+            previous: 3,
+            continuing: ["after:events:LOSS"],
+            added: ["after:events:COVERAGE"],
+            absent: ["before:service:EMPTY"],
+          },
+        ],
+      }) + "\n",
+    );
+    expect(text).not.toContain("CATALOG_SAMPLE");
+    expect(text).not.toContain("private.json");
+  } finally {
+    save.mockRestore();
+  }
+});
+
+const downloadName = "Download recollection list (JSON)";
+const exportButton = () => screen.queryByRole("button", { name: downloadName });
+
+it("records matched checks separately and never exposes a list hidden by a pin or receipt", async () => {
+  const input = openViewer();
+  const raw = JSON.stringify(gapsReport());
+  const pin = screen.getByLabelText("Expected file SHA-256 (optional)");
+  const check = screen.getByLabelText("CLI receipt JSON");
+  const receipt = receiptFor(raw);
+  const retire = vi.fn();
+  const save = vi.spyOn(files, "download").mockReturnValue(retire);
+  try {
+    choose(input, raw);
+    await screen.findByRole("button", { name: downloadName });
+    fireEvent.change(pin, { target: { value: receipt.history_sha256.toUpperCase() } });
+    fireEvent.click(exportButton()!);
+    expect(JSON.parse(String(save.mock.calls[0][0]))).toMatchObject({
+      file_fingerprint: "MATCH",
+      receipt_fields: "NOT_COMPARED",
+      signatures_checked: false,
+    });
+    choose(check, JSON.stringify(receipt));
+    expect(exportButton()).toBeNull();
+    await screen.findByText("Receipt fields match");
+    fireEvent.click(exportButton()!);
+    const both = String(save.mock.calls[1][0]);
+    expect(JSON.parse(both)).toMatchObject({
+      file_fingerprint: "MATCH",
+      receipt_fields: "MATCH",
+      signatures_checked: false,
+    });
+    fireEvent.change(pin, { target: { value: "" } });
+    fireEvent.click(exportButton()!);
+    expect(JSON.parse(String(save.mock.calls[2][0]))).toMatchObject({
+      file_fingerprint: "NOT_COMPARED",
+      receipt_fields: "MATCH",
+    });
+    fireEvent.change(pin, { target: { value: "0".repeat(64) } });
+    expect(exportButton()).toBeNull();
+    fireEvent.change(pin, { target: { value: receipt.history_sha256 } });
+    expect(exportButton()).toBeVisible();
+    choose(check, JSON.stringify({ ...receipt, current_sha256: "f".repeat(64) }));
+    await screen.findByText("Receipt mismatch");
+    expect(exportButton()).toBeNull();
+    expect(retire).toHaveBeenCalledTimes(3);
+    expect(save).toHaveBeenCalledTimes(3);
+  } finally {
+    save.mockRestore();
+  }
+});
+
+it("preserves synthetic exclusions without inventing a task and drops invisible or stale data", async () => {
+  const input = openViewer();
+  const r = gapsReport();
+  r.scope = "SYNTHETIC_REGRESSION_ONLY";
+  for (const row of r.cases) {
+    row.previous_blockers.push("SYNTHETIC");
+    row.current_blockers = ["SYNTHETIC"];
+  }
+  r.cases[0].blockers.push("REUSED_FOLLOWUP");
+  choose(input, JSON.stringify(r));
+  const save = vi.spyOn(files, "download").mockReturnValue(() => {});
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: downloadName }));
+    const text = String(save.mock.calls[0][0]);
+    expect(JSON.parse(text)).toMatchObject({
+      scope: "SYNTHETIC_REGRESSION_ONLY",
+      filter: "all",
+      ranked: [],
+      previous_only: [{ source: "after:events", cases: [3, 2] }],
+      withheld: [1],
+      defense_verdict: null,
+    });
+    expect(() => decodeHistory(new TextEncoder().encode(text))).toThrow();
+    fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "alert" } });
+    expect(exportButton()).toBeNull();
+    fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "all" } });
+    expect(exportButton()).toBeVisible();
+    choose(input, JSON.stringify(report()));
+    expect(exportButton()).toBeNull();
+    await screen.findByText("525 ms");
+    expect(exportButton()).toBeNull();
+  } finally {
+    save.mockRestore();
+  }
+});
+
+it("shows a local error on download failure and allows a clean retry", async () => {
+  const input = openViewer();
+  choose(input, JSON.stringify(gapsReport()));
+  const retire = vi.fn();
+  const save = vi
+    .spyOn(files, "download")
+    .mockReturnValue(retire)
+    .mockImplementationOnce(() => {
+      throw Error("private.json rejected");
+    });
+  try {
+    const button = await screen.findByRole("button", { name: downloadName });
+    fireEvent.click(button);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not start the download");
+    expect(document.body).not.toHaveTextContent("private.json");
+    fireEvent.click(button);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
+    fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "pending" } });
+    expect(retire).toHaveBeenCalledOnce();
+  } finally {
+    save.mockRestore();
+  }
+});
+
 it("ranks recollection targets by distinct current cases, then by recurring cases", async () => {
   const input = openViewer();
   const r = gapsReport();
@@ -601,7 +768,7 @@ it("recalculates ranks after filtering, including ties in attention order", asyn
     within(panel)
       .getAllByRole("button")
       .map((b) => b.textContent),
-  ).toEqual(["#3", "#1"]);
+  ).toEqual([downloadName, "#3", "#1"]);
   fireEvent.change(screen.getByLabelText("Show cases"), { target: { value: "gaps" } });
   expect(groups()).toHaveLength(1);
   expect(groups()[0]).toHaveTextContent("2 cases");
@@ -710,7 +877,7 @@ it("does not compare a removed case with a new case reusing its number, or count
     within(priorities)
       .getAllByRole("button")
       .map((b) => b.textContent),
-  ).toEqual(["#2"]);
+  ).toEqual([downloadName, "#2"]);
 });
 
 it("compares exact phase and source codes, never a shortened preview or a generic hold", async () => {

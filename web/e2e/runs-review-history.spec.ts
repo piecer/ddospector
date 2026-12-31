@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { guidance } from "../src/pages/runs/diagnosis";
 
@@ -305,6 +306,8 @@ for (const portable of [false, true]) {
     const gaps = page.getByRole("region", { name: "Shared evidence gaps" });
     await expect(gaps).toHaveCount(0);
     const ranks = page.getByRole("region", { name: "Recollection priorities" });
+    const exportList = page.getByRole("button", { name: "Download recollection list (JSON)" });
+    await expect(exportList).toHaveCount(0);
     await expect(ranks).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Source gap changes" })).toHaveCount(0);
     await page.getByRole("button", { name: "Clear fingerprint" }).click();
@@ -342,16 +345,57 @@ for (const portable of [false, true]) {
     await expect(ranks.getByRole("group")).toHaveCount(1);
     await expect(eventsRank.getByRole("button")).toHaveText(["#3"]);
     await expect(eventsRank).toContainText("Newly reported: 1");
+    const downloadList = async (button: typeof exportList) => {
+      const saved = page.waitForEvent("download");
+      await button.click();
+      const file = await saved;
+      expect(file.suggestedFilename()).toBe("ddospector-recollection.json");
+      return readFileSync(await file.path(), "utf8");
+    };
+    const exported = await downloadList(exportList);
+    expect(exported.endsWith("\n")).toBe(true);
+    expect(exported).not.toContain("gaps.json");
+    expect(JSON.parse(exported)).toEqual({
+      kind: "offline_recollection_v1",
+      purpose: "REVIEW_ONLY",
+      scope: "OBSERVATIONS_ONLY",
+      history_sha256: hash(JSON.stringify(grouped)),
+      filter: "pending",
+      file_fingerprint: "NOT_COMPARED",
+      receipt_fields: "NOT_COMPARED",
+      signatures_checked: false,
+      defense_verdict: null,
+      ranked: [{ rank: 1, source: "after:events", cases: [3], continuing: [3], added: [3] }],
+      previous_only: [{ source: "followup:resources", cases: [3] }],
+      withheld: [1],
+      details: [
+        {
+          current: 3,
+          previous: 1,
+          continuing: ["after:events:LOSS"],
+          added: ["after:events:EXCLUDED"],
+          absent: ["followup:resources:LOSS"],
+        },
+        {
+          current: 1,
+          previous: 3,
+          comparison_blockers: ["CURRENT_HELD", "PREVIOUS_HELD", "BASIS_CHANGED"],
+        },
+      ],
+    });
     await gaps.getByRole("button").first().click();
     await expect(page.getByRole("article", { name: "Current case #3" })).toBeFocused();
     await page.getByRole("button", { name: "한국어" }).click();
     const korean = page.getByRole("region", { name: "공통 자료 보완" });
+    const saveList = page.getByRole("button", { name: "재수집 목록 저장 (JSON)" });
+    expect(await downloadList(saveList)).toBe(exported);
     await expect(korean).toContainText("조치 직후 · 장비 이벤트");
     await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(1);
     await page.getByLabel("사례 필터").selectOption("alert");
     await expect(korean).toHaveCount(0);
     const printRanks = page.getByRole("region", { name: "재수집 우선순위" });
     await expect(printRanks).toHaveCount(0);
+    await expect(saveList).toHaveCount(0);
     await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(0);
     await page.emulateMedia({ media: "print" });
     await expect(page.getByRole("region", { name: "자료 보완 사유 변화" })).toHaveCount(2);
