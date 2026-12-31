@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { defaults } from "./pages/runs/telemetry";
+import { directorySource, runOffline } from "./diagnosisSdk";
 import {
   decodeHistory,
   historyLimit,
@@ -638,6 +639,343 @@ function registry(
   const check = () => run(synthetic ? "--check-binding-synthetic" : bindMode, batch_sha256, seal());
   return { batch_sha256, assets, changes, seal, check };
 }
+
+// The tests use generated signatures for both contract modes, never field data.
+function pluginSource(count: number) {
+  return {
+    version: 1 as const,
+    listCases: () => Array.from({ length: count }, (_, i) => `hidden-${i + 1}`),
+    readRoot: (name: string) => read(name),
+    readCase: (id: string, name: string) => read(`inbox/${id}/${name}`),
+  };
+}
+
+it("plugin SDK replays a synthetic queue using only explicitly supplied bytes", async () => {
+  const sample = registry(2, true);
+  const expected = run("--ingest-synthetic", sample.batch_sha256);
+  expect(expected.status).toBe(3);
+  const result = await runOffline(pluginSource(2), {
+    operation: "ingest",
+    dataset: "SYNTHETIC",
+    batch_sha256: sample.batch_sha256,
+  });
+  expect(result).toEqual({ exit: 3, output: expected.stdout });
+  expect(result.output).not.toContain("hidden-");
+});
+
+it("plugin SDK preserves both independent register warnings and holds", async () => {
+  const r = registry(2, true);
+  r.assets.cases[0].record!.device_sha256 = hash("another-device");
+  r.changes.cases[1].record = null;
+  const pin = r.seal();
+  const expected = run("--check-binding-synthetic", r.batch_sha256, pin);
+  expect(expected.status).toBe(1);
+  const actual = await runOffline(pluginSource(2), {
+    operation: "check-binding",
+    dataset: "SYNTHETIC",
+    batch_sha256: r.batch_sha256,
+    binding_sha256: pin,
+  });
+  expect(actual).toEqual({ exit: 1, output: expected.stdout });
+  expect(JSON.parse(actual.output).counts).toMatchObject({ mismatch: 1, unconfirmed: 1 });
+});
+
+it("plugin SDK scores reversed labels and two policies without any filesystem fallback", async () => {
+  const c = labeledCohort(2, false, undefined, true);
+  c.cases.reverse();
+  const pin = c.seal();
+  const expected = run(cohortMode, pin);
+  expect(expected.status).toBe(0);
+  const tables = new Map<string, Buffer>();
+  for (const key of [
+    "cohort.json",
+    "review.json",
+    "binding.json",
+    "assets.json",
+    "assets.sig",
+    "changes.json",
+    "changes.sig",
+    "benchmark.json",
+    "truth.json",
+    "truth.sig",
+  ])
+    tables.set(key, read(key));
+  for (const id of ["hidden-1", "hidden-2"])
+    for (const leaf of readdirSync(join(inbox, id)))
+      tables.set(`${id}:${leaf}`, read(`inbox/${id}/${leaf}`));
+  const request = {
+    operation: "score-cohort",
+    dataset: "OBSERVATION",
+    cohort_sha256: pin,
+  } as const;
+  const source = {
+    version: 1 as const,
+    listCases: () => ["B", "A"],
+    readRoot: (leaf: string) => tables.get(leaf),
+    readCase: (id: string, leaf: string) => tables.get(`hidden-${id === "B" ? 1 : 2}:${leaf}`),
+  };
+  expect(await runOffline(source, request)).toEqual({ exit: 0, output: expected.stdout });
+  tables.delete("hidden-1:ledger.sig");
+  expect(await runOffline(source, request)).toMatchObject({ exit: 2, output: "" });
+});
+
+it("plugin SDK reports adapter failure without disclosing private values or mixing data sets", async () => {
+  const r = registry(2, true);
+  const request = {
+    operation: "ingest",
+    dataset: "SYNTHETIC",
+    batch_sha256: r.batch_sha256,
+  } as const;
+  const source = pluginSource(2);
+  const fail = {
+    ...source,
+    readCase(id: string, name: string) {
+      if (id === "hidden-1" && name === "after.resources.csv") throw Error("private: store down");
+      return source.readCase(id, name);
+    },
+  };
+  expect(await runOffline(fail, request)).toEqual({ exit: 2, output: "", error: "SOURCE" });
+  expect(await runOffline(source, { ...request, dataset: "OBSERVATION" })).toEqual({
+    exit: 2,
+    output: "",
+    error: "INVALID_INPUT",
+  });
+  expect(await runOffline(source, request)).toMatchObject({ exit: 3 });
+});
+
+it("plugin directory and split example return the direct CLI bytes for every signed mode", async () => {
+  const c = labeledCohort(2, true);
+  c.cases.reverse();
+  const pin = c.seal();
+  const batchPin = c.r.batch_sha256;
+  const register = hash(read("binding.json"));
+  const file = directorySource(dir);
+  const site = mkdtempSync(join(dir, "private-site-"));
+  for (const leaf of ["observations", "registers", "assessment"]) mkdirSync(join(site, leaf));
+  for (const leaf of ["review.json", "inbox"])
+    cpSync(join(dir, leaf), join(site, "observations", leaf), { recursive: true });
+  for (const leaf of ["binding.json", "assets.json", "assets.sig", "changes.json", "changes.sig"])
+    copyFileSync(join(dir, leaf), join(site, "registers", leaf));
+  for (const leaf of ["truth.json", "truth.sig", "benchmark.json", "cohort.json"])
+    copyFileSync(join(dir, leaf), join(site, "assessment", leaf));
+  const kit = mkdtempSync(join(dir, "example-"));
+  execFileSync(process.execPath, ["build-diagnosis.mjs", join(kit, "offline-sdk.mjs"), "--sdk"]);
+  for (const script of ["split-source.mjs", "check.mjs"])
+    copyFileSync(join("..", "examples", "offline-plugin", script), join(kit, script));
+  const runSite = (...args: string[]) =>
+    spawnSync(process.execPath, [join(kit, "check.mjs"), site, ...args], {
+      encoding: "utf8",
+      cwd: kit,
+    });
+  const commands = [
+    [
+      "--ingest-synthetic",
+      [batchPin],
+      { operation: "ingest", dataset: "SYNTHETIC", batch_sha256: batchPin },
+    ],
+    [
+      "--check-binding-synthetic",
+      [batchPin, register],
+      {
+        operation: "check-binding",
+        dataset: "SYNTHETIC",
+        batch_sha256: batchPin,
+        binding_sha256: register,
+      },
+    ],
+    [
+      "--score-cohort-synthetic",
+      [pin],
+      { operation: "score-cohort", dataset: "SYNTHETIC", cohort_sha256: pin },
+    ],
+  ] as const;
+  for (const [flag, pins, request] of commands) {
+    const expected = run(flag, ...pins);
+    expect(expected.status).toBe(3);
+    expect(await runOffline(file, request)).toEqual({ exit: 3, output: expected.stdout });
+    const result = runSite(flag, ...pins);
+    expect([result.status, result.stderr, result.stdout]).toEqual([3, "", expected.stdout]);
+  }
+  expect(runSite("--check-binding", batchPin, register)).toMatchObject({ status: 2, stdout: "" });
+  expect(runSite("--ingest-synthetic", batchPin, register)).toMatchObject({
+    status: 2,
+    stdout: "",
+  });
+  const active = join(site, "registers", "changes.sig");
+  unlinkSync(active);
+  symlinkSync(join(dir, "changes.sig"), active);
+  const bad = runSite("--check-binding-synthetic", batchPin, register);
+  expect(bad).toMatchObject({ status: 2, stdout: "" });
+  expect(bad.stderr).not.toContain(site);
+}, 25000);
+
+it("plugin directory rejects links at the root, inbox, case and optional channel", async () => {
+  const sample = registry(1, true);
+  const request = {
+    operation: "ingest",
+    dataset: "SYNTHETIC",
+    batch_sha256: sample.batch_sha256,
+  } as const;
+  const link = join(dir, "shortcut");
+  symlinkSync(dir, link, "dir");
+  expect(() => directorySource(link)).toThrow();
+  const adapter = directorySource(dir);
+  for (const item of ["inbox", "inbox/hidden-1", "inbox/hidden-1/after.events.csv"]) {
+    const file = join(dir, item);
+    renameSync(file, file + ".saved");
+    try {
+      symlinkSync(file + ".saved", file);
+      expect(await runOffline(adapter, request)).toMatchObject({ exit: 2, output: "" });
+    } finally {
+      unlinkSync(file);
+      renameSync(file + ".saved", file);
+    }
+  }
+  expect(() => adapter.readCase("..", "trust.json", 8192)).toThrow();
+  expect(() => adapter.readRoot("../policy.json", 4096)).toThrow();
+  expect((await runOffline(adapter, request)).exit).toBe(3);
+});
+
+it("plugin SDK validates membership, byte limits and signed bytes before returning a queue", async () => {
+  const sample = registry(2, true);
+  const request = {
+    operation: "ingest",
+    dataset: "SYNTHETIC",
+    batch_sha256: sample.batch_sha256,
+  } as const;
+  const src = pluginSource(2);
+  const names = src.listCases();
+  for (const list of [
+    [],
+    [names[0]],
+    [...names, names[1]],
+    ["../hidden-1"],
+    [""],
+    Array(17).fill("repeated"),
+  ]) {
+    expect(await runOffline({ ...src, listCases: () => list }, request)).toMatchObject({
+      exit: 2,
+      output: "",
+    });
+  }
+  let discovered = false;
+  const fail = {
+    ...src,
+    listCases: () => {
+      discovered = true;
+      return names;
+    },
+  };
+  expect(await runOffline(fail, { ...request, batch_sha256: hash("unapproved") })).toMatchObject({
+    exit: 2,
+    output: "",
+  });
+  expect(discovered).toBe(false);
+  for (const leaf of [
+    "trust.json",
+    "collection.sig",
+    "after.events.csv",
+    "ledger.sig",
+    "followup.clock.json",
+    "before.ingress.pcap",
+  ]) {
+    const bad = {
+      ...src,
+      readCase: (id: string, name: string, limit: number) =>
+        id === "hidden-1" && name === leaf ? new Uint8Array(limit + 1) : src.readCase(id, name),
+    };
+    expect(await runOffline(bad, request)).toEqual({ exit: 2, output: "", error: "SOURCE" });
+  }
+  const corrupt = {
+    ...src,
+    readCase: (id: string, name: string) =>
+      id === "hidden-1" && name === "ledger.sig" ? Buffer.alloc(64) : src.readCase(id, name),
+  };
+  expect(await runOffline(corrupt, request)).toEqual({
+    exit: 2,
+    output: "",
+    error: "INVALID_INPUT",
+  });
+});
+
+it("plugin SDK snapshots each response and separates simultaneous adapters", async () => {
+  const sample = registry(2, true);
+  const request = {
+    operation: "ingest",
+    dataset: "SYNTHETIC",
+    batch_sha256: sample.batch_sha256,
+  } as const;
+  const expected = run("--ingest-synthetic", request.batch_sha256);
+  expect(expected.status).toBe(3);
+  const src = pluginSource(2);
+  const scratch = Buffer.alloc(65536);
+  const pooled = {
+    ...src,
+    readCase(id: string, name: string) {
+      const value = src.readCase(id, name);
+      scratch.fill(0);
+      scratch.set(value);
+      return scratch.subarray(0, value.length);
+    },
+  };
+  const bad = { ...src, readRoot: () => undefined };
+  const results = await Promise.all([runOffline(pooled, request), runOffline(bad, request)]);
+  expect(results[0]).toEqual({ exit: 3, output: expected.stdout });
+  expect(results[1]).toEqual({ exit: 2, output: "", error: "SOURCE" });
+});
+
+it("plugin SDK uses one immutable case list even if a reader reuses its own array", async () => {
+  const sample = registry(1, true);
+  const source = pluginSource(1);
+  const ids = ["hidden-1", "unapproved"];
+  let seen = 0;
+  const result = await runOffline(
+    {
+      ...source,
+      listCases: () => ids,
+      readCase(id, name) {
+        if (name === "trust.json" && ++seen === 1) ids.pop();
+        return source.readCase(id, name);
+      },
+    },
+    { operation: "ingest", dataset: "SYNTHETIC", batch_sha256: sample.batch_sha256 },
+  );
+  expect(result).toMatchObject({ exit: 2, output: "" });
+});
+
+it("plugin SDK keeps a signed absent channel distinct from a late source failure", async () => {
+  const sample = registry(1, true, (f) => {
+    f.trials[1].sources.resources.sha256 = null;
+  });
+  unlinkSync(join(inbox, "hidden-1", "after.resources.csv"));
+  const expected = run("--ingest-synthetic", sample.batch_sha256);
+  expect(expected.status).toBe(3);
+  expect(
+    await runOffline(directorySource(dir), {
+      operation: "ingest",
+      dataset: "SYNTHETIC",
+      batch_sha256: sample.batch_sha256,
+    }),
+  ).toEqual({ exit: 3, output: expected.stdout });
+});
+
+it("plugin SDK rejects async sources without accepting their promise as data", async () => {
+  const sample = registry(1, true);
+  const source = pluginSource(1);
+  const broken = {
+    ...source,
+    listCases: async () => {
+      throw Error("private source failure");
+    },
+  };
+  // JS callers can accidentally return a Promise despite the synchronous TS contract.
+  const result = await runOffline(broken as unknown as typeof source, {
+    operation: "ingest",
+    dataset: "SYNTHETIC",
+    batch_sha256: sample.batch_sha256,
+  });
+  expect(result).toEqual({ exit: 2, output: "", error: "SOURCE" });
+});
 
 it("asset and ledger binding checks signed registers in manifest order against the actual queue", () => {
   const r = registry(2);
