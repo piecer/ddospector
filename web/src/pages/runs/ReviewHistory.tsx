@@ -244,7 +244,13 @@ export function ReviewHistory({ t }: { t: T }) {
         </Notice>
       )}
       {doc && !blocked && receiptOK && (
-        <ReviewReport key={doc.digest} report={doc.report} digest={doc.digest} t={t} />
+        <ReviewReport
+          key={doc.digest}
+          report={doc.report}
+          digest={doc.digest}
+          checks={{ fingerprint: state === "match", receipt: receipt.state === "ready" }}
+          t={t}
+        />
       )}
     </section>
   );

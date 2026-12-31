@@ -488,6 +488,30 @@ UTF-8 JSON 한 건(최대 512 KiB)만 받는다. 프로젝트 백업, 개별 진
 사례 필터를 바꾸면 해당 사례로 순위를 다시 계산한다. 인쇄·PDF에는 필터와 무관하게 전체 순위와 제외 항목을 담는다.
 이 순위는 자료를 확인할 순서다. 심각도나 방어 효과 판정이 아니며, 수집을 실행하거나 장비 설정을 바꾸지 않는다.
 
+<a id="recollection-export"></a>
+#### 재수집 목록 내보내기
+
+`재수집 목록 저장 (JSON)`은 **현재 필터로 다시 계산한 목록**을 `ddospector-recollection.json`으로
+저장한다. 전체 목록이 필요하면 필터를 `전체 · 확인 필요 우선`으로 바꾼다. 인쇄·PDF와 달리 필터 밖의
+사례는 내보내지 않는다. 순위 대상 없이 제외 항목만 있어도 저장할 수 있다. 표시할 목록이 없거나
+이력 파일을 읽는 중, 지문·재검증 결과 불일치 등으로 보고서를 숨긴 상태에서는 버튼도 없다.
+
+`offline_recollection_v1`은 검토 전용(`purpose: REVIEW_ONLY`)이다. UTF-8 JSON 한 줄과 마지막 LF로 구성하며,
+언어를 바꿔도 내용은 같다. 다음 항목으로 사례를 원래 이력과 대조한다.
+
+- `history_sha256`은 읽은 이력 파일 원문 지문이다. `scope`는 이력의 자료 구분, `filter`는 화면 조건
+  (`all`, `alert`, `held`, `pending`, `gaps`)이다. `file_fingerprint`와 `receipt_fields`는 각각 수동 지문과
+  별도 확인 결과의 항목 비교 상태(`MATCH` 또는 `NOT_COMPARED`)다. 서명 검증이 아니며 `signatures_checked`는 `false`다.
+- `ranked`는 `rank` 순으로 `source`(단계:자료 종류)와 현재 사례 번호 배열 `cases`를 담는다.
+  `continuing`·`added`도 번호 배열이다. 한 사례가 두 배열에 모두 들어갈 수 있다.
+- `previous_only`는 현재 미보고 묶음이고 `withheld`는 대조를 보류한 현재 번호다. 순위에 넣지 않는다.
+  `details`는 현재·이전 번호(`current`, `previous`)별 전체 사유 코드(`continuing`, `added`, `absent`) 또는
+  대조 보류 근거(`comparison_blockers`)를 담는다. 보류 시 사유의 변화를 추정하지 않는다.
+
+원본 파일명, 수동으로 입력한 문자열, 개별 조치·측정 지문과 측정값은 싣지 않는다. 사례 번호와 사유도
+민감할 수 있으므로 승인된 곳에만 보관한다. 이 목록은 원본 이력이나 CLI 재검증 결과로 다시 열 수 없다.
+`defense_verdict`는 `null`이다. 파일을 저장해도 수집·전송·장비 변경을 시작하지 않는다.
+
 <a id="review-triage"></a>
 #### 확인 및 재측정
 
