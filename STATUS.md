@@ -2,45 +2,42 @@
 
 ## 현재 기준 — 2026-12-31
 
-**과거 S02 원본 복구는 종료했다.** 누락된 자료를 다시 찾거나 현재 결과로 소급 작성하지 않는다.
-이후 개발은 현재 소스와 새 검증 기록을 기준으로 한다. [과거 판정과 한도](docs/S02_ACCEPTANCE_PLAN.md#current-baseline)는
-미확인으로 남긴다. **S02 NO-GO · W2 HOLD**는 독립적인 오프라인 진단 개발을 막지 않는다.
+[오프라인 방어 진단](docs/DEFENSE_DIAGNOSIS.md)은 승인된 관측 자료에서 기준 이탈을 찾고,
+변경 직후와 후속 관측을 비교해 **반복 복귀·재이탈·다른 지표의 악화·판단 보류**를 구분한다.
+자동화 범위는 수집을 마친 로컬 사본의 분석과 검토다. 장비에서 직접 수집하거나 정책을 변경하지 않는다.
 
+### 구현 및 검증 범위
+
+| 작업 | 현재 가능한 일 | 검증 한계와 남은 일 |
+|---|---|---|
+| [자동 반입](docs/DEFENSE_DIAGNOSIS.md#offline-intake) | `--ingest`로 서명된 묶음을 승인 목록 순서대로 검증한다. | 수집 중인 폴더를 감시하거나 자료 사용을 승인하지 않는다. |
+| [독립 원장 대조](docs/OBSERVATION_BINDING.md) | `--check-binding`으로 장비·경로·Run·수집 구간·변경 이력을 비교하고 불일치와 미확인을 구분한다. | 실제 표본과 독립 자산·변경 원장의 대조는 보류 중이다. 기록 일치는 실물 장비 인증이 아니다. |
+| [정기 분석](docs/OFFLINE_SCHEDULE.md)과 [로컬 알림](docs/OFFLINE_ALERTS.md) | `--run-schedule`은 완료본을 게시한다. `--run-alerts`는 재이탈·추가 검토·대장 불일치·자료 부족을 알림함에도 남긴다. | 재실행 시 원본을 다시 검증하고 동일한 파일만 재사용한다. 상주 타이머 등록과 외부 알림 전송은 하지 않는다. |
+| [표본 평가](docs/DIAGNOSIS_COHORT.md) | `--score-cohort`로 대장과 [독립 정답](docs/DIAGNOSIS_ACCURACY.md)을 연결해 정책별 오탐·미탐·보류율과 최소 표본 조건을 대조한다. | 정답 미확인은 별도 집계한다. 승인 표본을 사용한 실측 정확도는 아직 확인하지 않았다. |
+| [반복 실행 예비 점검](docs/OFFLINE_SOAK.md) | `tools.offline_soak`으로 알림 복구·중복, 회차별 시간과 최대 RSS를 합성 자료에서 확인했다. | 매번 새 프로세스를 실행한 결과다. 상주 프로세스나 장기 무인 운영을 검증한 것은 아니다. |
+
+### 검토자가 확인할 순서
+
+1. [일괄 검토](docs/DEFENSE_DIAGNOSIS.md#batch-review)에서 우선 확인할 조치를 고르고
+   [서명된 담당자 기록](docs/DEFENSE_DIAGNOSIS.md#review-record)에서 미검토·상위 검토 요청을 확인한다.
+   검토 완료는 문제 해결을 뜻하지 않는다.
+2. [두 검토 이력](docs/DEFENSE_DIAGNOSIS.md#review-history)에서 같은 조치의 재발·새 이탈·악화와
+   사라진 경고를 확인한다. [CLI 원본 재검증](docs/DEFENSE_DIAGNOSIS.md#verify-history)은 두 묶음의 서명과
+   원본을 다시 확인해 `history.json`을 바이트 단위로 대조한다. 일치해도 경고와 보류는 유지한다.
+3. `/capture-trial` 또는 독립 HTML의 [검토 이력](docs/DEFENSE_DIAGNOSIS.md#history-viewer)에서
+   지표별 이전·현재 값과 기준, 양쪽 원본 지문, 보류 사유를 읽는다. 별도로 받은 파일 SHA-256이나
+   [재검증 결과](docs/DEFENSE_DIAGNOSIS.md#history-receipt)가 맞지 않으면 화면과 인쇄에서 결과를 숨긴다.
+   브라우저의 대조는 원본 서명 검증을 대신하지 않는다.
+4. [확인 및 재측정](docs/DEFENSE_DIAGNOSIS.md#review-triage)에서 현재 경고와 자료 보완 항목을 구분한다.
+   [공통 자료 보완](docs/DEFENSE_DIAGNOSIS.md#shared-gaps)과 [사유 변화](docs/DEFENSE_DIAGNOSIS.md#gap-changes)를 보고
+   [재수집 우선순위](docs/DEFENSE_DIAGNOSIS.md#recollection-priorities)를 정한다. 현재 미보고나 사례 누락을 해결로 세지 않는다.
+
+### 운영 수용과 구분할 사항
+
+**S02 NO-GO · W2 HOLD**를 유지한다. 과거 S02 원본 복구는 종료했으며 [과거 판정과 한도](docs/S02_ACCEPTANCE_PLAN.md#current-baseline)는
+미확인으로 남긴다. 누락된 기록을 현재 결과로 소급 작성하지 않는다.
 PR #13 병합본 `53ea37d`의 [워커](docs/PHASE1_WORKER.md#error-contracts-by-mode)는 결과가 불명확한
 COMMIT과 정상적인 소유권 거절을 구별한다. 조정자 시험은 실제 장애·복구의 통합 검증이 아니다.
-[오프라인 방어 진단](docs/DEFENSE_DIAGNOSIS.md)은 최초·변경 직후·후속 관측을 대조한다.
-[기존 자료 자동 반입](docs/DEFENSE_DIAGNOSIS.md#offline-intake)은 읽기 전용 폴더에서 승인 목록과 일치하는
-서명된 묶음을 찾아 진단한다. 장비 수집·폴더 상시 감시·운영자 승인 자동화를 뜻하지 않는다.
-[독립 자산·변경 원장 대조](docs/OBSERVATION_BINDING.md)는 두 별도 서명 기록을 반입 사례와 대조한다.
-장비·경로·Run·구간·설정·조치 기록의 불일치를 미확인과 구별한다. 실물 장비 인증이나 실측 수용은 아니다.
-[정기 오프라인 분석](docs/OFFLINE_SCHEDULE.md)은 승인된 시각과 지문에 따라 기존 사본을 확인하고
-반입 큐와 원장 대조 결과를 함께 게시한다. 중단 뒤에는 같은 입력을 재검증한다. 운영 타이머는 등록하지 않는다.
-[로컬 알림함](docs/OFFLINE_ALERTS.md)은 별도 명령에서만 재이탈·추가 검토·대장 불일치·자료 부족을 알린다.
-같은 근거의 동일 알림은 재사용한다. 진단 결과와 알림 발행 상태를 구별하며 외부로 전송하지 않는다.
-[합성 반복 실행 예비 점검](docs/OFFLINE_SOAK.md)은 진단 완료 후 알림 복구·중복 여부, 실행별 시간과 최대 RSS를
-확인한다. 실제 수집이나 장기 무인 운영의 수용 시험은 아니다.
-[승인 표본 평가](docs/DIAGNOSIS_COHORT.md)는 기존 반입 자료에 독립 대장과 서명된 정답을 연결해 정책별
-오탐·미탐·보류율과 최소 표본 조건을 확인한다. 합성 시험은 실측 정확도나 운영 수용의 근거가 아니다.
-CLI에서 [서명된 조치 여러 건을 한 번에 검토](docs/DEFENSE_DIAGNOSIS.md#batch-review)할 수 있다.
-재이탈·추가 검토·근거 부족·반복 복귀를 구분한다. [서명된 담당자 기록](docs/DEFENSE_DIAGNOSIS.md#review-record)을
-대조해 미검토·상위 검토 요청을 확인할 수 있다. 검토 완료는 문제 해결이나 [독립 정답 대조](docs/DIAGNOSIS_ACCURACY.md)가 아니다.
-[두 검토 이력 비교](docs/DEFENSE_DIAGNOSIS.md#review-history)는 같은 조치의 후속 관측에서 재발·새 이탈·악화를 찾고,
-이전 보고서에서 사라진 경고와 확인이 필요한 검토 기록을 구분한다.
-[검토 이력 화면](docs/DEFENSE_DIAGNOSIS.md#history-viewer)에서 CLI 결과를 열면 지표별 이전·현재 값과
-기준, 양쪽 원본 지문, 비교 보류 사유를 볼 수 있다. 별도로 받은 파일 SHA-256을 입력하면 보고서 전체와 대조한다.
-지문이 다르거나 형식이 잘못되면 화면·인쇄에서 결과를 숨긴다. 파일 일치는 원본 서명 검증이 아니다.
-[CLI 원본 재검증](docs/DEFENSE_DIAGNOSIS.md#verify-history)은 두 묶음의 서명과 원본을 다시 확인한 뒤
-재생성한 결과를 전달받은 `history.json`과 바이트 단위로 대조한다. 일치해도 경고와 판단 보류는 유지한다.
-브라우저에서는 [별도로 받은 재검증 결과](docs/DEFENSE_DIAGNOSIS.md#history-receipt)와 이력 보고서를 대조하고,
-다르면 어느 항목이 다른지 표시한다. 이 대조는 서명 검증을 대신하지 않는다.
-[확인 및 재측정](docs/DEFENSE_DIAGNOSIS.md#review-triage)은 확인이 필요한 현재 사례를 보고서 순서로 모아
-우선 확인할 근거와 재측정할 지표·기준을 보여 준다. 비교 보류 시에는 자료 보완 항목과 현재 단건 경고를 구분한다.
-[공통 자료 보완](docs/DEFENSE_DIAGNOSIS.md#shared-gaps)은 두 사례 이상에 걸친 자료 부족을 관측 단계와 원본 종류별로 묶고
-현재 사례 번호와 사유를 보여 준다. 이전 사유가 있거나 같은 관측이면 묶음에도 이전 번호를 표시한다.
-[자료 보완 사유 변화](docs/DEFENSE_DIAGNOSIS.md#gap-changes)는 같은 조치의 이전·현재 보고서에 명시된 자료 부족을
-계속 보고·신규 보고·현재 미보고로 구분한다. 미보고나 사례 누락을 해결로 세지 않는다.
-[재수집 우선순위](docs/DEFENSE_DIAGNOSIS.md#recollection-priorities)는 계속·신규 보고된 자료 부족을 관측 단계와
-원본 종류별로 묶어 현재 사례 수와 반복 사례 수 순으로 보여 준다. 현재 미보고와 대조 보류는 순위에서 제외한다.
 
 ## 워커 변경 후 원본 갱신 — 2026-12-28
 
@@ -491,8 +488,10 @@ OFFLINE 등록에서 LIVE는 항상 거절한다. 기존 LIVE·AI 연결 및 모
 
 ## 다음
 
-1. 승인된 비식별 자산·변경 원장 사본과 실제 관측 표본을 별도 확보해 대조한다. 합성 예제로 대체하지 않는다.
-   진단과 독립된 정답, 사전에 합의한 정책별 기준을 확보해 실측 정확도를 평가한다. 장기 안정성 검증은 별도다.
+1. **실측 자료 대조**: 사용·비식별·보존 승인과 서명자 독립성을 확인한다. 읽기 전용 관측 사본과 독립 원장,
+   별도 신뢰 경로로 받은 `review.json`·`binding.json`의 SHA-256을 준비한다. 입력 폴더에서 계산한 값으로 대신하지 않는다.
+   같은 표본으로 정확도를 평가한다면 결과를 보기 전에 독립 정답과 정책별 기준을 고정한다.
+   이후 장기 시험의 기간·부하·허용 지연·누락 및 복구 기준을 정한다.
 2. [S02 미충족 조건](docs/S02_VERIFICATION_STATUS.md#what-carries-forward): 전체 수용에는 같은 최종 소스의 통합 검증과 별도 승인된 운영 전제가 필요하다. S02 수용 뒤 S03 입력·보존, S03 수용 뒤 S04 실측 평가·보고 순서를 지킨다.
 3. 단일 워커로 충족할 수 없는 동시성·처리량 요구가 생기면 [M1-6 재개 조건](docs/PHASE1_WORKER.md#m1-6-when-to-revisit-concurrency)을 검토한다.
 
