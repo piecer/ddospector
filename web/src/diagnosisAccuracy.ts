@@ -15,7 +15,7 @@ import {
 } from "./diagnosisTrust";
 
 const phases = ["before", "after", "followup"] as const;
-type Review = {
+export type Review = {
   trials: ReturnType<typeof diagnose>["trials"];
   policy_sha256: string;
   blockers: string[];
@@ -73,12 +73,7 @@ const outcomes = {
 
 // Never pool policies or call synthetic controls field measurements. Any integrity error
 // aborts the entire cohort before stdout, including errors in the very last sample.
-export async function score(
-  read: Read,
-  pin: string,
-  dataset: "SYNTHETIC" | "OBSERVATION",
-  replay: Replay,
-) {
+export function openBenchmark(read: Read, pin: string, dataset: "SYNTHETIC" | "OBSERVATION") {
   const raw = bytes(read, "benchmark.json", 2048);
   requireMatch(digest(raw) === hash(pin), "BENCHMARK_PIN");
   const benchmark = fields(decode(raw), ["kind", "dataset", "assessor_spki", "truth_sha256"]);
@@ -97,12 +92,19 @@ export async function score(
     Array.isArray(truth.cases) && truth.cases.length > 0 && truth.cases.length <= 16,
     "COHORT_SIZE",
   );
+  return { pin, dataset, assessor, truthPin: benchmark.truth_sha256, samples: truth.cases };
+}
+
+export async function score(
+  { pin, dataset, assessor, truthPin, samples }: ReturnType<typeof openBenchmark>,
+  replay: Replay,
+) {
   const cohort: Cohort = { assessor, dataset, identities: new Set() };
   const seen = new Set<string>();
   const rawFiles = new Set<string>();
   const groups = new Map<string, ReturnType<typeof bucket>>();
   const cases = [];
-  for (const [index, item] of truth.cases.entries()) {
+  for (const [index, item] of samples.entries()) {
     const c = fields(item, ["trust_sha256", "policy_sha256", "reference_sha256", "labels"]);
     const trust = hash(c.trust_sha256),
       policy = hash(c.policy_sha256);
@@ -165,7 +167,7 @@ export async function score(
       scope: dataset === "SYNTHETIC" ? "SYNTHETIC_REGRESSION_ONLY" : "CRITERIA_ONLY",
       dataset,
       benchmark_sha256: pin,
-      truth_sha256: benchmark.truth_sha256,
+      truth_sha256: truthPin,
       defense_verdict: null,
       status: errors ? "DISAGREEMENT" : incomplete ? "INCOMPLETE" : "AGREEMENT",
       incomplete,
