@@ -26,7 +26,8 @@ import {
   type Read,
   type ReviewGroup,
 } from "./diagnosisTrust";
-import { score } from "./diagnosisAccuracy";
+import { openBenchmark, score, type Review } from "./diagnosisAccuracy";
+import { evaluateCohort, type Evaluation } from "./diagnosisCohort";
 import { reviewBatch } from "./diagnosisBatch";
 import { discover } from "./diagnosisIntake";
 import { runSchedule } from "./diagnosisSchedule";
@@ -237,28 +238,42 @@ function checkDelivery(result: ReturnType<typeof compareReviews>) {
   };
 }
 
+// Keep raw timing holds common to numbered and inbox-based scoring.
+function accuracyReview(result: Awaited<ReturnType<typeof signedReview>>): Review {
+  const blockers = [...result.provenance.blockers];
+  if (!result.pair_checks.egress_windows || !result.followup_checks.egress_windows)
+    blockers.push("EGRESS_WINDOW");
+  return { trials: result.trials, policy_sha256: result.policy_sha256, blockers };
+}
+
 // Direct and scheduled runs must use the same bytes, checks and case order.
 async function ingest(
   reference: string,
   dataset: Parameters<typeof reviewBatch>[2],
   bindingPin?: string,
   prefix = "",
+  evaluation?: Evaluation,
 ) {
-  const read: Read = (name, limit, optional) => input(prefix + name, limit, optional);
+  const source = evaluation?.read ?? input;
+  const read: Read = (name, limit, optional) => source(prefix + name, limit, optional);
   let folders: ReturnType<typeof discover> | undefined;
   const registers =
-    bindingPin === undefined ? undefined : openBinding(read, reference, bindingPin, dataset);
+    bindingPin === undefined
+      ? undefined
+      : openBinding(read, reference, bindingPin, dataset, evaluation?.assessor);
   const queue = await reviewBatch(read, reference, dataset, async (_, pin, group, source) => {
     folders ??= discover(source, prefix);
     const path = folders.get(pin);
     requireMatch(path, "INBOX_MISSING");
     folders.delete(pin);
-    return signedReview(
+    const result = await signedReview(
       pin,
-      group,
+      evaluation ? { ...group, assessor: evaluation.assessor } : group,
       (leaf, limit, optional) => source(`${path}/${leaf}`, limit, optional),
       registers?.check,
     );
+    evaluation?.reviews.set(pin, accuracyReview(result));
+    return result;
   });
   requireMatch(folders?.size === 0, "INBOX_EXTRA");
   return { queue, binding: registers?.finish(queue) };
@@ -303,22 +318,17 @@ async function evaluate(args: string[]) {
     const dataset = mode === "--review-batch" ? "OBSERVATION" : "SYNTHETIC";
     return reviewBatch(input, reference, dataset, signedCase);
   }
+  if (mode === "--score-cohort" || mode === "--score-cohort-synthetic") {
+    if (args.length !== 2) throw Error();
+    const dataset = mode === "--score-cohort" ? "OBSERVATION" : "SYNTHETIC";
+    return evaluateCohort(input, reference, dataset, ingest);
+  }
   if (mode === "--score-diagnostics" || mode === "--score-synthetic") {
     if (args.length !== 2) throw Error();
     const dataset = mode === "--score-synthetic" ? "SYNTHETIC" : "OBSERVATION";
-    return score(input, args[1], dataset, async (number, pin, cohort) => {
-      const result = await signedCase(number, pin, cohort, input);
-      // Raw timing checks include every phase's timestamp order. A changed probe
-      // cadence or ingress profile only affects comparisons, not a single reading.
-      const blockers = [...result.provenance.blockers];
-      if (!result.pair_checks.egress_windows || !result.followup_checks.egress_windows)
-        blockers.push("EGRESS_WINDOW");
-      return {
-        trials: result.trials,
-        policy_sha256: result.policy_sha256,
-        blockers,
-      };
-    });
+    return score(openBenchmark(input, reference, dataset), async (number, pin, cohort) =>
+      accuracyReview(await signedCase(number, pin, cohort, input)),
+    );
   }
   if (mode === "--record-change") {
     if (args.length !== 4) throw Error();

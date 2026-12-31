@@ -532,6 +532,9 @@ JSON 안의 `previous_sha256`, `current_sha256`이나 개별 조치의 지문을
 
 ## 진단 정확도 대조
 
+[표본과 독립 원장까지 묶어 평가](DIAGNOSIS_COHORT.md)하려면 `--score-cohort`로 사전에 승인된 계획을
+검증한다. `--score-cohort-synthetic`은 합성 연습용이다. 아래 단독 채점 명령과 종료 의미가 다르다.
+
 `--score-diagnostics`는 별도 평가자가 서명한 정답을 기준으로 원본을 재분석한다. 정책·지표별 오탐과 미탐,
 판단 보류 및 정답 미확인을 구분한다. 합성 회귀 시험은 `--score-synthetic`으로 분리한다.
 [정답 파일 구성·분모·종료 코드](DIAGNOSIS_ACCURACY.md)를 따른다. 두 모드 모두 조치 효과나 종합 방어를 판정하지 않는다.

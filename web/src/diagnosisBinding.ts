@@ -130,7 +130,13 @@ function compare(facts: BindingFacts, assetRecord: unknown, changeRecord: unknow
   return { status: statusFor(mismatches.length > 0, unknown.length > 0), mismatches, unknown };
 }
 
-export function openBinding(read: Read, batch: string, pin: string, dataset: string) {
+export function openBinding(
+  read: Read,
+  batch: string,
+  pin: string,
+  dataset: string,
+  assessor?: ReturnType<typeof publicKey>,
+) {
   const raw = bytes(read, "binding.json", 2048);
   requireMatch(hash(pin) === digest(raw), "BINDING_PIN");
   const spec = fields(decode(raw), [
@@ -151,6 +157,7 @@ export function openBinding(read: Read, batch: string, pin: string, dataset: str
   const a = publicKey(spec.asset_spki),
     b = publicKey(spec.change_spki);
   requireMatch(!a.equals(b), "REGISTER_SIGNER");
+  if (assessor) requireMatch(!a.equals(assessor) && !b.equals(assessor), "ASSESSOR");
   const assets = records(
     signed(read, "assets", a, spec.assets_sha256),
     "asset_register_v1",

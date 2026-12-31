@@ -562,11 +562,16 @@ function freshInbox() {
 const bindMode = "--check-binding";
 const assetOwner = generateKeyPairSync("ed25519");
 const changeOwner = generateKeyPairSync("ed25519");
-function registry(size = 1, synthetic = false, prepare?: (f: Fixture) => void) {
+function registry(
+  size = 1,
+  synthetic = false,
+  prepare?: (f: Fixture) => void,
+  splitPolicies = false,
+) {
   freshInbox();
   const dataset = synthetic ? "SYNTHETIC" : "OBSERVATION";
   const items = Array.from({ length: size }, (_, i) => {
-    const f = fixture(i);
+    const f = fixture(i, splitPolicies ? `Policy ${i}` : "Local");
     f.collection.dataset = f.trust.dataset = dataset;
     prepare?.(f);
     const pin = f.stage(`inbox/hidden-${size - i}`);
@@ -3135,6 +3140,632 @@ const evaluate = (pin: string, rc: number, synthetic = false) => {
   expect(result.stderr).toBe("");
   return JSON.parse(result.stdout);
 };
+
+const cohortMode = "--score-cohort";
+const demoCohort = "--score-cohort-synthetic";
+function labeledCohort(
+  size = 1,
+  synthetic = false,
+  prepare?: (f: Fixture) => void,
+  splitPolicies = false,
+) {
+  const r = registry(size, synthetic, prepare, splitPolicies);
+  const dataset = synthetic ? "SYNTHETIC" : "OBSERVATION";
+  const cases = r.assets.cases.map(({ trust_sha256 }, i) => ({
+    trust_sha256,
+    policy_sha256: hash(read(`inbox/hidden-${size - i}/policy.json`)),
+    reference_sha256: hash(`independent label reference ${i}`),
+    labels: {
+      before: { ...expected, latency: "OUTSIDE" },
+      after: { ...expected },
+      followup: { ...expected },
+    },
+  }));
+  const rules = [...new Set(cases.map((c) => c.policy_sha256))].map((policy_sha256) => ({
+    policy_sha256,
+    min_cases: 1,
+    min_positive: 1,
+    min_negative: 1,
+    max_fp_bp: 0,
+    max_fn_bp: 0,
+    max_abstention_bp: 0,
+  }));
+  function seal(key = assessor) {
+    const truth_sha256 = receipt(
+      "truth",
+      { kind: "diagnosis_truth_v1", dataset, cases },
+      key.privateKey,
+    );
+    write(
+      "benchmark.json",
+      JSON.stringify({
+        kind: "diagnosis_benchmark_v1",
+        dataset,
+        truth_sha256,
+        assessor_spki: spki(key.publicKey),
+      }),
+    );
+    write(
+      "cohort.json",
+      JSON.stringify({
+        kind: "offline_cohort_v1",
+        dataset,
+        policies: rules,
+        batch_sha256: r.batch_sha256,
+        binding_sha256: r.seal(),
+        benchmark_sha256: hash(read("benchmark.json")),
+      }),
+    );
+    return hash(read("cohort.json"));
+  }
+  const check = () => run(synthetic ? demoCohort : cohortMode, seal());
+  return { r, cases, rules, seal, check };
+}
+
+it("cohort independent labeled cohort joins reversed truth by digest and preserves the verified queue", () => {
+  const c = labeledCohort(2);
+  c.cases.reverse();
+  const pin = c.seal();
+  const source = run(bindMode, c.r.batch_sha256, hash(read("binding.json")));
+  expect(source.status, source.stderr).toBe(0);
+  const result = run(cohortMode, pin);
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    kind: "offline_cohort_report_v1",
+    dataset: "OBSERVATION",
+    scope: "CRITERIA_ONLY",
+    cohort_sha256: pin,
+    status: "MEETS_LIMITS",
+    incomplete: false,
+    defense_verdict: null,
+    binding_report_sha256: hash(source.stdout),
+    queue_sha256: JSON.parse(source.stdout).queue_sha256,
+    accuracy: {
+      benchmark_sha256: hash(read("benchmark.json")),
+      truth_sha256: hash(read("truth.json")),
+      cases: [
+        { number: 1, trust_sha256: c.cases[0].trust_sha256 },
+        { number: 2, trust_sha256: c.cases[1].trust_sha256 },
+      ],
+      policies: [{ total: { tp: 2, tn: 34, decided: 36, withheld: 0 } }],
+    },
+    links: [
+      { number: 1, batch_number: 2, status: "MATCH" },
+      { number: 2, batch_number: 1, status: "MATCH" },
+    ],
+    checks: [
+      {
+        policy_sha256: c.rules[0].policy_sha256,
+        cases: 2,
+        limits: c.rules[0],
+        exceeded: [],
+        insufficient: [],
+      },
+    ],
+  });
+  expect(run(cohortMode, pin).stdout).toBe(result.stdout);
+  for (const value of [target.device_sha256, spki(assessor.publicKey), "hidden-", "CHG-72", dir])
+    expect(result.stdout).not.toContain(value);
+});
+
+function cohortError(pin: string, code: string) {
+  expect(run(cohortMode, pin)).toMatchObject({
+    status: 2,
+    stdout: "",
+    stderr: `Provenance rejected: ${code}.\n`,
+  });
+}
+
+it("cohort rejects a missing truth row, an unrelated case or a duplicate reference", () => {
+  const c = labeledCohort(2);
+  const last = c.cases.pop()!;
+  cohortError(c.seal(), "COHORT_CASE");
+  c.cases.push({ ...last, trust_sha256: hash("not enrolled") });
+  cohortError(c.seal(), "COHORT_CASE");
+  c.cases[1] = { ...last, reference_sha256: c.cases[0].reference_sha256 };
+  cohortError(c.seal(), "DUPLICATE_CASE");
+  c.cases[1] = { ...last, policy_sha256: hash("unapproved") };
+  cohortError(c.seal(), "POLICY");
+});
+
+it("cohort rejects an assessor shared with either register, collector or original ledger", () => {
+  const c = labeledCohort();
+  for (const key of [assetOwner, changeOwner, collector, historian])
+    cohortError(c.seal(key), "ASSESSOR");
+});
+
+it("cohort rejects late signature corruption and cannot score a saved result", () => {
+  const c = labeledCohort(2);
+  const pin = c.seal();
+  write("report.json", run(cohortMode, pin).stdout);
+  write("inbox/hidden-1/ledger.sig", Buffer.alloc(64));
+  cohortError(pin, "SIGNATURE");
+  write("truth.sig", Buffer.alloc(64));
+  cohortError(pin, "SIGNATURE");
+  cohortError(hash("not authorized"), "COHORT_PIN");
+});
+
+it("cohort holds only the mismatched case in reversed truth order without dropping unknown truth", () => {
+  const c = labeledCohort(2);
+  c.r.assets.cases[0].record!.device_sha256 = wrongReference;
+  c.r.changes.cases[0].record = null;
+  c.cases[0].labels.after.cpu = "UNKNOWN";
+  c.cases.reverse();
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(1);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    status: "REGISTER_MISMATCH",
+    incomplete: true,
+    links: [
+      { number: 1, batch_number: 2, status: "MATCH" },
+      {
+        number: 2,
+        batch_number: 1,
+        status: "MISMATCH",
+        mismatches: ["ASSET_DEVICE"],
+        unknown: ["CHANGE_RECORD"],
+      },
+    ],
+    accuracy: {
+      status: "INCOMPLETE",
+      policies: [
+        {
+          total: {
+            total: 36,
+            known: 35,
+            decided: 18,
+            held_positive: 1,
+            held_negative: 16,
+            unknown_truth: 1,
+            tp: 1,
+            tn: 17,
+            fp: 0,
+            fn: 0,
+          },
+        },
+      ],
+    },
+  });
+  expect(report.accuracy.cases[1].outcomes.after.cpu).toBe("NO_TRUTH");
+  expect(report.accuracy.cases[1].outcomes.before.latency).toBe("HELD_POSITIVE");
+  expect(report.accuracy.cases[1].blockers).toContain("REGISTER_MISMATCH");
+  expect(result.stdout).not.toContain(wrongReference);
+});
+
+it("cohort holds an unconfirmed independent record even with permissive abstention limits", () => {
+  const c = labeledCohort(2);
+  c.rules[0].max_abstention_bp = 10000;
+  c.r.changes.cases[1].record = null;
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "INSUFFICIENT",
+    incomplete: true,
+    accuracy: {
+      policies: [
+        {
+          total: {
+            total: 36,
+            decided: 18,
+            withheld: 18,
+            abstention_rate: { numerator: 18, denominator: 36, bp: 5000 },
+          },
+        },
+      ],
+    },
+  });
+});
+
+it("cohort holds all metrics when original quality or an interior egress time is invalid", () => {
+  const c = labeledCohort(1, false, (f) => {
+    const file = "after.egress.pcap";
+    const p = read(file);
+    p.writeUInt32LE(12000, 24 + 16 + p.readUInt32LE(32) + 4);
+    write(file, p);
+    f.trials[1].sources.egress.sha256 = hash(p);
+  });
+  c.rules[0].max_abstention_bp = 10000;
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(3);
+  const doc = JSON.parse(result.stdout);
+  expect(doc.accuracy.policies[0].total).toMatchObject({ withheld: 18, decided: 0 });
+  expect(doc.accuracy.cases[0].blockers).toContain("EGRESS_WINDOW");
+});
+
+it("cohort limits compare the exact false positive fraction before truncation and honor equality", () => {
+  const c = labeledCohort();
+  c.cases[0].labels.before.latency = "WITHIN";
+  c.cases[0].labels.after.latency = "OUTSIDE";
+  const limits = c.rules[0];
+  limits.max_fp_bp = 588;
+  limits.max_fn_bp = 10000;
+  const over = c.check();
+  expect(over.status, over.stderr).toBe(1);
+  const report = JSON.parse(over.stdout);
+  expect(report.status).toBe("LIMIT_EXCEEDED");
+  expect(report.accuracy.policies[0].total.false_positive_rate).toEqual({
+    numerator: 1,
+    denominator: 17,
+    bp: 588,
+  });
+  expect(report.checks[0].exceeded).toEqual(["FALSE_POSITIVE_RATE"]);
+  limits.max_fp_bp = 589;
+  const within = c.check();
+  expect(within.status, within.stderr).toBe(0);
+  expect(JSON.parse(within.stdout)).toMatchObject({
+    status: "MEETS_LIMITS",
+    accuracy: { status: "DISAGREEMENT" },
+  });
+});
+
+it("cohort limits do not pass absent positive or negative denominators", () => {
+  const c = labeledCohort();
+  c.cases[0].labels.before.latency = "WITHIN";
+  c.rules[0].max_fp_bp = 10000;
+  const negative = c.check();
+  expect(negative.status, negative.stderr).toBe(3);
+  expect(JSON.parse(negative.stdout).checks[0].insufficient).toEqual(["POSITIVE_SUPPORT"]);
+  for (const row of Object.values(c.cases[0].labels)) {
+    for (const k of Object.keys(row) as (keyof typeof row)[]) row[k] = "OUTSIDE";
+  }
+  c.rules[0].max_fn_bp = 10000;
+  const positive = c.check();
+  expect(positive.status, positive.stderr).toBe(3);
+  expect(JSON.parse(positive.stdout).checks[0].insufficient).toEqual(["NEGATIVE_SUPPORT"]);
+});
+
+it("cohort limits retain unknown truth without reporting a zero error rate", () => {
+  const c = labeledCohort();
+  for (const row of Object.values(c.cases[0].labels)) {
+    for (const k of Object.keys(row) as (keyof typeof row)[]) row[k] = "UNKNOWN";
+  }
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "INSUFFICIENT",
+    incomplete: true,
+    accuracy: {
+      policies: [
+        {
+          total: { unknown_truth: 18, withheld: 0, abstention_rate: { denominator: 0, bp: null } },
+        },
+      ],
+    },
+    checks: [
+      { insufficient: ["POSITIVE_SUPPORT", "NEGATIVE_SUPPORT", "UNKNOWN_TRUTH"], exceeded: [] },
+    ],
+  });
+});
+
+it("cohort limits retain simultaneous errors, hold rate and missing truth", () => {
+  const c = labeledCohort(2);
+  c.cases[0].labels.after.cpu = "OUTSIDE";
+  c.cases[1].labels.before.cpu = "UNKNOWN";
+  c.r.assets.cases[1].record = null;
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "LIMIT_EXCEEDED",
+    incomplete: true,
+    checks: [
+      { exceeded: ["FALSE_NEGATIVE_RATE", "ABSTENTION_RATE"], insufficient: ["UNKNOWN_TRUTH"] },
+    ],
+    accuracy: {
+      policies: [
+        {
+          total: {
+            total: 36,
+            known: 35,
+            decided: 18,
+            fn: 1,
+            held_positive: 1,
+            held_negative: 16,
+            abstention_rate: { numerator: 17, denominator: 35 },
+          },
+        },
+      ],
+    },
+  });
+});
+
+it("cohort limits match by policy digest, never pool support or apply the first rule twice", () => {
+  const c = labeledCohort(2, false, undefined, true);
+  c.rules[0].min_cases = 2;
+  c.rules[1].min_positive = 2;
+  c.rules.reverse();
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "INSUFFICIENT",
+    incomplete: true,
+    checks: [
+      {
+        policy_sha256: c.cases[0].policy_sha256,
+        cases: 1,
+        insufficient: ["CASE_SUPPORT"],
+        limits: c.rules[1],
+      },
+      {
+        policy_sha256: c.cases[1].policy_sha256,
+        cases: 1,
+        insufficient: ["POSITIVE_SUPPORT"],
+        limits: c.rules[0],
+      },
+    ],
+  });
+});
+
+it.each(["duplicate", "missing", "extra", "swapped"])(
+  "cohort rejects %s policy enrollment",
+  (kind) => {
+    const c = labeledCohort();
+    const rule = { ...c.rules[0] };
+    if (kind === "missing") c.rules.length = 0;
+    if (kind === "duplicate") c.rules.push(rule);
+    if (kind === "extra") c.rules.push({ ...rule, policy_sha256: wrongReference });
+    if (kind === "swapped") c.rules[0].policy_sha256 = wrongReference;
+    cohortError(c.seal(), "COHORT_POLICY");
+  },
+);
+
+it.each(["zero", "negative", "high", "decimal", "boolean", "unexpected"])(
+  "cohort rejects %s limits",
+  (kind) => {
+    const c = labeledCohort();
+    const limit = c.rules[0];
+    if (kind === "zero") limit.min_positive = 0;
+    if (kind === "negative") limit.max_fn_bp = -1;
+    if (kind === "high") limit.max_abstention_bp = 10001;
+    if (kind === "decimal") limit.min_cases = 1.5;
+    if (kind === "boolean") Object.assign(limit, { min_negative: true });
+    if (kind === "unexpected") Object.assign(limit, { ignored: "unused" });
+    expect(c.check()).toMatchObject({ status: 2, stdout: "" });
+  },
+);
+
+it("cohort synthetic controls calculate counts without allowing a field pass or mixing modes", () => {
+  const c = labeledCohort(1, true);
+  const pin = c.seal();
+  cohortError(pin, "COHORT_SCOPE");
+  const clean = run(demoCohort, pin);
+  expect(clean.status, clean.stderr).toBe(3);
+  expect(JSON.parse(clean.stdout)).toMatchObject({
+    scope: "SYNTHETIC_REGRESSION_ONLY",
+    status: "SYNTHETIC_ONLY",
+    incomplete: true,
+    defense_verdict: null,
+    binding_status: "UNCONFIRMED",
+    queue_status: "INCONCLUSIVE",
+    accuracy: { status: "AGREEMENT", policies: [{ total: { tp: 1, tn: 17, decided: 18 } }] },
+    links: [{ status: "UNCONFIRMED", unknown: ["OBSERVATION_HELD"] }],
+  });
+  c.cases[0].labels.after.cpu = "OUTSIDE";
+  const negative = c.check();
+  expect(negative.status, negative.stderr).toBe(1);
+  expect(JSON.parse(negative.stdout)).toMatchObject({
+    status: "LIMIT_EXCEEDED",
+    incomplete: true,
+    checks: [{ exceeded: ["FALSE_NEGATIVE_RATE"] }],
+  });
+  const observation = labeledCohort();
+  expect(run(demoCohort, observation.seal())).toMatchObject({ status: 2, stdout: "" });
+});
+
+it("cohort synthetic controls never discard source quality or register uncertainty", () => {
+  const c = labeledCohort(2, true, (f) => {
+    if (f.trials[0].window[0] === 100000) f.trials[0].sources.service.missed = 1;
+  });
+  c.r.assets.cases[1].record = null;
+  c.rules[0].max_abstention_bp = 10000;
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(3);
+  const report = JSON.parse(result.stdout);
+  expect(report.accuracy.policies[0].total).toMatchObject({ known: 36, withheld: 36, decided: 0 });
+  expect(report.accuracy.cases[0].blockers).toContain("before:service:LOSS");
+  expect(report.accuracy.cases[1].blockers).toContain("REGISTER_UNCONFIRMED");
+});
+
+it("cohort separates an accurately identified recurrence from a defense verdict", () => {
+  const c = labeledCohort(1, false, relapse);
+  c.cases[0].labels.followup.latency = "OUTSIDE";
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "MEETS_LIMITS",
+    queue_status: "RECURRENCE",
+    binding_status: "MATCH",
+    defense_verdict: null,
+    accuracy: { policies: [{ total: { tp: 2, tn: 16 } }] },
+  });
+});
+
+it("cohort rejects truth references that alias source evidence or the policy", () => {
+  const c = labeledCohort(2);
+  for (const file of [
+    "inbox/hidden-1/before.ingress.pcap",
+    "inbox/hidden-2/policy.json",
+    "inbox/hidden-1/change.json",
+    "inbox/hidden-1/ledger.json",
+    "assets.json",
+    "changes.json",
+    "review.json",
+  ]) {
+    c.seal();
+    c.cases[0].reference_sha256 = hash(read(file));
+    cohortError(c.seal(), "REFERENCE_ALIAS");
+  }
+});
+
+it("cohort rejects changed plans, forged benchmark or swapped dataset even with valid original observation files", () => {
+  const c = labeledCohort();
+  const pin = c.seal();
+  const raw = read("cohort.json");
+  const plan = JSON.parse(raw.toString());
+  write("cohort.json", Buffer.concat([raw, Buffer.from("\n")]));
+  cohortError(pin, "COHORT_PIN");
+  for (const [key, code] of [
+    ["batch_sha256", "REGISTER_SCOPE"],
+    ["binding_sha256", "BINDING_PIN"],
+    ["benchmark_sha256", "BENCHMARK_PIN"],
+  ]) {
+    write("cohort.json", JSON.stringify({ ...plan, [key]: wrongReference }));
+    cohortError(hash(read("cohort.json")), code);
+  }
+  write("cohort.json", raw);
+  write("truth.json", Buffer.concat([read("truth.json"), Buffer.from("\n")]));
+  cohortError(pin, "SIGNATURE");
+});
+
+it("cohort rejects symlinked criteria and incomplete registers without exposing inputs", () => {
+  const c = labeledCohort(2);
+  const pin = c.seal();
+  renameSync(join(dir, "cohort.json"), join(dir, "private-criteria"));
+  symlinkSync(join(dir, "private-criteria"), join(dir, "cohort.json"));
+  try {
+    expect(run(cohortMode, pin)).toMatchObject({
+      status: 2,
+      stdout: "",
+      stderr: "Invalid or missing diagnostic benchmark input.\n",
+    });
+  } finally {
+    unlinkSync(join(dir, "cohort.json"));
+  }
+  c.r.changes.cases.pop();
+  cohortError(c.seal(), "REGISTER_CASE");
+});
+
+it("cohort rejects a direct report, queue or binding result used as its own truth evidence", () => {
+  const c = labeledCohort(2);
+  const queue = run(intake, c.r.batch_sha256);
+  const binding = run(bindMode, c.r.batch_sha256, c.r.seal());
+  expect([queue.status, binding.status]).toEqual([0, 0]);
+  for (const digest of [
+    hash(queue.stdout),
+    hash(binding.stdout),
+    JSON.parse(queue.stdout).cases[1].report_sha256,
+  ]) {
+    c.cases[0].reference_sha256 = digest;
+    cohortError(c.seal(), "REFERENCE_ALIAS");
+  }
+});
+
+it("cohort links preserve single report identities and pinned external sources per case", () => {
+  const c = labeledCohort(2);
+  c.cases.reverse();
+  const result = c.check();
+  const queue = JSON.parse(run(intake, c.r.batch_sha256).stdout);
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout);
+  expect(report.batch_sha256).toBe(c.r.batch_sha256);
+  expect(report.binding_sha256).toBe(hash(read("binding.json")));
+  expect(report.links.map((x: { report_sha256: string }) => x.report_sha256)).toEqual([
+    queue.cases[1].report_sha256,
+    queue.cases[0].report_sha256,
+  ]);
+});
+
+it("cohort limits never offset a poorly performing policy with another one", () => {
+  const c = labeledCohort(2, false, undefined, true);
+  c.cases[1].labels.after.memory = "OUTSIDE";
+  c.rules[0].max_fn_bp = 10000;
+  c.rules.reverse();
+  const fail = c.check();
+  expect(fail.status, fail.stderr).toBe(1);
+  const report = JSON.parse(fail.stdout);
+  expect(report.checks).toMatchObject([{ exceeded: [] }, { exceeded: ["FALSE_NEGATIVE_RATE"] }]);
+  expect(report.accuracy.policies[1].total.false_negative_rate).toEqual({
+    numerator: 1,
+    denominator: 2,
+    bp: 5000,
+  });
+  c.rules[0].max_fn_bp = 5000;
+  const equal = c.check();
+  expect(equal.status, equal.stderr).toBe(0);
+  expect(JSON.parse(equal.stdout)).toMatchObject({
+    status: "MEETS_LIMITS",
+    accuracy: { status: "DISAGREEMENT" },
+  });
+});
+
+it("cohort limits cannot hide a missing label behind high coverage or asymmetrical minima", () => {
+  const c = labeledCohort();
+  c.cases[0].labels.after.cpu = "UNKNOWN";
+  c.rules[0].min_negative = 17;
+  const result = c.check();
+  expect(result.status, result.stderr).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "INSUFFICIENT",
+    incomplete: true,
+    checks: [{ insufficient: ["NEGATIVE_SUPPORT", "UNKNOWN_TRUTH"] }],
+    accuracy: {
+      policies: [
+        { total: { coverage: { numerator: 17, denominator: 17, bp: 10000 }, unknown_truth: 1 } },
+      ],
+    },
+  });
+});
+
+it("cohort rejects duplicates and oversize plan bytes before parsing untrusted cases", () => {
+  const c = labeledCohort();
+  c.seal();
+  const raw = read("cohort.json");
+  for (const invalid of [
+    Buffer.concat([raw, Buffer.alloc(8193, 32)]),
+    Buffer.from(raw.toString().replace("{", '{"dataset":"OBSERVATION",')),
+    Buffer.concat([Buffer.from([0xff]), raw]),
+  ]) {
+    write("cohort.json", invalid);
+    expect(run(cohortMode, hash(invalid))).toMatchObject({ status: 2, stdout: "" });
+  }
+});
+
+it("cohort holds incomplete signed evidence without confusing it with a wrong decision", () => {
+  const c = labeledCohort(2, false, (f) => {
+    if (f.trials[0].window[0] === 100000) f.trials[2].sources.service.missed = 1;
+  });
+  c.rules[0].max_abstention_bp = 4999;
+  const over = c.check();
+  expect(over.status, over.stderr).toBe(1);
+  const report = JSON.parse(over.stdout);
+  expect(report.checks[0].exceeded).toEqual(["ABSTENTION_RATE"]);
+  expect(report.accuracy.policies[0].total).toMatchObject({
+    held_positive: 1,
+    held_negative: 17,
+    decided: 18,
+    fp: 0,
+    fn: 0,
+  });
+  c.rules[0].max_abstention_bp = 5000;
+  const held = c.check();
+  expect(held.status, held.stderr).toBe(3);
+  expect(JSON.parse(held.stdout)).toMatchObject({
+    status: "INSUFFICIENT",
+    checks: [{ exceeded: [] }],
+    links: [{ unknown: ["OBSERVATION_HELD"] }, { status: "MATCH" }],
+  });
+});
+
+it("cohort rejects a case selected by truth but absent from the authoritative inbox", () => {
+  const c = labeledCohort(2);
+  const pin = c.seal();
+  renameSync(join(inbox, "hidden-1"), join(dir, "outside-inbox"));
+  cohortError(pin, "INBOX_MISSING");
+  renameSync(join(dir, "outside-inbox"), join(inbox, "changed-name"));
+  const ok = run(cohortMode, pin);
+  expect(ok.status, ok.stderr).toBe(0);
+  expect(ok.stdout).not.toContain("changed-name");
+});
+
+it("cohort rejects a reused raw file even when policy and trust files are different", () => {
+  const c = labeledCohort(2, false, (f) => {
+    if (f.trials[0].window[0] !== 101000) return;
+    write("after.service.csv", "timestamp_ms,ok,latency_ms\n120004,1,300");
+    f.trials[1].sources.service.sha256 = hash(read("after.service.csv"));
+  }, true);
+  cohortError(c.seal(), "REUSED_OBSERVATION");
+});
 
 it("scores independent criterion labels per policy, separating FP, FN and missing truth", () => {
   const f = benchmark();
