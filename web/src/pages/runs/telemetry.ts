@@ -120,6 +120,46 @@ async function ingest<T>(
   };
 }
 
+// The SDK prepares bytes before collection is signed. Use the same parsers as diagnosis.
+const readEvents = (data: Bytes | undefined, start: number, end: number) =>
+  ingest("events", data, start, end, ([, event]) => {
+    if (event !== "DETECT" && event !== "BLOCK") throw Error("EVENT");
+    return event;
+  });
+const readService = (data: Bytes | undefined, start: number, end: number) =>
+  ingest("service", data, start, end, ([, ok, ms]) => {
+    if (ok === "0" && ms === "") return null;
+    if (ok !== "1") throw Error("PROBE");
+    return unsigned(ms, 3600000);
+  });
+const readResources = (data: Bytes | undefined, start: number, end: number) =>
+  ingest("resources", data, start, end, ([, cpu, memory]) => ({
+    cpu: percentBP(cpu),
+    memory: percentBP(memory),
+  }));
+
+export async function encodeTelemetry(channel: Channel, rows: readonly (readonly string[])[]) {
+  try {
+    if (!channels.includes(channel) || !Array.isArray(rows) || rows.length > rowLimit) throw Error();
+    const lines = [headers[channel]];
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length !== (channel === "events" ? 2 : 3)) throw Error();
+      const cells: string[] = [];
+      for (const cell of row) {
+        if (typeof cell !== "string" || cell.length > 64 || /[^A-Z0-9.]/.test(cell)) throw Error();
+        cells.push(cell);
+      }
+      lines.push(cells.join(","));
+    }
+    const data = new TextEncoder().encode(lines.join("\n") + "\n");
+    const validate = { events: readEvents, service: readService, resources: readResources }[channel];
+    await validate(data, 0, 4294967295999);
+    return data;
+  } catch {
+    throw Error("TELEMETRY");
+  }
+}
+
 function atMost(value: number | null, limit: number) {
   return value === null ? "UNKNOWN" : value <= limit ? "WITHIN" : "OUTSIDE";
 }
@@ -154,19 +194,9 @@ export async function collectWithSchedule(capture: WindowBasis, limits: Limits, 
   const end = Number(BigInt(ingress.last_timestamp_ns) / 1000000n) + limits.tail_ms;
   const inputs = source === "example" ? example(capture.sample_id) : source;
   if (!channels.some((channel) => inputs[channel])) throw Error("logs:MISSING");
-  const events = await ingest("events", inputs.events, start, end, ([, event]) => {
-    if (event !== "DETECT" && event !== "BLOCK") throw Error("EVENT");
-    return event;
-  });
-  const service = await ingest("service", inputs.service, start, end, ([, ok, ms]) => {
-    if (ok === "0" && ms === "") return null;
-    if (ok !== "1") throw Error("PROBE");
-    return unsigned(ms, 3600000);
-  });
-  const resources = await ingest("resources", inputs.resources, start, end, ([, cpu, memory]) => ({
-    cpu: percentBP(cpu),
-    memory: percentBP(memory),
-  }));
+  const events = await readEvents(inputs.events, start, end);
+  const service = await readService(inputs.service, start, end);
+  const resources = await readResources(inputs.resources, start, end);
   const timestamps = events.rows.filter((r) => r.value === "DETECT").map((r) => r.at);
   const first = timestamps.length ? Math.min(...timestamps) - start : null;
   const times = service.rows

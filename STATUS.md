@@ -16,6 +16,9 @@
 | [표본 평가](docs/DIAGNOSIS_COHORT.md) | `--score-cohort`로 대장과 [독립 정답](docs/DIAGNOSIS_ACCURACY.md)을 연결해 정책별 오탐·미탐·보류율과 최소 표본 조건을 대조한다. | 정답 미확인은 별도 집계한다. 승인 표본을 사용한 실측 정확도는 아직 확인하지 않았다. |
 | [반복 실행 예비 점검](docs/OFFLINE_SOAK.md) | `tools.offline_soak`으로 알림 복구·중복, 회차별 시간과 최대 RSS를 합성 자료에서 확인했다. | 매번 새 프로세스를 실행한 결과다. 상주 프로세스나 장기 무인 운영을 검증한 것은 아니다. |
 
+[입력 플러그인 SDK v1](docs/OFFLINE_PLUGINS.md)을 사용하면 진단 코드를 바꾸지 않고 현장별 저장 방식을 연결할 수 있다.
+장비 기록 형식 변환은 서명 전에만 한다. 서명 후에는 같은 원문 바이트와 기존 판정 규칙을 사용한다.
+
 ### 검토자가 확인할 순서
 
 1. [일괄 검토](docs/DEFENSE_DIAGNOSIS.md#batch-review)에서 우선 확인할 조치를 고르고
